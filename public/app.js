@@ -1319,6 +1319,7 @@
       appendLog(`! ${d.blockedCount} 格未能写入，该表仍会显示有差异：\n`);
       for (const x of d.blockedSamples || []) appendLog(`    ${x.sheet}!${x.cell}「${x.cloud}」→「${x.local}」：${BLOCK_REASON[x.reason] || x.reason}\n`);
     }
+    if ((d.createdSheets || []).length) appendLog(`  已在云端新建工作表：${d.createdSheets.join('、')}\n`);
     for (const n of d.localOnlySheets || []) appendLog(`! 本地有而云端没有的工作表未上传：${n}\n`);
   }
 

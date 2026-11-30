@@ -245,3 +245,21 @@ test('planWriteThrough：镜像公式报错（#REF!，如 IMPORTRANGE 未授权�
   assert.ok(wt.blocked.every(b => b.reason === 'mirror_error'));
   assert.ok(wt.blocked.length >= 2);
 });
+
+test('uploadXlsxPreservingFormulas：本地独有的工作表会在云端新建并整表写入', async () => {
+  const local = makeXlsx({ A: [['k', 'v'], ['x', '1']], zh_HK: [['k', 'v'], ['a', '你好']] });
+  const books = { M: { sheets: [{
+    properties: { sheetId: 1, title: 'A', gridProperties: { rowCount: 2, columnCount: 2 } },
+    data: [{ rowData: [{ values: [s('k'), s('v')] }, { values: [s('x'), { userEnteredValue: { formulaValue: '=1' }, effectiveValue: { numberValue: 1 } }] }] }]
+  }] } };
+  const sheets = fakeSheetsMulti(books);
+  sheets.spreadsheets.batchUpdate = async req => { sheets.calls.batchUpdate.push(req); return { data: { replies: [{ addSheet: { properties: { sheetId: 99, title: 'zh_HK' } } }] } }; };
+  await withFakeDrive(async () => {
+    const r = await uploadXlsxPreservingFormulas('M', local, {}, { sheetsClient: sheets });
+    assert.deepStrictEqual(r.createdSheets, ['zh_HK']);
+    assert.deepStrictEqual(r.localOnlySheets, []);
+    assert.strictEqual(sheets.calls.batchUpdate[0].requestBody.requests[0].addSheet.properties.title, 'zh_HK');
+    const w = sheets.calls.values.flatMap(c => c.requestBody.data).find(d => d.range.startsWith("'zh_HK'"));
+    assert.ok(w, '新建的表要写入内容');
+  });
+});

@@ -885,7 +885,7 @@ async function main(opts = {}) {
         formulaProtected: true, written: info.written, sourceWriteCount: info.sourceWriteCount, sources: info.sources,
         derivedCount: info.derivedCount, derivedSamples: info.derivedSamples,
         blockedCount: info.blockedCount, blockedSamples: info.blockedSamples,
-        formulaSheets: info.formulaSheets, localOnlySheets: info.localOnlySheets, cloudOnlySheets: info.cloudOnlySheets
+        formulaSheets: info.formulaSheets, localOnlySheets: info.localOnlySheets, createdSheets: info.createdSheets, cloudOnlySheets: info.cloudOnlySheets
       } : {};
       // 需要改源表：先把预览给用户确认，此时什么都没写
       if (info.needsWriteThrough) return reply(409, { error: 'NEEDS_WRITE_THROUGH', ...extra });
