@@ -978,6 +978,15 @@
       <footer class="modal-foot diff-footer">
         <div class="diff-footer-info">
           <strong id="diff-direction-status"></strong>
+          <div id="diff-progress" class="diff-progress hidden" aria-live="polite">
+            <div class="diff-progress-head">
+              <span id="diff-progress-label" class="diff-progress-label"></span>
+              <span id="diff-progress-pct" class="diff-progress-pct"></span>
+            </div>
+            <div id="diff-progress-track" class="diff-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+              <div id="diff-progress-fill" class="diff-progress-fill"></div>
+            </div>
+          </div>
           <div class="diff-feedback">
             <p id="diff-msg" class="fl-msg" role="status"></p>
             <button id="diff-refresh" type="button" class="hidden">重新比较</button>

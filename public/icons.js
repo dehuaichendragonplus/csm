@@ -43,6 +43,7 @@
       updated: svg('<circle cx="10" cy="10" r="7.5" fill="#eff6ff" stroke="#3b82f6"/><path d="M10 5.5v5.5M7.5 8.5L10 11l2.5-2.5M6.5 13.5h7" stroke="#2563eb"/>', { className: 'csm-status-icon icon-updated' }),
       conflict: svg('<path d="M9.1 3.5a1 1 0 0 1 1.8 0l6.2 10.8a1 1 0 0 1-.9 1.7H3.8a1 1 0 0 1-.9-1.7l6.2-10.8z" fill="#fffbeb" stroke="#f59e0b"/><path d="M10 7.5v3.5M10 13.5h.01" stroke="#d97706" stroke-width="2"/>', { className: 'csm-status-icon icon-conflict' }),
       local_changed: svg('<circle cx="10" cy="10" r="7.5" fill="#faf5ff" stroke="#a855f7"/><path d="M10 13.5V8M7.5 10.5L10 8l2.5 2.5M6.5 5.5h7" stroke="#7e22ce"/>', { className: 'csm-status-icon icon-local-changed' }),
+      local_only: svg('<circle cx="10" cy="10" r="7.5" fill="#fffbeb" stroke="#f59e0b"/><path d="M10 6.8v6.4M6.8 10h6.4" stroke="#b45309" stroke-width="1.8"/>', { className: 'csm-status-icon icon-local-only' }),
       missing_local: svg('<circle cx="10" cy="10" r="7.5" fill="#fef2f2" stroke="#ef4444"/><path d="M7 10h6" stroke="#dc2626" stroke-width="2"/>', { className: 'csm-status-icon icon-missing' }),
       never_synced: svg('<circle cx="10" cy="10" r="7.5" fill="#f0f9ff" stroke="#0ea5e9"/><path d="M10 7v6M7 10h6" stroke="#0284c7" stroke-width="2"/>', { className: 'csm-status-icon icon-never-synced' }),
       error: svg('<circle cx="10" cy="10" r="7.5" fill="#fef2f2" stroke="#f87171"/><path d="M7.5 7.5l5 5M12.5 7.5l-5 5" stroke="#b91c1c"/>', { className: 'csm-status-icon icon-error' })

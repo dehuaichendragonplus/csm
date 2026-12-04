@@ -26,6 +26,8 @@
     find: $('diff-find'), record: $('diff-record'), findSubmit: $('diff-find-submit'),
     findClear: $('diff-find-clear'), findStatus: $('diff-find-status'),
     msg: $('diff-msg'), close: $('diff-close'), cancel: $('diff-cancel'), refresh: $('diff-refresh'),
+    progress: $('diff-progress'), progressLabel: $('diff-progress-label'), progressPct: $('diff-progress-pct'),
+    progressTrack: $('diff-progress-track'), progressFill: $('diff-progress-fill'),
     direction: $('diff-direction-status'), dl: $('diff-download'), dlHint: $('diff-download-hint'),
     ul: $('diff-upload'), ulHint: $('diff-upload-hint'), ulAction: $('diff-upload-action'), forceUl: $('diff-force-upload'),
     editTools: $('diff-edit-tools'), copyRight: $('diff-copy-right'), copyLeft: $('diff-copy-left'), undo: $('diff-undo'),
@@ -60,6 +62,7 @@
     if (!diffState) return;
     const { resolve, opener } = diffState;
     diffState = null;
+    setDiffProgress(null);
     d.modal.classList.add('hidden');
     if (opener?.isConnected) opener.focus();
     resolve(result);
@@ -67,6 +70,7 @@
 
   function openDiff(path, { mode = 'view' } = {}) {
     if (diffState) finishDiff(null);
+    setDiffProgress(null);
     if (d.forceUl) d.forceUl.classList.add('hidden');
     mode = resolveDiffMode(path, mode);
     return new Promise(resolve => {
@@ -948,27 +952,55 @@
     return confirm(`${button.textContent}？\n\n${st.path}\n\n${hint.textContent}。`);
   }
 
-  function startDiffOperation(st, message) {
+  function setDiffProgress(info) {
+    if (!d.progress) return;
+    if (!info) {
+      d.progress.classList.add('hidden');
+      d.progress.removeAttribute('data-kind');
+      if (d.progressFill) d.progressFill.style.width = '0%';
+      if (d.progressTrack) d.progressTrack.setAttribute('aria-valuenow', '0');
+      if (d.progressLabel) d.progressLabel.textContent = '';
+      if (d.progressPct) d.progressPct.textContent = '';
+      return;
+    }
+    const pct = Math.max(0, Math.min(100, Math.round(Number(info.percent) || 0)));
+    d.progress.classList.remove('hidden');
+    d.progress.dataset.kind = info.kind || 'upload';
+    if (d.progressLabel) d.progressLabel.textContent = info.detail || (info.kind === 'download' ? '下载中…' : '上传中…');
+    if (d.progressPct) d.progressPct.textContent = `${pct}%`;
+    if (d.progressFill) d.progressFill.style.width = `${pct}%`;
+    if (d.progressTrack) d.progressTrack.setAttribute('aria-valuenow', String(pct));
+  }
+
+  function startDiffOperation(st, message, progressInfo = null) {
     st.busy = true;
     d.modal.focus();
     updateButtons();
     setMsg(d.msg, message);
+    setDiffProgress(progressInfo);
   }
 
   async function doDownload() {
     const st = diffState;
     if (!st?.data || d.dl.disabled || !confirmLoseEdits('整表覆盖') || !confirmOverwrite(st, d.dl, d.dlHint)) return;
-    startDiffOperation(st, '下载中…');
+    startDiffOperation(st, '', { kind: 'download', percent: 5, detail: '准备下载云端表格…' });
     try {
-      const summary = await CSM().downloadPaths([st.path], { expected: st.data.downloadVersion });
+      const summary = await CSM().downloadPaths([st.path], {
+        expected: st.data.downloadVersion,
+        onProgress: info => { if (diffState === st) setDiffProgress({ kind: 'download', ...info }); }
+      });
       if (diffState !== st) return;
-      if (summary?.successCount) { finishDiff('downloaded'); return; }
+      if (summary?.successCount) { setDiffProgress(null); finishDiff('downloaded'); return; }
       const result = summary?.results?.[0];
       st.stale = !!result?.skipped;
       const detail = result?.error || summary?.error || (st.stale ? '预览版本已变更' : '详情见日志');
+      setDiffProgress(null);
       setMsg(d.msg, `${st.stale ? '已跳过下载' : '下载失败'}：${detail}`, 'error');
     } catch (err) {
-      if (diffState === st) setMsg(d.msg, `下载失败：${err.message}`, 'error');
+      if (diffState === st) {
+        setDiffProgress(null);
+        setMsg(d.msg, `下载失败：${err.message}`, 'error');
+      }
     } finally {
       if (diffState === st) {
         st.busy = false;
@@ -981,11 +1013,16 @@
   async function doUpload(opts = {}) {
     const st = diffState;
     if (!st?.data || d.ul.disabled || !CSM().allowUpload() || !confirmLoseEdits('整表覆盖') || (!opts.overwriteFormulas && !confirmOverwrite(st, d.ul, d.ulHint))) return;
-    startDiffOperation(st, '上传中…');
+    startDiffOperation(st, '', { kind: 'upload', percent: 3, detail: '准备上传本地表格…' });
     // expect：以这次差异预览看到的云端版本为准；之后云端若又被改，服务端会拒绝（409）
-    const r = await CSM().uploadRequest(st.path, { expect: st.data.cloud.modifiedTime, ...opts });
+    const r = await CSM().uploadRequest(st.path, {
+      expect: st.data.cloud.modifiedTime,
+      ...opts,
+      onProgress: info => { if (diffState === st) setDiffProgress({ kind: 'upload', ...info }); }
+    });
     if (diffState !== st) return;
     st.busy = false;
+    setDiffProgress(null);
     if (r.ok) {
       if (r.data?.formulaProtected && r.data?.blockedCount > 0) {
         setMsg(d.msg, `上传未完全生效：${r.data.blockedCount} 个单元格因云端公式保护未写入（源表是公式）。`, 'error');
@@ -1259,11 +1296,16 @@
       extra = { ...extra, confirmed: true };
     }
     const sheets = models.map(m => ({ name: m.name, rows: rowsOfSide(m, side).map(r => ({ src: r.src, v: r.v })) }));
-    startDiffOperation(st, side === 'local' ? '正在保存本地文件…' : '正在写入云端…');
+    startDiffOperation(
+      st,
+      side === 'local' ? '正在保存本地文件…' : '',
+      side === 'cloud' ? { kind: 'upload', percent: 5, detail: '准备写入云端…' } : null
+    );
     let resp;
     let data;
     try {
-      resp = await fetch(CSM().api('/merge/save'), {
+      const url = side === 'cloud' ? CSM().api('/merge/save?stream=1') : CSM().api('/merge/save');
+      const rawResp = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1272,13 +1314,23 @@
           ignoreLock: !!extra.ignoreLock, writeThrough: !!extra.writeThrough
         })
       });
-      data = await resp.json().catch(() => ({}));
+      if (side === 'cloud' && typeof CSM().readSseResult === 'function') {
+        const parsed = await CSM().readSseResult(rawResp, info => {
+          if (diffState === st) setDiffProgress({ kind: 'upload', ...info });
+        });
+        resp = { ok: parsed.ok, status: parsed.status };
+        data = parsed.data;
+      } else {
+        resp = rawResp;
+        data = await rawResp.json().catch(() => ({}));
+      }
     } catch (err) {
       resp = { ok: false, status: 0 };
       data = { error: err.message };
     }
     if (diffState !== st) return;
     st.busy = false;
+    setDiffProgress(null);
     if (resp.status === 423 && data.error === 'FILE_LOCKED') {
       updateButtons();
       if (confirm(`${data.message}\n\n仍然保存吗？`)) return saveSide(side, { ...extra, ignoreLock: true });

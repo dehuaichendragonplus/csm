@@ -13,12 +13,13 @@
     error: { label: '错误', icon: '✖' },
     missing_local: { label: '本地缺失', icon: '⊘' },
     local_changed: { label: '本地变更', icon: '⟲' },
+    local_only: { label: '仅本地', icon: '📄' },
     never_synced: { label: '需核对（无同步记录）', icon: '✚' },
     updated: { label: '有更新', icon: '⚡' },
     synced: { label: '已同步', icon: '●' }
   };
 
-  const GROUP_ORDER = ['conflict', 'updated', 'never_synced', 'missing_local', 'local_changed', 'error', 'synced'];
+  const GROUP_ORDER = ['conflict', 'updated', 'never_synced', 'missing_local', 'local_changed', 'local_only', 'error', 'synced'];
   // 由 /api/config 填充：标题、是否允许上传、同步后动作名、自定义动作按钮
   let appConfig = { allowUpload: true, actions: [] };
   const DEFAULT_COLLAPSED = new Set(['synced', 'local_changed']);
@@ -469,6 +470,7 @@
       { id: 'download', label: '可下载', count: rows.filter(r => r.direction === 'download').length },
       { id: 'needs_review', label: '需人工处理', count: rows.filter(needsReview).length },
       { id: 'error', label: '查询异常', count: rows.filter(r => r.status === 'error').length },
+      { id: 'local_only', label: '仅本地', count: rows.filter(r => r.status === 'local_only').length },
       { id: 'starred', label: '已收藏', count: rows.filter(r => isFavorite(r.path)).length },
       { id: 'synced', label: '已同步', count: rows.filter(r => r.status === 'synced').length }
     ];
@@ -559,7 +561,7 @@
     }
 
     els.summary.textContent =
-      `${rows.length} 个表 | ${counts.conflict ? `⚠ 冲突 ${counts.conflict} | ` : ''}有更新 ${counts.updated} | 未同步 ${counts.never_synced} | 本地缺失 ${counts.missing_local} | 本地变更 ${counts.local_changed} | 已同步 ${counts.synced} | 错误 ${counts.error}`
+      `${rows.length} 个表 | ${counts.conflict ? `⚠ 冲突 ${counts.conflict} | ` : ''}有更新 ${counts.updated} | 未同步 ${counts.never_synced} | 本地缺失 ${counts.missing_local} | 本地变更 ${counts.local_changed}${counts.local_only ? ` | 仅本地 ${counts.local_only}` : ''} | 已同步 ${counts.synced} | 错误 ${counts.error}`
       + (searching ? ` ｜ 搜索命中 ${shown.length} 个` : '');
 
     // 更新当前项目角标统计并同步 Dock Badge
@@ -723,7 +725,10 @@
     const canSelect = row.direction === 'download';
     const viaTip = row.cloudChangedVia ? `（源表「${row.cloudChangedVia.name || row.cloudChangedVia.id}」）` : '';
     const ownTip = row.cloudOwnModifiedTime && row.cloudOwnModifiedTime !== row.cloudModifiedTime ? `\n镜像表自身修改：${formatTime(row.cloudOwnModifiedTime)}` : '';
-    const timesTip = `云端修改：${formatTime(row.cloudModifiedTime)}${viaTip}${ownTip}\n本地文件修改：${row.localMtime ? formatTime(row.localMtime) : '本地没有文件'}${row.sourceWarning ? `\n⚠ ${row.sourceWarning}` : ''}`;
+    const isLocalOnly = row.status === 'local_only';
+    const timesTip = isLocalOnly
+      ? `仅本地文件（未加入 filelist.json）：${row.path}\n本地文件修改：${row.localMtime ? formatTime(row.localMtime) : '—'}`
+      : `云端修改：${formatTime(row.cloudModifiedTime)}${viaTip}${ownTip}\n本地文件修改：${row.localMtime ? formatTime(row.localMtime) : '本地没有文件'}${row.sourceWarning ? `\n⚠ ${row.sourceWarning}` : ''}`;
     div.className = `row status-${row.status}${canSelect ? ' clickable' : ''}`;
     div.dataset.path = row.path;
     if (canSelect) div.addEventListener('click', e => {
@@ -780,8 +785,8 @@
     const tableSub = document.createElement('div');
     tableSub.className = 'cell-sub-line table-sub-line';
 
-    // 业务备注（description）；无备注时若配置表名与文件名不同则显示配置表名
-    const subText = row.description || (row.name && row.name !== fileName ? row.name : '');
+    // 业务备注（description）；无备注时若配置表名与文件名不同则显示配置表名；仅本地表展示本地相对路径
+    const subText = row.description || (isLocalOnly ? row.path : (row.name && row.name !== fileName ? row.name : ''));
     if (subText) {
       const noteSpan = document.createElement('span');
       noteSpan.className = 'table-biz-note';
@@ -826,7 +831,7 @@
       link.title = '在新标签页打开 Google 表格';
       link.addEventListener('click', e => e.stopPropagation());
       cloudMain.appendChild(link);
-    } else if (cloudLabel) {
+    } else if (cloudLabel && !isLocalOnly) {
       setHighlighted(cloudMain, cloudLabel);
     } else {
       cloudMain.innerHTML = '<span class="cell-empty-text">未关联云端表</span>';
@@ -834,7 +839,9 @@
 
     const cloudSub = document.createElement('div');
     cloudSub.className = 'cell-sub-line cloud-sub-info';
-    if (row.cloudModifiedBy) {
+    if (isLocalOnly) {
+      cloudSub.innerHTML = '<span class="cell-empty-text">尚未加入配置表清单</span>';
+    } else if (row.cloudModifiedBy) {
       const userTag = document.createElement('span');
       userTag.className = 'user-tag';
       userTag.textContent = `@${row.cloudModifiedBy}`;
@@ -906,6 +913,11 @@
       statusSub.textContent = '双端均被修改 · 请核对差异';
     } else if (row.status === 'local_changed') {
       statusSub.textContent = '本地文件有修改 · 可预览后回写';
+    } else if (row.status === 'local_only') {
+      const sizeText = row.localSize != null
+        ? (row.localSize < 1024 ? `${row.localSize} B` : row.localSize < 1024 * 1024 ? `${(row.localSize / 1024).toFixed(1)} KB` : `${(row.localSize / 1024 / 1024).toFixed(2)} MB`)
+        : '';
+      statusSub.textContent = `仅本地文件${sizeText ? ` · ${sizeText}` : ''} · 上传后自动创建并关联`;
     } else if (row.status === 'missing_local') {
       statusSub.textContent = '本地文件缺失 · 需从云端下载';
     } else {
@@ -955,6 +967,19 @@
         openDiff(row.path, 'upload');
       });
       primaryActions.appendChild(upBtn);
+    } else if (isLocalOnly) {
+      if (appConfig.allowUpload) {
+        const upNewBtn = document.createElement('button');
+        upNewBtn.type = 'button';
+        upNewBtn.className = 'row-btn upload-btn';
+        upNewBtn.innerHTML = `${window.CSMIcons ? window.CSMIcons.upload : '⬆'} <span>上传到云端</span>`;
+        upNewBtn.title = '在云端对应目录创建 Google 表格并自动加入配置表清单';
+        upNewBtn.addEventListener('click', e => {
+          e.stopPropagation();
+          window.CSM.openUploadLocal?.(row);
+        });
+        primaryActions.appendChild(upNewBtn);
+      }
     } else if (row.direction === 'conflict' || row.direction === 'review') {
       const cfBtn = document.createElement('button');
       cfBtn.type = 'button';
@@ -984,13 +1009,15 @@
       secondaryActions.appendChild(diffBtn);
     }
 
-    const bkBtn = document.createElement('button');
-    bkBtn.type = 'button';
-    bkBtn.className = 'row-icon-btn';
-    bkBtn.innerHTML = window.CSMIcons ? window.CSMIcons.history : '🕘';
-    bkBtn.title = '本地备份（下载覆盖前自动保存，可恢复）';
-    bkBtn.addEventListener('click', e => { e.stopPropagation(); window.CSMPanels && window.CSMPanels.openBackups(row); });
-    secondaryActions.appendChild(bkBtn);
+    if (!isLocalOnly) {
+      const bkBtn = document.createElement('button');
+      bkBtn.type = 'button';
+      bkBtn.className = 'row-icon-btn';
+      bkBtn.innerHTML = window.CSMIcons ? window.CSMIcons.history : '🕘';
+      bkBtn.title = '本地备份（下载覆盖前自动保存，可恢复）';
+      bkBtn.addEventListener('click', e => { e.stopPropagation(); window.CSMPanels && window.CSMPanels.openBackups(row); });
+      secondaryActions.appendChild(bkBtn);
+    }
 
     const folderBtn = document.createElement('button');
     folderBtn.type = 'button';
@@ -1145,10 +1172,10 @@
     return run;
   }
 
-  function streamSync(paths, versions, onResult) {
+  function streamSync(paths, versions, onResult, onProgress) {
     // 本批所有表先标「排队中」，轮到谁再切换为「下载中」
     paths.forEach(p => { if (!busyPaths.has(p)) setRowBusy(p, true, '排队中…'); });
-    const summary = { successCount: 0, failedCount: 0, results: [], receivedDone: false, onResult };
+    const summary = { successCount: 0, failedCount: 0, results: [], receivedDone: false, onResult, onProgress };
     return new Promise((done) => {
       const resolve = () => done(summary);
       fetch(api('/sync'), {
@@ -1207,7 +1234,13 @@
       appendLog(data);
       if (!data.endsWith('\n')) appendLog('\n');
     } else if (event === 'progress') {
-      // optional: render progress bar
+      try {
+        const obj = JSON.parse(data);
+        if (obj.path && typeof obj.percent === 'number' && busyPaths.has(obj.path)) {
+          setRowBusy(obj.path, true, `下载中 ${Math.max(0, Math.min(100, Math.round(obj.percent)))}%`);
+        }
+        summary?.onProgress?.(obj);
+      } catch (_) {}
     } else if (event === 'table-start') {
       try { setRowBusy(JSON.parse(data).path, true, '下载中…'); } catch (_) {}
     } else if (event === 'table-done') {
@@ -1232,52 +1265,98 @@
     }
   }
 
+  // 解析上传/保存接口：普通 JSON 直接返回；启用 ?stream=1 时逐帧转发 progress 并返回最终 result
+  async function readSseResult(response, onProgress) {
+    const ctype = response.headers.get('content-type') || '';
+    if (!ctype.includes('text/event-stream')) {
+      const data = await response.json().catch(() => ({}));
+      return { ok: response.ok, status: response.status, data };
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let finalResult = null;
+    const processBlock = block => {
+      const evMatch = /^event:\s*(.+)$/m.exec(block);
+      const dataMatch = /^data:\s*([\s\S]+)$/m.exec(block);
+      if (!evMatch || !dataMatch) return;
+      const event = evMatch[1].trim();
+      const raw = dataMatch[1].trim();
+      let obj;
+      try { obj = JSON.parse(raw); } catch (_) { return; }
+      if (event === 'progress') {
+        if (obj.path && typeof obj.percent === 'number' && busyPaths.has(obj.path)) {
+          setRowBusy(obj.path, true, `上传中 ${Math.max(0, Math.min(100, Math.round(obj.percent)))}%`);
+        }
+        if (typeof onProgress === 'function') onProgress(obj);
+      } else if (event === 'result') {
+        finalResult = obj;
+      }
+    };
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split('\n\n');
+      buffer = parts.pop();
+      for (const block of parts) processBlock(block);
+    }
+    if (buffer.trim()) processBlock(buffer);
+    if (!finalResult) return { ok: false, status: response.status || 500, data: { error: '连接中断，未收到上传结果' } };
+    const st = Number(finalResult.status) || 500;
+    return { ok: st >= 200 && st < 300, status: st, data: finalResult.data || {} };
+  }
+
   // 上传请求（确认流程在差异预览里）：expect = 用户确认时看到的云端修改时间，force = 云端已变仍强制覆盖。
   // 返回 { ok, status, data }；授权类错误在这里统一提示
-  async function uploadRequest(p, { expect, force, writeThrough, overwriteFormulas } = {}) {
+  async function uploadRequest(p, { expect, force, writeThrough, overwriteFormulas, onProgress } = {}) {
     const q = new URLSearchParams({ path: p });
     if (expect) q.set('expect', expect);
     if (force) q.set('force', '1');
     if (writeThrough) q.set('writeThrough', '1');
     if (overwriteFormulas) q.set('overwriteFormulas', '1');
+    if (typeof onProgress === 'function') q.set('stream', '1');
     setBusy(true);
     setRowBusy(p, true, '上传中…');
     let again = null;
     try {
       const resp = await fetch(api(`/upload?${q}`), { method: 'POST' });
-      const data = await resp.json().catch(() => ({}));
-      if (resp.status === 401) {
+      const parsed = await readSseResult(resp, onProgress);
+      const status = parsed.status;
+      const ok = parsed.ok;
+      const data = parsed.data;
+      if (status === 401) {
         els.authBanner.classList.remove('hidden');
         appendLog('! 需要授权\n');
-      } else if (resp.status === 403 && data.error === 'NEED_UPLOAD_SCOPE') {
+      } else if (status === 403 && data.error === 'NEED_UPLOAD_SCOPE') {
         appendLog('! 当前授权不含写权限，请重新授权后再上传\n');
         if (confirm('当前 Google 授权只有只读权限，需要重新授权才能上传。现在去授权吗？')) location.href = '/auth/start';
-      } else if (resp.status === 409 && data.error === 'NEEDS_WRITE_THROUGH') {
+      } else if (status === 409 && data.error === 'NEEDS_WRITE_THROUGH') {
         // 云端是公式镜像（IMPORTRANGE）：要全部覆盖，镜像区的改动只能写回源表，先让用户确认（此时什么都没写）
-        if (confirm(writeThroughConfirmText(p, data))) again = { expect, force, writeThrough: true, overwriteFormulas };
+        if (confirm(writeThroughConfirmText(p, data))) again = { expect, force, writeThrough: true, overwriteFormulas, onProgress };
         else appendLog(`- 已取消上传 ${p}（未写入任何内容）\n`);
-      } else if (resp.ok && data.formulaProtected) {
+      } else if (ok && data.formulaProtected) {
         logFormulaUpload(p, data);
         if (data.blockedCount > 0) {
           setConsoleCollapsed(false); // 展开控制台抽屉展示详情
           const msg = `【上传未完全生效：检测到云端公式保护】\n\n表「${p}」包含云端公式，本次上传有 ${data.blockedCount} 个单元格未能写入：\n· 核心原因：源表对应单元格本身是公式（如 GOOGLETRANSLATE 机翻公式），CSM 默认保护不覆盖\n· 当前写入：镜像表 ${data.written} 格，源表 ${data.sourceWriteCount || 0} 格\n\n是否立即【强制上传覆盖】这些公式单元格？\n（将用本地精修文本替换源表的机翻公式，各分表联动保持有效）`;
           if (confirm(msg)) {
-            again = { expect, force: true, writeThrough: true, overwriteFormulas: true };
+            again = { expect, force: true, writeThrough: true, overwriteFormulas: true, onProgress };
           } else {
             showToast(`上传未完全生效：${data.blockedCount} 格因公式保护未写入`, 'error', 5000);
           }
         } else {
           showToast(`✓ 已成功上传 ${p}（保留云端公式）`, 'success');
         }
-      } else if (resp.ok) {
+      } else if (ok) {
         appendLog(`✓ 已用本地覆盖云端 ${p}（云端修改时间 ${formatTime(data.modifiedTime)}）\n`);
         showToast(`✓ 已成功覆盖云端 ${p}`, 'success');
-      } else if (resp.status !== 409) {
-        appendLog(`✗ 上传失败: ${data.error || resp.status}\n`);
-        alert(`上传失败：${data.error || resp.status}`);
-        showToast(`✗ 上传失败: ${data.error || resp.status}`, 'error');
+      } else if (status !== 409) {
+        appendLog(`✗ 上传失败: ${data.error || status}\n`);
+        alert(`上传失败：${data.error || status}`);
+        showToast(`✗ 上传失败: ${data.error || status}`, 'error');
       }
-      if (!again) return { ok: resp.ok, status: resp.status, data };
+      if (!again) return { ok, status, data };
     } catch (err) {
       appendLog(`! ${err.message}\n`);
       return { ok: false, status: 0, data: { error: err.message } };
@@ -1575,13 +1654,13 @@
   });
 
   // 差异窗口、清单等现有入口仍使用各自的确认方式。
-  async function downloadPaths(paths, { expected } = {}) {
+  async function downloadPaths(paths, { expected, onProgress } = {}) {
     if (downloadInProgress || !currentId) return null;
     downloadInProgress = true;
     setBusy(true);
     try {
       const versions = expected ? { [paths[0]]: expected } : undefined;
-      const summary = await streamSync(paths, versions);
+      const summary = await streamSync(paths, versions, undefined, onProgress);
       releaseRows(paths);
       await loadTables();
       await runAfterDownload(summary, new Set(paths).size);
@@ -2786,6 +2865,7 @@
     formatTime,
     downloadPaths,
     uploadRequest,
+    readSseResult,
     openDiff,
     allowUpload: () => appConfig.allowUpload !== false,
     tableRow: p => (lastRows || []).find(r => r.path === p) || null,

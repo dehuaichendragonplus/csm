@@ -263,3 +263,39 @@ test('uploadXlsxPreservingFormulas：本地独有的工作表会在云端新建�
     assert.ok(w, '新建的表要写入内容');
   });
 });
+
+test('uploadXlsxPreservingFormulas：触发各阶段上传进度回调，且无公式时透传给 uploadReplace', async () => {
+  const local = makeXlsx({ A: [['k', 'v'], ['x', '1']], zh_HK: [['k', 'v'], ['a', '你好']] });
+  const books = { M: { sheets: [{
+    properties: { sheetId: 1, title: 'A', gridProperties: { rowCount: 2, columnCount: 2 } },
+    data: [{ rowData: [{ values: [s('k'), s('v')] }, { values: [s('x'), { userEnteredValue: { formulaValue: '=1' }, effectiveValue: { numberValue: 1 } }] }] }]
+  }] } };
+  const sheets = fakeSheetsMulti(books);
+  sheets.spreadsheets.batchUpdate = async req => { sheets.calls.batchUpdate.push(req); return { data: { replies: [{ addSheet: { properties: { sheetId: 99, title: 'zh_HK' } } }] } }; };
+  const events = [];
+  await withFakeDrive(async () => {
+    await uploadXlsxPreservingFormulas('M', local, {}, {
+      sheetsClient: sheets,
+      onProgress: info => events.push(info)
+    });
+  });
+  assert.ok(events.some(e => e.stage === 'probing'));
+  assert.ok(events.some(e => e.stage === 'creating_sheets'));
+  assert.ok(events.some(e => e.stage === 'writing'));
+  assert.ok(events.some(e => e.stage === 'finishing'));
+  for (let i = 1; i < events.length; i++) {
+    assert.ok(events[i].percent >= events[i - 1].percent, '进度百分比应单调递增');
+  }
+
+  let forwarded = false;
+  const plainSheets = fakeSheetsMulti({ P: { sheets: [{ properties: { sheetId: 1, title: 'A' }, data: [] }] } });
+  await uploadXlsxPreservingFormulas('P', local, {}, {
+    sheetsClient: plainSheets,
+    onProgress: () => {},
+    uploadReplace: async opts => {
+      forwarded = typeof opts?.onProgress === 'function';
+      return { modifiedTime: '2026-12-04T00:00:00.000Z', name: 'P' };
+    }
+  });
+  assert.strictEqual(forwarded, true);
+});

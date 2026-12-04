@@ -61,3 +61,43 @@ test('subDirsUnder 计算相对 localRoot 的子目录（用于镜像到云端�
   assert.deepStrictEqual(subDirsUnder('A/B/C.xlsx', 'A/B'), []);
   assert.strictEqual(subDirsUnder('Datas', 'Datas'), null);
 });
+
+test('GET /api/p/:pid/tables 返回清单表与仅本地表的合并列表', async () => {
+  const { main } = require('../server');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'csm-data-localonly-'));
+  const projDir = makeTree([
+    'Datas/Hero.xlsx',
+    'Datas/Activity/LocalOnly.xlsx',
+    'Datas/~$LocalOnly.xlsx',
+    'Datas/__tables__.xlsx'
+  ]);
+  fs.writeFileSync(path.join(projDir, 'filelist.json'), JSON.stringify([
+    { path: 'Datas/Hero.xlsx', name: 'Hero', spreadsheetId: 'sheet-hero' }
+  ]));
+  fs.writeFileSync(path.join(projDir, 'syncmanager.config.json'), JSON.stringify({ title: 'LocalTest', filelist: 'filelist.json' }));
+  fs.writeFileSync(path.join(dataDir, 'projects.json'), JSON.stringify([{ id: 'proj-local', name: 'LocalTest', dir: projDir }]));
+  fs.mkdirSync(path.join(dataDir, 'projects', 'proj-local'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'projects', 'proj-local', 'drive-cache.json'), JSON.stringify({
+    fetchedAt: new Date().toISOString(),
+    items: { 'sheet-hero': { modifiedTime: '2026-12-01T00:00:00.000Z', name: 'Hero', error: null } }
+  }));
+  fs.mkdirSync(path.join(dataDir, '.tokens'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, '.tokens/token.json'), JSON.stringify({ access_token: 'fake' }));
+
+  const { port, server } = await main({ dataDir, port: 0, openBrowser: false });
+  try {
+    const resp = await fetch(`http://127.0.0.1:${port}/api/p/proj-local/tables`);
+    assert.strictEqual(resp.status, 200);
+    const rows = await resp.json();
+    assert.deepStrictEqual(rows.map(r => [r.path, r.status]), [
+      ['Datas/Hero.xlsx', 'never_synced'],
+      ['Datas/Activity/LocalOnly.xlsx', 'local_only']
+    ]);
+    assert.strictEqual(rows[1].localExists, true);
+    assert.strictEqual(rows[1].spreadsheetId, null);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(projDir, { recursive: true, force: true });
+  }
+});

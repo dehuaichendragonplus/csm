@@ -393,22 +393,28 @@
     return tr;
   }
 
+  function refreshUploadTarget() {
+    if (!uploading) return;
+    const target = cloudTargetOf(uploading.path);
+    el.upLocal.textContent = `${baseLabel}${uploading.path}`;
+    el.upDir.textContent = target && target.dir ? target.dir : '—';
+    el.upDirTip.textContent = target && target.dir ? '（与本地相对目录一致，缺的文件夹自动创建）' : '';
+    setText(el.upMsg, !rootInfo ? '正在识别云端目录…'
+      : rootInfo.error ? rootInfo.error
+      : !target ? '还没有云端目录映射，请先在清单顶部「设置映射」'
+      : target.outside ? `该文件不在映射的本地目录下，无法对应云端目录` : '', target && target.dir ? '' : 'error');
+    el.upSave.disabled = !(target && target.dir);
+  }
+
   // ---------- 上传本地表 ----------
   function openUpload(t) {
     if (batchRunning || rowBusy.has(t.path)) return;
     uploading = t;
-    const target = cloudTargetOf(t.path);
-    el.upLocal.textContent = `${baseLabel}${t.path}`;
     el.upMeta.textContent = `${fmtSize(t.size)} · ${fmtTime(t.mtime)}`;
-    el.upDir.textContent = target && target.dir ? target.dir : '—';
-    el.upDirTip.textContent = target && target.dir ? '（与本地相对目录一致，缺的文件夹自动创建）' : '';
     el.upCloudName.value = t.name;
     el.upName.value = t.name;
     el.upDesc.value = '';
-    setText(el.upMsg, !rootInfo ? '正在识别云端目录…'
-      : !target ? '还没有云端目录映射，请先在清单顶部「设置映射」'
-      : target.outside ? `该文件不在映射的本地目录下，无法对应云端目录` : '', target && target.dir ? '' : 'error');
-    el.upSave.disabled = !(target && target.dir);
+    refreshUploadTarget();
     el.up.classList.remove('hidden');
     el.upCloudName.focus();
     el.upCloudName.select();
@@ -417,6 +423,7 @@
   function closeUpload() {
     el.up.classList.add('hidden');
     uploading = null;
+    if (el.modal.classList.contains('hidden')) panelProjectId = null;
   }
 
   async function postUpload(body) {
@@ -1011,7 +1018,9 @@
       el.root.innerHTML = `
         <div class="fl-root-empty">
           <span class="fl-root-warn-badge">未设置映射</span>
-          <span class="fl-root-sub">清单为空无法推断 —— 新表将按云端所属文件夹自动存放至 <code>${escapeHtml(baseLabel)}Datas/&lt;文件夹名&gt;/</code></span>
+          <span class="fl-root-sub">${entries.length
+            ? `无法从已有条目推断（无访问权限或未匹配共同上级目录）—— 新表将按云端所属文件夹自动存放至 <code>${escapeHtml(baseLabel)}Datas/&lt;文件夹名&gt;/</code>`
+            : `清单为空无法推断 —— 新表将按云端所属文件夹自动存放至 <code>${escapeHtml(baseLabel)}Datas/&lt;文件夹名&gt;/</code>`}</span>
         </div>
       `;
       return;
@@ -1048,14 +1057,20 @@
     if (!panelIsCurrent(projectId)) return;
     rootInfo = null;
     renderRoot();
-    const resp = await fetch(api('/filelist/cloud-root'));
-    const data = await readJson(resp);
-    if (!panelIsCurrent(projectId)) return;
-    if (resp.status === 401) rootInfo = { error: '需要先完成 Google 授权才能识别云端目录' };
-    else if (!resp.ok) rootInfo = { error: `识别云端目录失败：${data.error || resp.status}` };
-    else rootInfo = data;
+    try {
+      const resp = await fetch(api('/filelist/cloud-root'));
+      const data = await readJson(resp);
+      if (!panelIsCurrent(projectId)) return;
+      if (resp.status === 401) rootInfo = { error: '需要先完成 Google 授权才能识别云端目录' };
+      else if (!resp.ok) rootInfo = { error: `识别云端目录失败：${data.error || resp.status}` };
+      else rootInfo = data;
+    } catch (err) {
+      if (!panelIsCurrent(projectId)) return;
+      rootInfo = { error: `识别云端目录失败：${err.message}` };
+    }
     renderRoot();
     renderList();
+    refreshUploadTarget();
   }
 
   function openRootEditor() {
@@ -1291,7 +1306,8 @@
 
   // ---------- 打开 / 关闭 ----------
   function panelIsCurrent(projectId) {
-    return !!projectId && projectId === panelProjectId && projectId === window.CSM.currentId() && !el.modal.classList.contains('hidden');
+    const modalOpen = !el.modal.classList.contains('hidden') || !el.up.classList.contains('hidden');
+    return !!projectId && projectId === panelProjectId && projectId === window.CSM.currentId() && modalOpen;
   }
 
   async function open() {
@@ -1414,4 +1430,34 @@
   el.rootModal.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); el.rootModal.classList.add('hidden'); } });
   el.rootSave.addEventListener('click', saveRoot);
   el.rootClear.addEventListener('click', clearRoot);
+
+  // 允许主列表直接打开「仅本地」表的上传弹窗（无需先打开清单弹窗）
+  if (window.CSM) {
+    window.CSM.openUploadLocal = async row => {
+      const id = window.CSM?.currentId?.();
+      if (!row || !id) return;
+      if (panelProjectId !== id) {
+        panelProjectId = id;
+        entries = [];
+        localTables = [];
+        rootInfo = null;
+        baseLabel = '';
+      }
+      openUpload({
+        path: row.path,
+        name: row.name || String(row.path).split(/[\\/]/).pop().replace(/\.xlsx$/i, ''),
+        size: row.localSize ?? row.size ?? 0,
+        mtime: row.localMtime || row.mtime || ''
+      });
+      if (!baseLabel) {
+        try { await loadList(); } catch (_) {}
+        refreshUploadTarget();
+      }
+      if (!rootInfo) {
+        await loadRoot();
+      } else {
+        refreshUploadTarget();
+      }
+    };
+  }
 })();

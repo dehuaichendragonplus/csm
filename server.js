@@ -313,6 +313,31 @@ async function main(opts = {}) {
     });
   }
 
+  const tablesWithLocalOf = (ctx, opts) => [...tablesOf(ctx, opts), ...localOnlyRowsOf(ctx)];
+
+  function localOnlyRowsOf(ctx) {
+    const { cfg } = ctx;
+    const { entries } = filelistEditor.readFilelistRaw(cfg.filelistPath);
+    const baseDir = path.dirname(cfg.filelistPath);
+    const scanRoot = localTables.scanRootOf(entries, cfg.cloudRoot && cfg.cloudRoot.local, baseDir);
+    return localTables.scanLocalTables(baseDir, scanRoot, entries).map(t => ({
+      name: t.name,
+      path: t.path,
+      description: '',
+      spreadsheetId: null,
+      cloudName: null,
+      cloudModifiedTime: null,
+      cloudModifiedBy: null,
+      lastSyncedModifiedTime: null,
+      localExists: true,
+      localMtime: t.mtime,
+      localSize: t.size,
+      status: 'local_only',
+      direction: null,
+      error: null
+    }));
+  }
+
   // ---------- 全局：授权 / 健康检查 ----------
   app.get('/auth/start', (_req, res) => {
     res.redirect(oauth.getAuthUrl(oauth2Client));
@@ -635,7 +660,7 @@ async function main(opts = {}) {
     try {
       // 启动时先用上次的云端时间立即显示，界面看到 X-CSM-Stale 后会在后台刷新
       markCloudChecked(res, req.ctx, await ensureDriveCache(req.ctx));
-      res.json(tablesOf(req.ctx));
+      res.json(tablesWithLocalOf(req.ctx));
     } catch (err) {
       if (err.message === 'OAUTH_REQUIRED') return res.status(401).json({ error: 'OAUTH_REQUIRED' });
       res.status(500).json({ error: err.message });
@@ -647,7 +672,7 @@ async function main(opts = {}) {
       await refreshDriveCache(req.ctx);
       markCloudChecked(res, req.ctx);
       if (req.query.reuse !== '1') clearVerifyCache(req.ctx.id);
-      res.json(tablesOf(req.ctx));
+      res.json(tablesWithLocalOf(req.ctx));
     } catch (err) {
       if (err.message === 'OAUTH_REQUIRED') return res.status(401).json({ error: 'OAUTH_REQUIRED' });
       res.status(500).json({ error: err.message });
@@ -670,9 +695,11 @@ async function main(opts = {}) {
   }
 
   // 批量下载先检查用户所选版本，把云端导出到暂存文件，确认两端仍一致后再替换。
-  async function downloadTable(ctx, entry, log, version) {
+  async function downloadTable(ctx, entry, log, version, { onProgress } = {}) {
     const { cfg, id } = ctx;
     const epoch = authEpoch;
+    const notify = info => { if (typeof onProgress === 'function') try { onProgress(info); } catch (_) {} };
+    notify({ stage: 'checking', percent: 5, detail: '正在检查云端版本与本地绑定…' });
     const info = await cloudInfoOf(entry.spreadsheetId);
     let tmp;
     let summary = null;
@@ -693,6 +720,7 @@ async function main(opts = {}) {
             updateSidecar(cfg.sidecarPath, entry.path, info.modifiedTime);
           }
           driveCaches.get(id).set(entry.spreadsheetId, info);
+          notify({ stage: 'done', percent: 100, detail: '内容已一致，无需下载' });
           return { info, backup: null, summary: null, alreadySynced: true };
         }
         if ((version.reviewed !== true && row.direction !== 'download') || row.status === 'error'
@@ -705,11 +733,14 @@ async function main(opts = {}) {
         tmp = `${entry.savePath}.csm-${randomUUID()}.tmp`;
         const cachedExport = getCachedExportPath(exportCacheDir, entry.spreadsheetId, info.modifiedTime);
         if (cachedExport && fs.existsSync(cachedExport)) {
+          notify({ stage: 'cache', percent: 75, detail: '已命中本地导出缓存，正在校验内容…' });
           fs.copyFileSync(cachedExport, tmp);
         } else {
-          await downloadViaDrive(entry.spreadsheetId, tmp, oauth2Client);
+          notify({ stage: 'connecting', percent: 15, detail: '正在从 Google Drive 导出表格…' });
+          await downloadViaDrive(entry.spreadsheetId, tmp, oauth2Client, { onProgress });
           saveExportToCache(exportCacheDir, entry.spreadsheetId, info.modifiedTime, tmp);
         }
+        notify({ stage: 'verifying', percent: 86, detail: '正在校验内容并备份旧文件…' });
         const cKey = cloudMemoryKey(entry.spreadsheetId, info.modifiedTime);
         let cloud = getMemoryWorkbook(cKey);
         if (!cloud) {
@@ -738,10 +769,14 @@ async function main(opts = {}) {
           throw skipDownload('下载期间两端版本有变化，请刷新后重新选择');
         }
       }
+      notify({ stage: 'saving', percent: 94, detail: '正在备份并写入本地文件…' });
       backup = backups.backupFile(backupRootOf(id), entry.path, entry.savePath, { reason: '下载前自动备份' });
       if (backup && !backup.deduped) log(`  ↳ 已备份本地文件（${backup.id}）\n`);
       if (tmp) fs.renameSync(tmp, entry.savePath);
-      else await downloadViaDrive(entry.spreadsheetId, entry.savePath, oauth2Client);
+      else {
+        notify({ stage: 'connecting', percent: 15, detail: '正在从 Google Drive 导出表格…' });
+        await downloadViaDrive(entry.spreadsheetId, entry.savePath, oauth2Client, { onProgress });
+      }
       const stat = fs.statSync(entry.savePath);
       updateEntry(cfg.statePath, entry.path, {
         lastSyncedModifiedTime: info.modifiedTime,
@@ -752,6 +787,7 @@ async function main(opts = {}) {
       if (cfg.sidecarPath) updateSidecar(cfg.sidecarPath, entry.path, info.modifiedTime);
       delete verifyCacheOf(id)[entry.path];
       driveCaches.get(id).set(entry.spreadsheetId, info);
+      notify({ stage: 'done', percent: 100, detail: '下载完成' });
       return { info, backup, summary };
     } finally {
       if (tmp) fs.rmSync(tmp, { force: true });
@@ -789,7 +825,9 @@ async function main(opts = {}) {
           downloadsInProgress.add(downloadKey);
           try {
             emit('log', `→ downloading ${entry.name} (${p})\n`);
-            const { info, backup, summary, alreadySynced } = await downloadTable(req.ctx, entry, line => emit('log', line), versions?.[p]);
+            const { info, backup, summary, alreadySynced } = await downloadTable(req.ctx, entry, line => emit('log', line), versions?.[p], {
+              onProgress: progress => emit('progress', { path: p, ...progress })
+            });
             if (!alreadySynced) {
               await logHistory(req.ctx, { op: 'download', path: p, name: entry.name, ok: true, cloudModifiedTime: info.modifiedTime, cloudModifiedBy: info.modifiedBy, backup: backup && backup.id });
             }
@@ -831,6 +869,22 @@ async function main(opts = {}) {
     if (buf.length < 4 || buf[0] !== 0x50 || buf[1] !== 0x4b) {
       return res.status(400).json({ error: '本地文件不是有效的 xlsx' });
     }
+    if (req.query.stream === '1') {
+      sseSetup(res);
+      let aborted = false;
+      res.on('close', () => { aborted = !res.writableFinished; });
+      const emit = (ev, data) => { if (!aborted) sseEmit(res, ev, data); };
+      const r = await uploadBufferToCloud(req.ctx, entry, buf, {
+        expect: req.query.expect,
+        force: req.query.force === '1',
+        writeThrough: req.query.writeThrough === '1',
+        overwriteFormulas: req.query.overwriteFormulas === '1',
+        onProgress: progress => emit('progress', { path: entry.path, ...progress })
+      });
+      emit('result', { status: r.status, data: r.body });
+      if (!aborted) res.end();
+      return;
+    }
     const r = await uploadBufferToCloud(req.ctx, entry, buf, {
       expect: req.query.expect,
       force: req.query.force === '1',
@@ -846,8 +900,10 @@ async function main(opts = {}) {
   async function uploadBufferToCloud(ctx, entry, buf, opts = {}) {
     const { cfg, id } = ctx;
     const reply = (status, body) => ({ status, body });
+    const notify = info => { if (typeof opts.onProgress === 'function') try { opts.onProgress(info); } catch (_) {} };
     // 冲突检测：上传前重新查一次云端。用户确认上传时看到的云端时间（expect）或上次同步的时间之后云端又被改过，
     // 直接覆盖会把别人的改动冲掉 —— 返回 409，由用户看过差异后决定是否强制覆盖（force=1）
+    notify({ stage: 'checking', percent: 5, detail: '正在检查云端版本与冲突…' });
     let before;
     try { before = await cloudInfoOf(entry.spreadsheetId); } catch (err) {
       return reply(502, { error: `查询云端状态失败：${err.message}` });
@@ -876,10 +932,11 @@ async function main(opts = {}) {
       // 强制模式下 overwriteFormulas:true 允许覆盖非溢出公式（如 GOOGLETRANSLATE 机翻公式）
       // 配置 preserveCloudFormulas:false 可退回整表替换
       const info = cfg.preserveCloudFormulas === false
-        ? await uploadXlsxToSheet(entry.spreadsheetId, buf, oauth2Client)
+        ? await uploadXlsxToSheet(entry.spreadsheetId, buf, oauth2Client, { onProgress: notify })
         : await uploadXlsxPreservingFormulas(entry.spreadsheetId, buf, oauth2Client, {
             writeThrough: !!opts.writeThrough,
-            overwriteFormulas: !!opts.overwriteFormulas
+            overwriteFormulas: !!opts.overwriteFormulas,
+            onProgress: notify
           });
       const extra = info.formulaProtected ? {
         formulaProtected: true, written: info.written, sourceWriteCount: info.sourceWriteCount, sources: info.sources,
@@ -910,9 +967,11 @@ async function main(opts = {}) {
         try { synced = await cloudInfoOf(entry.spreadsheetId); } catch (_) { /* 退回只用自身时间 */ }
       }
       if (!partial && opts.markSynced !== false) {
+        notify({ stage: 'saving_state', percent: 97, detail: '正在更新同步记录与缓存…' });
         markSynced(synced);
         settleModifiedTime(entry.spreadsheetId, synced.modifiedTime).then(t => { if (t && t.modifiedTime !== synced.modifiedTime) markSynced(t); }).catch(() => {});
       }
+      notify({ stage: 'done', percent: 100, detail: '上传完成' });
       await logHistory(ctx, {
         op: opts.op || 'upload', path: entry.path, name: entry.name, ok: true, forced: !!opts.force,
         cloudModifiedTime: info.modifiedTime, replacedCloudModifiedTime: before.modifiedTime, replacedCloudModifiedBy: before.modifiedBy,
@@ -1595,6 +1654,21 @@ async function main(opts = {}) {
         equalsLocal = sameContent(readWorkbook(entry.savePath), readWorkbook(patched.buffer), entry.diffKeys);
       }
     } catch (_) { /* 本地不存在：不算已同步 */ }
+    if (req.query.stream === '1') {
+      sseSetup(res);
+      let aborted = false;
+      res.on('close', () => { aborted = !res.writableFinished; });
+      const emit = (ev, data) => { if (!aborted) sseEmit(res, ev, data); };
+      const r = await uploadBufferToCloud(req.ctx, entry, patched.buffer, {
+        expect: expect.cloudModifiedTime, force: !!req.body.force, writeThrough: !!req.body.writeThrough,
+        overwriteFormulas: !!req.body.overwriteFormulas,
+        markSynced: equalsLocal, op: 'merge-cloud',
+        onProgress: progress => emit('progress', { path: entry.path, ...progress })
+      });
+      emit('result', { status: r.status, data: r.status === 200 ? { ...r.body, side, warnings: patched.warnings } : r.body });
+      if (!aborted) res.end();
+      return;
+    }
     const r = await uploadBufferToCloud(req.ctx, entry, patched.buffer, {
       expect: expect.cloudModifiedTime, force: !!req.body.force, writeThrough: !!req.body.writeThrough,
       overwriteFormulas: !!req.body.overwriteFormulas,
@@ -1705,7 +1779,7 @@ async function main(opts = {}) {
         }
       }
       await Promise.all(Array.from({ length: Math.min(VERIFY_CONCURRENCY, queue.length) }, worker));
-      res.json({ results, tables: tablesOf(ctx) });
+      res.json({ results, tables: tablesWithLocalOf(ctx) });
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
