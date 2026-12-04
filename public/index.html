@@ -13,7 +13,15 @@
     <!-- Row 1: Chrome 标签栏 (Tab Strip) -->
     <div class="chrome-tab-strip">
       <div class="mac-traffic-placeholder"></div>
-      <nav id="project-tabs" class="project-tabs"></nav>
+      <div class="project-tabs-wrap">
+        <button id="btn-tabs-prev" type="button" class="btn-tab-scroll hidden" title="向左滚动标签栏" aria-label="向左滚动标签栏">
+          <svg width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 15l-5-5 5-5"/></svg>
+        </button>
+        <nav id="project-tabs" class="project-tabs"></nav>
+        <button id="btn-tabs-next" type="button" class="btn-tab-scroll hidden" title="向右滚动标签栏" aria-label="向右滚动标签栏">
+          <svg width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 15l5-5-5-5"/></svg>
+        </button>
+      </div>
       <button id="btn-add-project" type="button" class="btn-chrome-new-tab" title="添加新项目">
         <span class="chrome-plus-icon">+</span>
       </button>
@@ -298,6 +306,10 @@
             <!-- 动态渲染：云端路径 ⇄ 本地路径 + 推断状态 -->
           </div>
           <div class="fl-root-actions">
+            <button id="fl-open-cloud" type="button" class="fl-btn fl-btn-secondary" title="在浏览器中打开 Google Drive 云端根目录" disabled>
+              <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M11 3.5h5.5V9M16.5 3.5 9 11"/><path d="M14.5 11.5v4a1.5 1.5 0 0 1-1.5 1.5h-8A1.5 1.5 0 0 1 3.5 15.5v-8A1.5 1.5 0 0 1 5 6h4"/></svg>
+              <span>打开云端目录</span>
+            </button>
             <button id="fl-open-local" type="button" class="fl-btn fl-btn-secondary" title="在访达中打开映射的本地目录">
               <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3.5 5.5a1.5 1.5 0 0 1 1.5-1.5h3.6a1.5 1.5 0 0 1 1.1.5l1.3 1.5h4a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 3.5 14v-8.5z"/></svg>
               <span>打开本地目录</span>

@@ -11,6 +11,7 @@
     close: $('fl-close'),
     file: $('fl-file'),
     root: $('fl-root'),
+    openCloud: $('fl-open-cloud'),
     rootEdit: $('fl-root-edit'),
     filter: $('fl-filter'),
     filterClear: $('fl-filter-clear'),
@@ -965,7 +966,24 @@
   }
 
   // ---------- 云端目录映射 ----------
+  function cloudRootFolderId() {
+    const r = rootInfo && rootInfo.root;
+    const conf = rootInfo && rootInfo.configured;
+    return (r && r.rootId) || (conf && conf.folderId) || '';
+  }
+
+  function updateCloudOpenBtn() {
+    if (!el.openCloud) return;
+    const folderId = cloudRootFolderId();
+    const r = rootInfo && rootInfo.root;
+    el.openCloud.disabled = !folderId;
+    el.openCloud.title = folderId
+      ? `在浏览器中打开 Google Drive 云端根目录${r && r.rootPath ? `（${r.rootPath}）` : ''}`
+      : (rootInfo ? '暂未识别到云端根目录，请先设置映射或关联云端表' : '正在识别云端根目录…');
+  }
+
   function renderRoot() {
+    updateCloudOpenBtn();
     el.root.innerHTML = '';
     if (!rootInfo) {
       el.root.innerHTML = '<div class="fl-root-loading"><span class="fl-spinner"></span> 正在识别云端目录…</div>';
@@ -1359,7 +1377,14 @@
     setText(el.flash, `已应用云端路径，重新读取清单失败：${err.message}`, 'error');
   }));
   el.cloudPreviewCancel.addEventListener('click', () => closeCloudPreview(true));
-  // 打开映射的本地目录（如 Configs/Input/Datas）
+  // 打开映射的云端根目录 / 本地目录（如 Configs/Input/Datas）
+  if (el.openCloud) {
+    el.openCloud.addEventListener('click', () => {
+      const folderId = cloudRootFolderId();
+      if (!folderId) return;
+      window.open(`https://drive.google.com/drive/folders/${encodeURIComponent(folderId)}`, '_blank', 'noopener,noreferrer');
+    });
+  }
   $('fl-open-local').addEventListener('click', () => revealLocal(localRootParts().join('/')));
 
   el.editClose.addEventListener('click', closeEditor);

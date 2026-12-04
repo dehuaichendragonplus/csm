@@ -165,6 +165,8 @@
   const els = {
     appLogo: document.getElementById('app-logo'),
     projectTabs: document.getElementById('project-tabs'),
+    btnTabsPrev: document.getElementById('btn-tabs-prev'),
+    btnTabsNext: document.getElementById('btn-tabs-next'),
     btnAddProject: document.getElementById('btn-add-project'),
     summary: document.getElementById('summary'),
     groups: document.getElementById('groups'),
@@ -2084,6 +2086,49 @@
 
     updateTabBadges();
     updateProjectNavigation();
+    requestAnimationFrame(() => {
+      const activeTab = els.projectTabs.querySelector('.project-tab.active');
+      if (activeTab) activeTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      updateTabScrollButtons();
+    });
+  }
+
+  function updateTabScrollButtons() {
+    const strip = els.projectTabs;
+    const prev = els.btnTabsPrev;
+    const next = els.btnTabsNext;
+    if (!strip || !prev || !next) return;
+    const overflow = strip.scrollWidth > strip.clientWidth + 2;
+    prev.classList.toggle('hidden', !overflow);
+    next.classList.toggle('hidden', !overflow);
+    if (!overflow) return;
+    prev.disabled = strip.scrollLeft <= 1;
+    next.disabled = strip.scrollLeft + strip.clientWidth >= strip.scrollWidth - 1;
+  }
+
+  if (els.projectTabs) {
+    els.projectTabs.addEventListener('wheel', e => {
+      if (els.projectTabs.scrollWidth <= els.projectTabs.clientWidth + 2) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        els.projectTabs.scrollLeft += e.deltaY;
+      }
+    }, { passive: false });
+    els.projectTabs.addEventListener('scroll', updateTabScrollButtons);
+    if (typeof ResizeObserver === 'function') {
+      new ResizeObserver(updateTabScrollButtons).observe(els.projectTabs);
+    }
+    window.addEventListener('resize', updateTabScrollButtons);
+  }
+  if (els.btnTabsPrev) {
+    els.btnTabsPrev.addEventListener('click', () => {
+      els.projectTabs.scrollBy({ left: -220, behavior: 'smooth' });
+    });
+  }
+  if (els.btnTabsNext) {
+    els.btnTabsNext.addEventListener('click', () => {
+      els.projectTabs.scrollBy({ left: 220, behavior: 'smooth' });
+    });
   }
 
   function updateProjectNavigation() {

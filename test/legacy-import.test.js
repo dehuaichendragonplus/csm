@@ -115,9 +115,53 @@ test('目录浏览：老项目目录返回识别结果，已有配置的目录�
   assert.strictEqual(listDirs(withCfg).legacy, null);
 });
 
-test('项目名跳过 Configs / Res 等通用目录名', () => {
+test('项目名跳过 Configs / Res / BuildTools 等通用目录名', () => {
   assert.strictEqual(guessTitle('/w/SmashBlast1/Res/Configs'), 'SmashBlast1');
   assert.strictEqual(guessTitle('/w/MergeX11/Configs/Input'), 'MergeX11');
+  assert.strictEqual(guessTitle('/w/MergeTM2/BuildTools'), 'MergeTM2');
   assert.strictEqual(guessTitle('/w/Foo'), 'Foo');
   assert.strictEqual(guessTitle('/Configs'), 'Configs');
+});
+
+test('跳过行尾注释里的 xlsx 路径和旧表 ID；无 xlsx 路径的脚本目录（如 BuildTools）也能完整识别', () => {
+  const root = tmp();
+  const tools = path.join(root, 'BuildTools');
+  touch(path.join(tools, 'bcModule.sh'), [
+    'modulesAll=(',
+    `\t{"Game","${ID_A}"}`,
+    `\t# {"OldGame","${ID_C}"}`,
+    ')'
+  ].join('\n'));
+  touch(path.join(tools, 'bcLocalActivity.sh'), [
+    'modulesAll=(',
+    `\t{"LocalActivity","${ID_B}"}  # 本地活动总表(Desktop/Demo/LocalActivity.xlsx)`,
+    ')'
+  ].join('\n'));
+  touch(path.join(tools, 'bcActivity.sh'), [
+    'modulesAll=(',
+    `\t{"GoldenPass","${ID_C}",""}  # 战令（旧表 1rX6I_yLXeAQjDRC6WGYj470-elgK7zG9VdTUdL5_I-M）`,
+    ')'
+  ].join('\n'));
+
+  // 在 BuildTools 本身中：3 张表全部识别出来，且不会被行尾注释里的 Desktop/...xlsx 或旧表 ID 干扰
+  const { entries, sources } = findScriptMappings(tools);
+  assert.deepStrictEqual(entries, [
+    { path: 'Activity/GoldenPass.xlsx', spreadsheetId: ID_C, name: 'GoldenPass' },
+    { path: 'LocalActivity/LocalActivity.xlsx', spreadsheetId: ID_B, name: 'LocalActivity' },
+    { path: 'Module/Game.xlsx', spreadsheetId: ID_A, name: 'Game' }
+  ]);
+  assert.deepStrictEqual(sources, ['bcActivity.sh', 'bcLocalActivity.sh', 'bcModule.sh']);
+
+  // 浏览父目录或兄弟目录时，不会把 BuildTools 里无 xlsx 路径的脚本误判成自己的表
+  assert.strictEqual(inspectLegacy(root).ok, false);
+  const sibling = path.join(root, 'doc');
+  fs.mkdirSync(sibling);
+  assert.strictEqual(inspectLegacy(sibling).ok, false);
+
+  // URL 中的 #gid=0 不应被当作行尾注释截断
+  const withHashUrl = tmp();
+  touch(path.join(withHashUrl, 'bcShop.sh'), `{"Shop","https://docs.google.com/spreadsheets/d/${ID_A}/edit#gid=0","Shop.xlsx"}\n`);
+  assert.deepStrictEqual(findScriptMappings(withHashUrl).entries, [
+    { path: 'Shop.xlsx', spreadsheetId: ID_A, name: 'Shop' }
+  ]);
 });
