@@ -299,3 +299,108 @@ test('uploadXlsxPreservingFormulas：触发各阶段上传进度回调，且无�
   });
   assert.strictEqual(forwarded, true);
 });
+
+test('toValueRanges：相邻行同列区间自动合并为二维块，并支持按单元格上限拆分', () => {
+  // 多行有相同两段非连续列（如 A 列与 D 列同时平移 50 行）→ 合并为 2 个二维 ValueRange 而不是 100 个单行 range
+  const writes = [];
+  for (let r = 0; r < 50; r++) {
+    writes.push({ row: r, col: 0, value: `k${r}` });
+    writes.push({ row: r, col: 3, value: `v${r}` });
+  }
+  const ranges = guard.toValueRanges('ru_RU', writes);
+  assert.strictEqual(ranges.length, 2);
+  assert.strictEqual(ranges[0].range, "'ru_RU'!A1:A50");
+  assert.strictEqual(ranges[0].values.length, 50);
+  assert.strictEqual(ranges[1].range, "'ru_RU'!D1:D50");
+  assert.strictEqual(ranges[1].values[49][0], 'v49');
+
+  // 中间某行列跨度不同时自动断开，绝不重叠
+  const mixed = guard.toValueRanges('S', [
+    { row: 0, col: 0, value: 'a0' }, { row: 0, col: 1, value: 'b0' },
+    { row: 1, col: 0, value: 'a1' },
+    { row: 2, col: 0, value: 'a2' }, { row: 2, col: 1, value: 'b2' }
+  ]);
+  assert.deepStrictEqual(mixed, [
+    { range: "'S'!A1:B1", values: [['a0', 'b0']] },
+    { range: "'S'!A2:A2", values: [['a1']] },
+    { range: "'S'!A3:B3", values: [['a2', 'b2']] }
+  ]);
+
+  // 超过 maxRangeCells 时按行切分大块
+  const split = guard.toValueRanges('Big', writes.filter(w => w.col === 0), { maxRangeCells: 20 });
+  assert.deepStrictEqual(split.map(x => x.range), ["'Big'!A1:A20", "'Big'!A21:A40", "'Big'!A41:A50"]);
+});
+
+test('chunkValueRanges：同时遵守 range 数量、单元格数与字节预算', () => {
+  const { chunkValueRanges } = require('../lib/drive-api');
+  const small = Array.from({ length: 5 }, (_, i) => ({ range: `'S'!A${i + 1}:A${i + 1}`, values: [['x']] }));
+  assert.strictEqual(chunkValueRanges(small, { maxRanges: 2 }).length, 3);
+  assert.strictEqual(chunkValueRanges(small, { maxCells: 2 }).length, 3);
+  const big = [{ range: "'S'!A1:A1", values: [['x'.repeat(200)]] }, { range: "'S'!A2:A2", values: [['y'.repeat(200)]] }];
+  assert.strictEqual(chunkValueRanges(big, { maxBytes: 250 }).length, 2);
+});
+
+test('uploadXlsxPreservingFormulas：18 个工作表整列平移只用极少请求，且遇到 429 自动等待重试并保持进度单调', async () => {
+  const localSheets = {};
+  const cloudSheets = [];
+  for (let sIdx = 0; sIdx < 18; sIdx++) {
+    const title = `lang_${sIdx}`;
+    const localRows = [['key', 'val']];
+    const cloudRowData = [{ values: [s('key'), s('val')] }];
+    // 第 2 行放一个公式，第 3..82 行全部平移差异
+    localRows.push(['k0', 'v0']);
+    cloudRowData.push({ values: [s('k0'), { userEnteredValue: { formulaValue: '=1' }, effectiveValue: { numberValue: 1 } }] });
+    for (let r = 0; r < 80; r++) {
+      localRows.push([`local_k_${r}`, `local_v_${r}`]);
+      cloudRowData.push({ values: [s(`cloud_k_${r}`), s(`cloud_v_${r}`)] });
+    }
+    localSheets[title] = localRows;
+    cloudSheets.push({ properties: { sheetId: sIdx + 1, title, gridProperties: { rowCount: 100, columnCount: 2 } }, data: [{ rowData: cloudRowData }] });
+  }
+  const local = makeXlsx(localSheets);
+  const sheets = fakeSheetsMulti({ BIG: { sheets: cloudSheets } });
+  let attempts = 0;
+  sheets.spreadsheets.values.batchUpdate = async req => {
+    attempts++;
+    if (attempts === 1) {
+      throw Object.assign(new Error("Quota exceeded for quota metric 'Write requests' and limit 'Write requests per minute per user'"), { code: 429 });
+    }
+    sheets.calls.values.push(req);
+    return {};
+  };
+  const events = [];
+  await withFakeDrive(async () => {
+    const r = await uploadXlsxPreservingFormulas('BIG', local, {}, {
+      sheetsClient: sheets,
+      retryOpts: { sleep: async () => {} },
+      onProgress: info => events.push(info)
+    });
+    assert.strictEqual(r.written, 18 * 80 * 2);
+  });
+  // 18 个工作表 * 80 行 * 2 列 = 2880 格，旧逻辑按 200 单行切片需 15 次请求，2D 合并后 18 个 range 只需 1 次！
+  assert.strictEqual(sheets.calls.values.length, 1);
+  assert.ok(events.some(e => e.detail && e.detail.includes('触发云端写入限额')), '应向前端报告限流重试提示');
+  for (let i = 1; i < events.length; i++) {
+    assert.ok(events[i].percent >= events[i - 1].percent, '限流重试后进度仍应单调不回退');
+  }
+});
+
+test('uploadXlsxPreservingFormulas：新建工作表含稀疏空列时合并写入且 written 仍只统计非空格', async () => {
+  const local = makeXlsx({
+    A: [['k', 'v'], ['x', '1']],
+    sparse: [['a', '', 'b'], ['c', 'd', 'e'], ['f', '', 'g']]
+  });
+  const books = { M: { sheets: [{
+    properties: { sheetId: 1, title: 'A', gridProperties: { rowCount: 2, columnCount: 2 } },
+    data: [{ rowData: [{ values: [s('k'), s('v')] }, { values: [s('x'), { userEnteredValue: { formulaValue: '=1' }, effectiveValue: { numberValue: 1 } }] }] }]
+  }] } };
+  const sheets = fakeSheetsMulti(books);
+  sheets.spreadsheets.batchUpdate = async req => { sheets.calls.batchUpdate.push(req); return { data: { replies: [{ addSheet: { properties: { sheetId: 99, title: 'sparse' } } }] } }; };
+  await withFakeDrive(async () => {
+    const r = await uploadXlsxPreservingFormulas('M', local, {}, { sheetsClient: sheets });
+    assert.strictEqual(r.written, 7, '只统计 7 个非空单元格');
+    const data = sheets.calls.values.flatMap(c => c.requestBody.data);
+    assert.strictEqual(data.length, 1, '整个新建工作表应合并为 1 个二维 range');
+    assert.strictEqual(data[0].range, "'sparse'!A1:C3");
+  });
+});
