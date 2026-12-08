@@ -5774,12 +5774,13 @@ button.row-change-summary {
 }
 
 /* ===== 差异窗口：Beyond Compare 风格配色与编辑 =====
-   红 = 两边不同的行（不同的单元格加深 + 红字），紫 = 只有一侧有的行（孤立行，对面斜纹），黄 = 已编辑未保存 */
-.dg tr.mod td { background: #fff1f1; }
-.dg tr.mod .gut, .dg tr.mod .sign { background: #fde2e2; color: #c81e1e; }
-.dg tr.mod td.hl { background: #ffd2d2; color: #c40000; font-weight: 600; }
-.dg tr.mod td.hl mark { text-decoration-color: #c40000; }
+   红 = 两边不同的行（微红底 + 仅改动字符深红高亮），紫 = 只有一侧有的行（孤立行，对面斜纹），黄 = 已编辑未保存 */
+.dg tr.mod td { background: #fff9f9; color: #1e293b; }
+.dg tr.mod .gut, .dg tr.mod .sign { background: #fee2e2; color: #b91c1c; }
+.dg tr.mod td.hl { background: #fef2f2; color: #334155; font-weight: 400; }
+.dg tr.mod td.hl mark { background: #fca5a5; color: #7f1d1d; font-weight: 700; border-radius: 2px; padding: 0 1px; text-decoration: none; }
 .dg tr.mod2 td { border-bottom-color: #f5c2c2; }
+.dg td.inspecting:not(.sel) { box-shadow: inset 0 0 0 1.5px #94a3b8; }
 .dg tr.orph td { background: #f3edff; color: #5b21b6; }
 .dg tr.orph .gut, .dg tr.orph .sign { background: #e6dafd; color: #6d28d9; }
 .dg tr.fill.orph-gap td { background: repeating-linear-gradient(-45deg, #faf7ff, #faf7ff 4px, #ede5fd 4px, #ede5fd 8px); }
@@ -5820,3 +5821,27 @@ button.row-change-summary {
 .diff-ctx.hidden { display: none; }
 .diff-toolbar label { white-space: nowrap; }
 .diff-split .dg .gap-text { left: 72px; }   /* 并排时左侧固定列只有行号 + 箭头（66px），折叠提示紧挨其后，不被遮住 */
+
+/* ===== 底部单元格完整差异对比栏 ===== */
+.diff-cell-detail { border-top: 1px solid var(--border-default); background: var(--bg-subtle, #f8fafc); padding: 8px 14px; display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; max-height: 170px; overflow: auto; }
+.diff-cell-detail.hidden { display: none; }
+.diff-detail-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11.5px; color: var(--text-secondary); }
+.diff-detail-loc { color: var(--text-primary); }
+.diff-detail-same { color: var(--text-tertiary); font-size: 11px; }
+.diff-detail-pills { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-left: auto; }
+.diff-detail-pill { padding: 1px 7px; border-radius: 4px; border: 1px solid var(--border-default); background: var(--bg-surface, #fff); color: var(--text-secondary); font-size: 11px; cursor: pointer; line-height: 1.5; }
+.diff-detail-pill:hover { border-color: var(--primary-border); color: var(--primary); }
+.diff-detail-pill.active { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 600; }
+.diff-detail-body { display: flex; flex-direction: column; gap: 4px; }
+.diff-detail-row { display: flex; align-items: flex-start; gap: 8px; padding: 4px 8px; border-radius: 5px; border: 1px solid #e2e8f0; background: #fff; font-size: 12px; line-height: 1.5; }
+.diff-detail-row.old { background: #fef2f2; border-color: #fecaca; }
+.diff-detail-row.new { background: #f0fdf4; border-color: #bbf7d0; }
+.diff-detail-side { flex: 0 0 68px; font-size: 11px; font-weight: 600; color: var(--text-secondary); padding-top: 1px; white-space: nowrap; }
+.diff-detail-row.old .diff-detail-side { color: #b91c1c; }
+.diff-detail-row.new .diff-detail-side { color: #15803d; }
+.diff-detail-val { flex: 1; min-width: 0; font-family: var(--font-mono); white-space: pre-wrap; word-break: break-all; user-select: text; color: #1e293b; }
+.diff-detail-row.old .diff-detail-val mark { background: #fca5a5; color: #7f1d1d; font-weight: 700; border-radius: 2px; padding: 0 2px; }
+.diff-detail-row.new .diff-detail-val mark { background: #86efac; color: #14532d; font-weight: 700; border-radius: 2px; padding: 0 2px; }
+.diff-detail-val i.ws { font-style: normal; color: #94a3b8; }
+.diff-detail-val mark i.ws { color: inherit; }
+.diff-detail-empty { color: var(--text-tertiary); font-family: var(--font-sans); font-style: italic; }

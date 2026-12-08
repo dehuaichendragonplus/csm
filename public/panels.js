@@ -21,6 +21,7 @@
   const d = {
     modal: $('diff-modal'), title: $('diff-title'), path: $('diff-path'), meta: $('diff-meta'),
     tree: $('diff-tree'), view: $('diff-view'), ruler: $('diff-ruler'), pos: $('diff-pos'),
+    cellDetail: $('diff-cell-detail'),
     seg: $('diff-mode-seg'), swap: $('diff-swap'), onlyCols: $('diff-onlycols'), allRows: $('diff-allrows'),
     prev: $('diff-prev'), next: $('diff-next'),
     find: $('diff-find'), record: $('diff-record'), findSubmit: $('diff-find-submit'),
@@ -63,6 +64,7 @@
     const { resolve, opener } = diffState;
     diffState = null;
     setDiffProgress(null);
+    if (d.cellDetail) { d.cellDetail.innerHTML = ''; d.cellDetail.classList.add('hidden'); }
     d.modal.classList.add('hidden');
     if (opener?.isConnected) opener.focus();
     resolve(result);
@@ -536,14 +538,42 @@
   const escCell = s => escWs(s, /\r\n|\n|\r|\t/g);
   const escMark = s => escWs(s, /\r\n|\n|\r|\t| /g);
 
-  // 单元格里只标出真正变了的那一段（公共前后缀之外）
+  // 单元格里只标出真正变了的字符（先去公共前后缀，中等长度再用字符级 LCS 精确分段）
   function markDiff(a, b) {
     let p = 0;
     while (p < a.length && p < b.length && a[p] === b[p]) p++;
     let s = 0;
     while (s < a.length - p && s < b.length - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
-    if (p + s === 0 || p + s >= a.length) return /^\s|\s$/.test(a) ? escMark(a) : escCell(a);
-    return `${escCell(a.slice(0, p))}<mark>${escMark(a.slice(p, a.length - s))}</mark>${escCell(a.slice(a.length - s))}`;
+    const midA = a.slice(p, a.length - s);
+    const midB = b.slice(p, b.length - s);
+    if (!midA.length) return /^\s|\s$/.test(a) ? escMark(a) : escCell(a);
+    const prefix = escCell(a.slice(0, p));
+    const suffix = escCell(a.slice(a.length - s));
+    if (!midB.length || midA.length * midB.length > 40000) {
+      return `${prefix}<mark>${escMark(midA)}</mark>${suffix}`;
+    }
+    const m = midA.length;
+    const n = midB.length;
+    const dp = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
+    for (let i = m - 1; i >= 0; i--) {
+      for (let j = n - 1; j >= 0; j--) {
+        dp[i][j] = midA[i] === midB[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    const segs = [];
+    let i = 0, j = 0;
+    const pushSeg = (same, ch) => {
+      if (segs.length && segs[segs.length - 1].same === same) segs[segs.length - 1].text += ch;
+      else segs.push({ same, text: ch });
+    };
+    while (i < m && j < n) {
+      if (midA[i] === midB[j]) { pushSeg(true, midA[i]); i++; j++; }
+      else if (dp[i + 1][j] >= dp[i][j + 1]) { pushSeg(false, midA[i]); i++; }
+      else { j++; }
+    }
+    while (i < m) { pushSeg(false, midA[i]); i++; }
+    const midHtml = segs.map(seg => seg.same ? escCell(seg.text) : `<mark>${escMark(seg.text)}</mark>`).join('');
+    return `${prefix}${midHtml}${suffix}`;
   }
 
   function cellsHtml(vals, cols, hl, other, side, miss, rowObj) {
@@ -604,12 +634,12 @@
     h += '</tr></thead><tbody>';
     rows.forEach((r, x) => {
       const g = r.g >= 0 ? ` data-g="${r.g}"` : '';
-      if (r.t === 'ctx') h += `<tr><td class="gut g1">${r.o ?? ''}</td><td class="gut g2">${r.n ?? ''}</td><td class="sign s3"></td>${cellsHtml(r.v, cols)}</tr>`;
-      else if (r.t === 'del') h += `<tr class="orph"${g}><td class="gut g1">${r.o}</td><td class="gut g2"></td><td class="sign s3">${so}</td>${cellsHtml(r.v, cols, null, null, 'old', miss.old, r.oe)}</tr>`;
-      else if (r.t === 'add') h += `<tr class="orph"${g}><td class="gut g1"></td><td class="gut g2">${r.n}</td><td class="sign s3">${sn}</td>${cellsHtml(r.v, cols, null, null, 'new', miss.new, r.ne)}</tr>`;
+      if (r.t === 'ctx') h += `<tr data-r="${x}"><td class="gut g1">${r.o ?? ''}</td><td class="gut g2">${r.n ?? ''}</td><td class="sign s3"></td>${cellsHtml(r.v, cols)}</tr>`;
+      else if (r.t === 'del') h += `<tr class="orph"${g} data-r="${x}"><td class="gut g1">${r.o}</td><td class="gut g2"></td><td class="sign s3">${so}</td>${cellsHtml(r.v, cols, null, null, 'old', miss.old, r.oe)}</tr>`;
+      else if (r.t === 'add') h += `<tr class="orph"${g} data-r="${x}"><td class="gut g1"></td><td class="gut g2">${r.n}</td><td class="sign s3">${sn}</td>${cellsHtml(r.v, cols, null, null, 'new', miss.new, r.ne)}</tr>`;
       else if (r.t === 'mod') {
-        h += `<tr class="mod"${g}><td class="gut g1">${r.o}</td><td class="gut g2"></td><td class="sign s3">${so}</td>${cellsHtml(r.ov, cols, r.d, r.nv, 'old', miss.old, r.oe)}</tr>`;
-        h += `<tr class="mod mod2"${g}><td class="gut g1"></td><td class="gut g2">${r.n}</td><td class="sign s3">${sn}</td>${cellsHtml(r.nv, cols, r.d, r.ov, 'new', miss.new, r.ne)}</tr>`;
+        h += `<tr class="mod"${g} data-r="${x}"><td class="gut g1">${r.o}</td><td class="gut g2"></td><td class="sign s3">${so}</td>${cellsHtml(r.ov, cols, r.d, r.nv, 'old', miss.old, r.oe)}</tr>`;
+        h += `<tr class="mod mod2"${g} data-r="${x}"><td class="gut g1"></td><td class="gut g2">${r.n}</td><td class="sign s3">${sn}</td>${cellsHtml(r.nv, cols, r.d, r.ov, 'new', miss.new, r.ne)}</tr>`;
       } else h += `<tr class="gap${r.fixed ? ' fixed' : ''}" data-x="${x}"><td class="gut g1">⋯</td><td class="gut g2">⋯</td><td class="sign s3"></td><td colspan="${cols.length}"><span class="gap-text">${gapText(r)}</span></td></tr>`;
     });
     return `${h}</tbody></table>`;
@@ -628,7 +658,7 @@
     // 缺这一行的一侧画斜纹占位（Beyond Compare 的孤立行对面也是空的）
     const fill = (r, attrs) => `<tr class="fill${r.t === 'add' || r.t === 'del' ? ' orph-gap' : ''}"${attrs}><td class="gut g1"></td><td class="sign s2">${arrowHtml(r, side, edit)}</td><td colspan="${cols.length}" data-c="${cols[0] ?? 0}"></td></tr>`;
     rows.forEach((r, x) => {
-      const attrs = `${r.g >= 0 ? ` data-g="${r.g}"` : ''}${r.p != null ? ` data-p="${r.p}"` : ''}`;
+      const attrs = `${r.g >= 0 ? ` data-g="${r.g}"` : ''}${r.p != null ? ` data-p="${r.p}"` : ''} data-r="${x}"`;
       const no = side === 'old' ? r.o : r.n;
       const obj = side === 'old' ? r.oe : r.ne;
       const added = obj && obj.add ? ' ed-row' : '';
@@ -685,6 +715,7 @@
       if (st.data.diff.identical) box.appendChild(el('div', 'diff-same-big', '✓ 两边内容完全一致'));
       box.appendChild(el('div', null, sheet ? `工作表「${sheet.name}」两边一致 · ${sheet.localRows} 行` : '没有工作表'));
       d.view.appendChild(box);
+      if (d.cellDetail) { d.cellDetail.innerHTML = ''; d.cellDetail.classList.add('hidden'); }
       updatePos();
       return;
     }
@@ -770,24 +801,154 @@
     if (prefs.onlyCols && cols.length < view.cols) notes.push(`已隐藏 ${view.cols - cols.length} 个没有改动的列。`);
     if (notes.length) d.view.appendChild(el('div', 'diff-note', notes.join(' ')));
     st.groups = Array.from({ length: groupCount }, (_, g) => g);
+    st.visibleCols = cols;
+    st.activeSheetObj = vs;
+    if (!st.inspect || st.inspect.sheet !== st.sheet || st.inspect.rIdx >= rows.length) {
+      const firstDiffIdx = rows.findIndex(r => r.g >= 0);
+      if (firstDiffIdx >= 0) inspectRow(firstDiffIdx);
+      else st.inspect = null;
+    }
     requestAnimationFrame(drawRuler);
     paintSelection();
+    renderCellDetail();
     updatePos();
     updateEditBar();
   }
 
-  function onViewClick(e) {
-    const tr = e.target.closest('tr.gap');
-    if (!tr || tr.classList.contains('fixed')) return;
+  // ---------- 底部单元格完整差异栏：解决长文本被截断、看不出具体改动字符 ----------
+  function diffColsOfRow(r, cols) {
+    const out = [];
+    if (r.t === 'mod' && r.d) {
+      for (const c of cols) if (r.d.has(c)) out.push(c);
+    }
+    for (const ed of [r.oe?.ed, r.ne?.ed]) {
+      if (ed) for (const c of ed) if (!out.includes(c) && cols.includes(c)) out.push(c);
+    }
+    return out;
+  }
+
+  function inspectRow(rIdx, preferredCol = null) {
     const st = diffState;
-    const r = st.rows[Number(tr.dataset.x)];
-    if (!r || r.key == null) return;
-    if (!st.expanded.has(st.sheet)) st.expanded.set(st.sheet, new Set());
-    st.expanded.get(st.sheet).add(r.key);
-    const top = panes[0].scrollTop;
-    const left = panes[0].scrollLeft;
-    renderSheet();
-    panes.forEach(p => { p.scrollTop = top; p.scrollLeft = left; });
+    if (!st || !st.rows || rIdx < 0 || rIdx >= st.rows.length) return;
+    const r = st.rows[rIdx];
+    if (!r || r.t === 'gap') return;
+    const cols = st.visibleCols || [];
+    const diffCols = diffColsOfRow(r, cols);
+    let c = preferredCol;
+    if (c == null || !cols.includes(c)) {
+      if (diffCols.length) c = diffCols[0];
+      else {
+        const vals = r.t === 'mod' ? r.ov : r.v;
+        c = cols.find(col => vals && vals[col] !== undefined && vals[col] !== '') ?? cols[0] ?? 0;
+      }
+    }
+    st.inspect = { sheet: st.sheet, rIdx, c };
+  }
+
+  function renderCellDetail() {
+    if (!d.cellDetail) return;
+    const st = diffState;
+    const ins = st && st.inspect;
+    if (!st || !ins || ins.sheet !== st.sheet || !st.rows || !st.rows[ins.rIdx]) {
+      d.cellDetail.innerHTML = '';
+      d.cellDetail.classList.add('hidden');
+      return;
+    }
+    const r = st.rows[ins.rIdx];
+    if (!r || r.t === 'gap') { d.cellDetail.classList.add('hidden'); return; }
+    const sheet = st.activeSheetObj || activeSheets(st)[st.sheet];
+    const cols = st.visibleCols || [];
+    const c = ins.c;
+    const miss = missingCols(sheet);
+
+    let oldVal = null;
+    let newVal = null;
+    if (r.t === 'ctx') {
+      oldVal = r.o != null && !miss.old.has(c) ? String(r.v?.[c] ?? '') : null;
+      newVal = r.n != null && !miss.new.has(c) ? String(r.v?.[c] ?? '') : null;
+    } else if (r.t === 'mod') {
+      oldVal = !miss.old.has(c) ? String(r.ov?.[c] ?? '') : null;
+      newVal = !miss.new.has(c) ? String(r.nv?.[c] ?? '') : null;
+    } else if (r.t === 'del') {
+      oldVal = !miss.old.has(c) ? String(r.v?.[c] ?? '') : null;
+      newVal = null;
+    } else if (r.t === 'add') {
+      oldVal = null;
+      newVal = !miss.new.has(c) ? String(r.v?.[c] ?? '') : null;
+    }
+
+    const rowTag = r.o != null && r.n != null && r.o !== r.n
+      ? `左 #${r.o} / 右 #${r.n}`
+      : `第 ${r.o ?? r.n ?? '?'} 行`;
+    const colText = headLabel(sheet, c);
+    const diffCols = diffColsOfRow(r, cols);
+    const pills = diffCols.length > 1
+      ? `<span class="diff-detail-pills">${diffCols.map(dc => `<button type="button" class="diff-detail-pill${dc === c ? ' active' : ''}" data-col="${dc}">${esc(headLabel(sheet, dc))}</button>`).join('')}</span>`
+      : '';
+    const sameNote = oldVal != null && newVal != null && oldVal === newVal
+      ? '<span class="diff-detail-same">（两侧内容相同）</span>'
+      : '';
+
+    const fmtVal = (val, other) => {
+      if (val === null) return '<span class="diff-detail-empty">（该侧无此行或无此列）</span>';
+      if (val === '') return '<span class="diff-detail-empty">（空）</span>';
+      if (other !== null && other !== val) return other === '' ? `<mark>${escMark(val)}</mark>` : markDiff(val, other);
+      return escCell(val);
+    };
+
+    d.cellDetail.innerHTML = `
+      <div class="diff-detail-head">
+        <span class="diff-detail-loc">${esc(rowTag)} · <b>${esc(colText)}</b></span>
+        ${sameNote}
+        ${pills}
+      </div>
+      <div class="diff-detail-body">
+        <div class="diff-detail-row old">
+          <span class="diff-detail-side">左 · ${esc(SIDE_NAME[st.oldSide])}</span>
+          <div class="diff-detail-val">${fmtVal(oldVal, newVal)}</div>
+        </div>
+        <div class="diff-detail-row new">
+          <span class="diff-detail-side">右 · ${esc(SIDE_NAME[st.newSide])}</span>
+          <div class="diff-detail-val">${fmtVal(newVal, oldVal)}</div>
+        </div>
+      </div>`;
+    d.cellDetail.classList.remove('hidden');
+
+    for (const p of panes) {
+      p.querySelectorAll('td.inspecting').forEach(td => td.classList.remove('inspecting'));
+      p.querySelectorAll(`tr[data-r="${ins.rIdx}"] td[data-c="${c}"]`).forEach(td => td.classList.add('inspecting'));
+    }
+  }
+
+  if (d.cellDetail) {
+    d.cellDetail.addEventListener('click', e => {
+      const btn = e.target.closest('button.diff-detail-pill[data-col]');
+      if (!btn || !diffState?.inspect) return;
+      diffState.inspect.c = Number(btn.dataset.col);
+      renderCellDetail();
+    });
+  }
+
+  function onViewClick(e) {
+    const trGap = e.target.closest('tr.gap');
+    if (trGap && !trGap.classList.contains('fixed')) {
+      const st = diffState;
+      const r = st.rows[Number(trGap.dataset.x)];
+      if (!r || r.key == null) return;
+      if (!st.expanded.has(st.sheet)) st.expanded.set(st.sheet, new Set());
+      st.expanded.get(st.sheet).add(r.key);
+      const top = panes[0].scrollTop;
+      const left = panes[0].scrollLeft;
+      renderSheet();
+      panes.forEach(p => { p.scrollTop = top; p.scrollLeft = left; });
+      return;
+    }
+    const td = e.target.closest('td[data-c]');
+    const tr = td && td.closest('tr[data-r]');
+    if (td && tr && diffState) {
+      inspectRow(Number(tr.dataset.r), Number(td.dataset.c));
+      renderCellDetail();
+    }
   }
 
   // ---------- 右侧标尺：整张表的改动分布 + 当前可视范围 ----------
@@ -863,6 +1024,11 @@
     }
     const first = panes[0].querySelector(`tr[data-g="${g}"]`);
     if (first) panes[0].scrollTop = Math.max(0, first.offsetTop - panes[0].clientHeight / 3);
+    const rIdx = st.rows ? st.rows.findIndex(r => r.g === g) : -1;
+    if (rIdx >= 0) {
+      inspectRow(rIdx);
+      renderCellDetail();
+    }
     updatePos();
   }
 
