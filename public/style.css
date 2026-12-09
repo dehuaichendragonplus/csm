@@ -375,6 +375,13 @@ html, body {
   box-shadow: 0 1px 3px rgba(245, 158, 11, 0.35);
 }
 
+/* 本地变更：紫色，与本地变更状态标识保持一致 */
+.project-tab .tab-badge-local {
+  background: #7c3aed;
+  color: #ffffff;
+  box-shadow: 0 1px 3px rgba(124, 58, 237, 0.35);
+}
+
 @keyframes tab-badge-pulse {
   0%, 100% { transform: scale(1); }
   50% { transform: scale(1.08); }

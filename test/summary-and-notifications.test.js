@@ -113,6 +113,30 @@ test('projects-summary, badge, and notify APIs', async () => {
     const dataProjectsAfter = await resProjectsAfter.json();
     assert.strictEqual(dataProjectsAfter[0].dir, newProjDir);
     assert.strictEqual(dataProjectsAfter[0].name, 'RenamedGame');
+
+    // 6. 验证 local_changed（本地变更）也计入 pending 与 localChanged
+    fs.mkdirSync(path.join(newProjDir, 'Datas'), { recursive: true });
+    fs.writeFileSync(path.join(newProjDir, 'filelist.json'), JSON.stringify([
+      { path: 'Datas/LocalMod.xlsx', name: 'LocalMod', spreadsheetId: 'sheet-local-mod' }
+    ]));
+    fs.writeFileSync(path.join(newProjDir, 'Datas/LocalMod.xlsx'), 'modified-local-content');
+    const stateFile = path.join(dataDir, 'projects', 'proj-test-1', '.sync_state.json');
+    fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+    fs.writeFileSync(stateFile, JSON.stringify({
+      'Datas/LocalMod.xlsx': {
+        lastSyncedModifiedTime: '2026-12-01T00:00:00.000Z',
+        lastSyncedSize: 10,
+        lastSyncedMtime: '2026-12-01T00:00:00.000Z',
+        lastSyncedHash: '0000000000000000000000000000000000000000'
+      }
+    }));
+    const resLocalSummary = await fetch(`http://127.0.0.1:${port}/api/projects-summary`);
+    assert.strictEqual(resLocalSummary.status, 200);
+    const localSummary = await resLocalSummary.json();
+    assert.strictEqual(localSummary.projects[0].localChanged, 1);
+    assert.strictEqual(localSummary.projects[0].pending, 1);
+    assert.strictEqual(localSummary.totalPending, 1);
+
     fs.rmSync(newProjDir, { recursive: true, force: true });
   } finally {
     await new Promise(resolve => server.close(resolve));

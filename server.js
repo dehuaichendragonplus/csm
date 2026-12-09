@@ -566,7 +566,8 @@ async function main(opts = {}) {
     const conflict = rows.filter(r => r.status === 'conflict').length;
     const missing = rows.filter(r => r.status === 'missing_local').length;
     const neverSynced = rows.filter(r => r.status === 'never_synced').length;
-    const pending = rows.filter(r => r.direction === 'download' || r.direction === 'conflict' || r.status === 'never_synced').length;
+    const localChanged = rows.filter(r => r.status === 'local_changed').length;
+    const pending = rows.filter(r => r.direction === 'download' || r.direction === 'conflict' || r.status === 'never_synced' || r.status === 'local_changed').length;
     return {
       id,
       name: ctx.project.name,
@@ -576,7 +577,8 @@ async function main(opts = {}) {
       updated,
       conflict,
       missing,
-      neverSynced
+      neverSynced,
+      localChanged
     };
   }
 

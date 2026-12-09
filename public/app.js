@@ -40,7 +40,7 @@
   }
 
   // ---------- 项目状态汇总与 Dock / Tab 角标 ----------
-  const projectSummaries = new Map(); // id -> { pending, updated, conflict, missing, neverSynced, total }
+  const projectSummaries = new Map(); // id -> { pending, updated, conflict, missing, neverSynced, localChanged, total }
 
   function updateDockBadge(count) {
     const num = parseInt(count, 10) || 0;
@@ -77,9 +77,14 @@
         } else if (summary.updated > 0) {
           badgeEl.className = 'tab-badge tab-badge-updated';
           badgeEl.title = `${summary.updated} 张云端有更新，共 ${pending} 张待处理`;
+        } else if (summary.localChanged > 0 && !(summary.missing > 0 || summary.neverSynced > 0)) {
+          badgeEl.className = 'tab-badge tab-badge-local';
+          badgeEl.title = `${summary.localChanged} 张本地变更待处理`;
         } else {
           badgeEl.className = 'tab-badge tab-badge-pending';
-          badgeEl.title = `${pending} 张待处理`;
+          badgeEl.title = summary.localChanged > 0
+            ? `含 ${summary.localChanged} 张本地变更，共 ${pending} 张待处理`
+            : `${pending} 张待处理`;
         }
       } else {
         badgeEl.textContent = '';
@@ -107,6 +112,7 @@
             conflict: p.conflict || 0,
             missing: p.missing || 0,
             neverSynced: p.neverSynced || 0,
+            localChanged: p.localChanged || 0,
             total: p.total || 0
           });
         });
@@ -566,13 +572,14 @@
 
     // 更新当前项目角标统计并同步 Dock Badge
     if (currentId) {
-      const pendingCount = (counts.conflict || 0) + (counts.updated || 0) + (counts.missing_local || 0) + (counts.never_synced || 0);
+      const pendingCount = (counts.conflict || 0) + (counts.updated || 0) + (counts.missing_local || 0) + (counts.never_synced || 0) + (counts.local_changed || 0);
       projectSummaries.set(currentId, {
         pending: pendingCount,
         updated: counts.updated || 0,
         conflict: counts.conflict || 0,
         missing: counts.missing_local || 0,
         neverSynced: counts.never_synced || 0,
+        localChanged: counts.local_changed || 0,
         total: rows.length
       });
       updateTabBadges();
