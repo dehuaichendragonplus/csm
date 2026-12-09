@@ -1537,6 +1537,26 @@ button:disabled {
   text-overflow: ellipsis;
 }
 
+.status-sub-info .user-tag-local {
+  background: #f5f3ff;
+  color: #7c3aed;
+  border-color: #ddd6fe;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-weight: 500;
+  margin-left: 0;
+  flex-shrink: 0;
+}
+
+.status-sub-info .time-text {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .status-sub-info .reveal-link {
   color: var(--primary);
   text-decoration: none;

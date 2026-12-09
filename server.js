@@ -43,6 +43,7 @@ const { pickFolder } = require('./lib/native-picker');
 const { sseSetup, sseEmit } = require('./lib/sse');
 const bookmarksLib = require('./lib/bookmarks');
 const faviconsLib = require('./lib/favicons');
+const { resolveLocalModifiers, resolveLocalModifier } = require('./lib/local-author');
 const { runSteps } = require('./lib/gen-client-runner');
 const { loadSidecar, updateSidecar } = require('./lib/version-sidecar');
 
@@ -320,22 +321,32 @@ async function main(opts = {}) {
     const { entries } = filelistEditor.readFilelistRaw(cfg.filelistPath);
     const baseDir = path.dirname(cfg.filelistPath);
     const scanRoot = localTables.scanRootOf(entries, cfg.cloudRoot && cfg.cloudRoot.local, baseDir);
-    return localTables.scanLocalTables(baseDir, scanRoot, entries).map(t => ({
-      name: t.name,
-      path: t.path,
-      description: '',
-      spreadsheetId: null,
-      cloudName: null,
-      cloudModifiedTime: null,
-      cloudModifiedBy: null,
-      lastSyncedModifiedTime: null,
-      localExists: true,
-      localMtime: t.mtime,
-      localSize: t.size,
-      status: 'local_only',
-      direction: null,
-      error: null
-    }));
+    const scanned = localTables.scanLocalTables(baseDir, scanRoot, entries);
+    const modifiers = resolveLocalModifiers(scanned.map(t => ({
+      savePath: path.join(baseDir, t.path),
+      version: `${t.size}:${t.mtime}`
+    })));
+    return scanned.map(t => {
+      const modInfo = modifiers.get(path.join(baseDir, t.path));
+      return {
+        name: t.name,
+        path: t.path,
+        description: '',
+        spreadsheetId: null,
+        cloudName: null,
+        cloudModifiedTime: null,
+        cloudModifiedBy: null,
+        lastSyncedModifiedTime: null,
+        localExists: true,
+        localMtime: t.mtime,
+        localSize: t.size,
+        localModifiedBy: modInfo ? modInfo.author : null,
+        localModifiedBySource: modInfo ? modInfo.source : null,
+        status: 'local_only',
+        direction: null,
+        error: null
+      };
+    });
   }
 
   // ---------- 全局：授权 / 健康检查 ----------
@@ -1546,6 +1557,7 @@ async function main(opts = {}) {
       const snapshot = randomUUID();
       diffSnapshots.set(snapshot, { id: req.ctx.id, path: entry.path, local: localWb, cloud: cloudWb, keys: entry.diffKeys });
       if (diffSnapshots.size > 2) diffSnapshots.delete(diffSnapshots.keys().next().value);
+      const localMod = localStat ? resolveLocalModifier(entry.savePath, fileVersion(localStat)) : { author: null, source: null };
       res.json({
         snapshot,
         path: entry.path,
@@ -1556,7 +1568,13 @@ async function main(opts = {}) {
           localVersion: localStat ? fileVersion(localStat) : null,
           reviewed: true
         },
-        local: localStat ? { exists: true, size: localStat.size, mtime: localStat.mtime.toISOString() } : { exists: false },
+        local: localStat ? {
+          exists: true,
+          size: localStat.size,
+          mtime: localStat.mtime.toISOString(),
+          modifiedBy: localMod.author,
+          modifiedBySource: localMod.source
+        } : { exists: false },
         cloud: {
           spreadsheetId: entry.spreadsheetId, modifiedTime: info.modifiedTime, modifiedBy: info.modifiedBy, name: info.name,
           ownModifiedTime: info.ownModifiedTime || null, changedVia: info.changedVia || null, sourceWarning: info.sourceWarning || null

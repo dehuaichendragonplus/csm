@@ -211,7 +211,7 @@
   function renderMeta() {
     const { data, mode, oldSide, newSide } = diffState;
     const sideText = side => side === 'local'
-      ? (data.local.exists ? `修改于 ${fmt(data.local.mtime)} · ${fmtSize(data.local.size)}` : '本地还没有这个文件')
+      ? (data.local.exists ? `修改于 ${fmt(data.local.mtime)}${data.local.modifiedBy ? ` · ${data.local.modifiedBy}` : ''} · ${fmtSize(data.local.size)}` : '本地还没有这个文件')
       : `修改于 ${fmt(data.cloud.modifiedTime)}${data.cloud.changedVia ? `（源表「${data.cloud.changedVia.name || data.cloud.changedVia.id}」）` : ''}${data.cloud.modifiedBy ? ` · ${data.cloud.modifiedBy}` : ''}${data.cloud.name ? ` · ${data.cloud.name}` : ''}${data.cloud.sourceWarning ? ` · ⚠ ${data.cloud.sourceWarning}` : ''}`;
     if (d.metaSides) d.metaSides.innerHTML = '';
     if (d.metaSummary) d.metaSummary.innerHTML = '';
