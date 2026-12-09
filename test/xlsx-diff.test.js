@@ -192,3 +192,40 @@ test('sameCell / diffWorkbooks：换行符 \\r\\n、\\r 与 \\n 视为相同（W
   const cloud = [{ name: 'S', rows: [['##var', 'Key', 'IsEnabled'], ['##desc', '活动Key\n主键', '是否启用\n只影响']] }];
   assert.strictEqual(diffWorkbooks(local, cloud, { view: false }).identical, true);
 });
+
+test('headerMeta：提取 Luban 的类型与中文描述元数据行（含无 ## 前缀的类型/注释行）', () => {
+  const local = [{
+    name: 'InterAd',
+    rows: [
+      ['##var', 'id', 'unlockLv', 'freezeCD'],
+      ['', 'int', 'int', 'int'],
+      ['', '', '解锁关卡', '单位冷却'],
+      ['', '201', '11', '60']
+    ]
+  }];
+  const cloud = [{
+    name: 'InterAd',
+    rows: [
+      ['##var', 'id', 'unlockLv', 'freezeCD', 'extra'],
+      ['', 'int', 'int', 'int', 'string'],
+      ['', '', '解锁关卡', '单位冷却', '新增备注'],
+      ['', '201', '25', '120', 'x']
+    ]
+  }];
+  const sheet = diffWorkbooks(local, cloud).sheets[0];
+  assert.strictEqual(sheet.headerMeta.isLuban, true);
+  assert.deepStrictEqual(sheet.headerMeta.metaRows, [1, 2, 3]);
+  assert.strictEqual(sheet.headerMeta.types[1], 'int');
+  assert.strictEqual(sheet.headerMeta.types[4], 'string');
+  assert.strictEqual(sheet.headerMeta.descs[2], '解锁关卡');
+  assert.strictEqual(sheet.headerMeta.descs[4], '新增备注');
+
+  // 无类型/注释行时，不能把第一条数据行误判为元数据行
+  const plain = diffWorkbooks(
+    [{ name: 'Item', rows: [['##var', 'id', 'name'], ['', '1', 'Apple']] }],
+    [{ name: 'Item', rows: [['##var', 'id', 'name'], ['', '1', 'Pear']] }]
+  ).sheets[0];
+  assert.deepStrictEqual(plain.headerMeta.metaRows, [1]);
+  assert.deepStrictEqual(plain.headerMeta.types, []);
+  assert.deepStrictEqual(plain.headerMeta.descs, []);
+});

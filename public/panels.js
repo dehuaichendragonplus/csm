@@ -20,9 +20,10 @@
   // ======================= 差异预览（类似 Fork 的逐行对照） =======================
   const d = {
     modal: $('diff-modal'), title: $('diff-title'), path: $('diff-path'), meta: $('diff-meta'),
+    metaSides: $('diff-meta-sides'), metaSummary: $('diff-meta-summary'),
     tree: $('diff-tree'), view: $('diff-view'), ruler: $('diff-ruler'), pos: $('diff-pos'),
     cellDetail: $('diff-cell-detail'),
-    seg: $('diff-mode-seg'), swap: $('diff-swap'), onlyCols: $('diff-onlycols'), allRows: $('diff-allrows'),
+    seg: $('diff-mode-seg'), swap: $('diff-swap'), onlyCols: $('diff-onlycols'), onlyColsWrap: $('diff-onlycols-wrap'), rowFilter: $('diff-row-filter'),
     prev: $('diff-prev'), next: $('diff-next'),
     find: $('diff-find'), record: $('diff-record'), findSubmit: $('diff-find-submit'),
     findClear: $('diff-find-clear'), findStatus: $('diff-find-status'),
@@ -31,7 +32,7 @@
     progressTrack: $('diff-progress-track'), progressFill: $('diff-progress-fill'),
     direction: $('diff-direction-status'), dl: $('diff-download'), dlHint: $('diff-download-hint'),
     ul: $('diff-upload'), ulHint: $('diff-upload-hint'), ulAction: $('diff-upload-action'), forceUl: $('diff-force-upload'),
-    editTools: $('diff-edit-tools'), copyRight: $('diff-copy-right'), copyLeft: $('diff-copy-left'), undo: $('diff-undo'),
+    editTools: $('diff-edit-tools'), undo: $('diff-undo'),
     saveActions: $('diff-save-actions'), saveLocal: $('diff-save-local'), saveCloud: $('diff-save-cloud'),
     discard: $('diff-discard'), saveStatus: $('diff-save-status')
   };
@@ -51,10 +52,17 @@
   const CONTEXT = 3;          // 改动前后保留的相同行数，其余折叠
   const MIN_FOLD = 4;         // 少于这么多行的相同段不折叠
 
-  const PREF = { mode: 'csm.diff.mode', onlyCols: 'csm.diff.onlyCols', allRows: 'csm.diff.allRows' };
+  const PREF = { mode: 'csm.diff.mode', onlyCols: 'csm.diff.onlyCols', rowFilter: 'csm.diff.rowFilter' };
   const getPref = (k, def) => { try { const v = localStorage.getItem(k); return v == null ? def : v; } catch (_) { return def; } };
   const setPref = (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} };
-  const prefs = { mode: getPref(PREF.mode, 'unified'), onlyCols: getPref(PREF.onlyCols, '0') === '1', allRows: getPref(PREF.allRows, '0') === '1' };
+  const VALID_MODES = new Set(['matrix', 'cards', 'pivot', 'inspector']);
+  const rawMode = getPref(PREF.mode, 'matrix');
+  const rawRowFilter = getPref(PREF.rowFilter, 'diff');
+  const prefs = {
+    mode: VALID_MODES.has(rawMode) ? rawMode : 'matrix',
+    onlyCols: getPref(PREF.onlyCols, '1') === '1',
+    rowFilter: ['diff', 'context', 'all'].includes(rawRowFilter) ? rawRowFilter : 'diff'
+  };
 
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const colLetter = c => { let s = ''; for (let n = c + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s; return s; };
@@ -116,7 +124,8 @@
     d.record.value = '';
     d.findStatus.textContent = '';
     d.findClear.classList.add('hidden');
-    d.meta.textContent = '';
+    if (d.metaSides) d.metaSides.innerHTML = '';
+    if (d.metaSummary) d.metaSummary.innerHTML = '';
     const txtNode = showPlaceholder('正在比较表格差异…', { withSpinner: true });
     const startTime = Date.now();
     diffLoadingTimer = setInterval(() => {
@@ -144,6 +153,10 @@
       st.newSide = incomingSide() || 'cloud';
       st.oldSide = st.newSide === 'cloud' ? 'local' : 'cloud';
       st.expanded = new Map();
+      st.pivotCol = null;
+      st.pivotExpanded = new Set();
+      st.inspIdx = 0;
+      st.inspShowAll = false;
       st.showSame = data.diff.identical;
       const first = data.diff.sheets.findIndex(s => s.status !== 'same');
       st.sheet = first >= 0 ? first : 0;
@@ -200,14 +213,22 @@
     const sideText = side => side === 'local'
       ? (data.local.exists ? `修改于 ${fmt(data.local.mtime)} · ${fmtSize(data.local.size)}` : '本地还没有这个文件')
       : `修改于 ${fmt(data.cloud.modifiedTime)}${data.cloud.changedVia ? `（源表「${data.cloud.changedVia.name || data.cloud.changedVia.id}」）` : ''}${data.cloud.modifiedBy ? ` · ${data.cloud.modifiedBy}` : ''}${data.cloud.name ? ` · ${data.cloud.name}` : ''}${data.cloud.sourceWarning ? ` · ⚠ ${data.cloud.sourceWarning}` : ''}`;
-    d.meta.innerHTML = '';
+    if (d.metaSides) d.metaSides.innerHTML = '';
+    if (d.metaSummary) d.metaSummary.innerHTML = '';
     const sides = el('div', 'dm-sides');
-    const chip = (cls, pos, side) => { const c = el('span', `dm-chip ${cls} ${side}`); c.append(el('b', null, pos), ` ${SIDE_NAME[side]}`); return c; };
-    sides.append(chip('old', '左', oldSide), el('span', 'dm-text', sideText(oldSide)), el('span', 'dm-arrow', '⇄'), chip('new', '右', newSide), el('span', 'dm-text', sideText(newSide)));
-    d.meta.appendChild(sides);
+    const chip = (cls, side) => el('span', `dm-chip ${cls} ${side}`, SIDE_NAME[side]);
+    sides.append(chip('old', oldSide), el('span', 'dm-text', sideText(oldSide)), el('span', 'dm-arrow', '⇄'), chip('new', newSide), el('span', 'dm-text', sideText(newSide)));
+    const jumps = el('span', 'dm-jumps');
+    const cloudJump = paneJumpControl('cloud', diffState);
+    const localJump = paneJumpControl('local', diffState);
+    if (cloudJump) jumps.appendChild(cloudJump);
+    if (localJump) jumps.appendChild(localJump);
+    if (jumps.childElementCount) sides.appendChild(jumps);
+    (d.metaSides || d.meta).appendChild(sides);
 
     const diff = data.diff;
-    const summary = el('div', 'dm-summary');
+    const summary = d.metaSummary || el('div', 'dm-summary');
+    summary.innerHTML = '';
     if (diff.identical) {
       summary.appendChild(el('span', 'diff-same', '✓ 两边内容完全一致（只是修改时间不同）。'));
       if ((!needsDirectionChoice(mode) || diff.identical) && data.local.exists) summary.append(' 可用底部的下载操作把状态记为已同步。');
@@ -232,13 +253,18 @@
       if (colL) summary.appendChild(el('span', 'dm-n orph', `仅本地 ${colL} 列`));
       if (colC) summary.appendChild(el('span', 'dm-n orph', `仅云端 ${colC} 列`));
     }
-    d.meta.appendChild(summary);
+    if (!d.metaSummary) d.meta.appendChild(summary);
   }
 
   function syncToolbar() {
     for (const b of d.seg.querySelectorAll('button')) b.classList.toggle('on', b.dataset.v === prefs.mode);
+    const isMatrix = prefs.mode === 'matrix';
+    if (d.onlyColsWrap) d.onlyColsWrap.classList.toggle('hidden', !isMatrix);
+    if (d.rowFilter) {
+      d.rowFilter.classList.toggle('hidden', !isMatrix);
+      for (const b of d.rowFilter.querySelectorAll('button')) b.classList.toggle('on', b.dataset.rf === prefs.rowFilter);
+    }
     d.onlyCols.checked = prefs.onlyCols;
-    d.allRows.checked = prefs.allRows;
   }
 
   const activeSheets = st => st.recordSheets || st.data.diff.sheets;
@@ -344,6 +370,10 @@
     const st = diffState;
     st.sheet = i;
     st.sel = null;
+    st.pivotCol = null;
+    st.pivotExpanded = new Set();
+    st.inspIdx = 0;
+    st.inspect = null;
     renderTree();
     renderSheet();
     if (jump === 'first') goTo(0);
@@ -369,7 +399,7 @@
     let m = st.models.get(i);
     if (m) return m;
     const sheet = st.data.diff.sheets[i];
-    const mk = (src, v) => ({ src, v: [...(v || [])], ed: new Set(), add: false });
+    const mk = (src, v) => ({ src, v: [...(v || [])], orig: [...(v || [])], ed: new Set(), add: false });
     const L = [];
     const C = [];
     const pairs = [];
@@ -388,7 +418,7 @@
     // 按主键配对时视图顺序可能和文件顺序不同（行序变化），保存要按文件原顺序写回
     L.sort((a, b) => a.src - b.src);
     C.sort((a, b) => a.src - b.src);
-    m = { name: sheet.name, L, C, pairs, dirty: { local: false, cloud: false } };
+    m = { name: sheet.name, L, C, pairs, origLen: { local: L.length, cloud: C.length }, dirty: { local: false, cloud: false } };
     st.models.set(i, m);
     return m;
   }
@@ -428,9 +458,8 @@
     return { full: true, truncated: false, cols, rows, onlyCols: { local: only(filledL, filledC), cloud: only(filledC, filledL) } };
   }
 
-  // ---------- 右侧：逐行对照 ----------
-  // 把视图的行（本地 / 云端）换算成当前左右位置的「旧（左）/ 新（右）」。
-  // t：ctx 两边相同 / mod 两边有差异 / del 只在左侧有 / add 只在右侧有（后两种即 Beyond Compare 的孤立行）
+  // ---------- 视图行映射与过滤 ----------
+  // t：ctx 两边相同 / mod 两边有差异 / del 只在 oldSide 有 / add 只在 newSide 有
   function orientedRows(vs) {
     const oldIsLocal = diffState.oldSide === 'local';
     const out = [];
@@ -439,14 +468,14 @@
       const co = { n: r.c, v: r.cv ?? r.v, e: r.ce };
       const O = oldIsLocal ? lo : co;
       const N = oldIsLocal ? co : lo;
-      if (r.k === '=') out.push({ t: 'ctx', o: O.n, n: N.n, v: r.v, p: r.p, oe: O.e, ne: N.e });
-      else if (r.k === '~') out.push({ t: 'mod', o: O.n, n: N.n, ov: O.v, nv: N.v, d: new Set(r.d), p: r.p, oe: O.e, ne: N.e });
+      if (r.k === '=') out.push({ t: 'ctx', o: O.n, n: N.n, v: r.v, p: r.p, oe: O.e, ne: N.e, le: r.le, ce: r.ce });
+      else if (r.k === '~') out.push({ t: 'mod', o: O.n, n: N.n, ov: O.v, nv: N.v, d: new Set(r.d), p: r.p, oe: O.e, ne: N.e, le: r.le, ce: r.ce });
       else if (diffState.recordSheets && !vs.alignedByKey) {
         const local = r.k === 'L';
         out.push({ t: 'ctx', o: oldIsLocal === local ? r.l ?? r.c : null, n: oldIsLocal !== local ? r.l ?? r.c : null, v: r.v });
       }
-      else if (r.k === 'L') out.push(oldIsLocal ? { t: 'del', o: r.l, v: r.v, p: r.p, oe: r.le } : { t: 'add', n: r.l, v: r.v, p: r.p, ne: r.le });
-      else if (r.k === 'C') out.push(oldIsLocal ? { t: 'add', n: r.c, v: r.v, p: r.p, ne: r.ce } : { t: 'del', o: r.c, v: r.v, p: r.p, oe: r.ce });
+      else if (r.k === 'L') out.push(oldIsLocal ? { t: 'del', o: r.l, v: r.v, p: r.p, oe: r.le, le: r.le, ce: r.ce } : { t: 'add', n: r.l, v: r.v, p: r.p, ne: r.le, le: r.le, ce: r.ce });
+      else if (r.k === 'C') out.push(oldIsLocal ? { t: 'add', n: r.c, v: r.v, p: r.p, ne: r.ce, le: r.le, ce: r.ce } : { t: 'del', o: r.c, v: r.v, p: r.p, oe: r.ce, le: r.le, ce: r.ce });
       else out.push({ t: 'gap', count: r.n, o: oldIsLocal ? r.l : r.c, n: oldIsLocal ? r.c : r.l, fixed: true });
     }
     return out;
@@ -454,10 +483,25 @@
 
   const isEditedRow = r => !!(r.oe && (r.oe.ed.size || r.oe.add)) || !!(r.ne && (r.ne.ed.size || r.ne.add));
 
+  function adoptedSideOfCell(r, c) {
+    if (r.le?.ed?.has(c) || r.le?.add) return 'cloud';
+    if (r.ce?.ed?.has(c) || r.ce?.add) return 'local';
+    return null;
+  }
+
+  function stripHeaderRows(rows, sheet) {
+    const metaRows = sheet.headerMeta?.metaRows;
+    if (!metaRows || !metaRows.length) return rows;
+    const set = new Set(metaRows);
+    const out = rows.filter(r => !(r.t === 'ctx' && !isEditedRow(r) && ((r.o != null && set.has(r.o)) || (r.n != null && set.has(r.n)))));
+    return out.length ? out : rows;
+  }
+
   // 折叠远离改动的相同行（可点击展开）
   function foldRows(rows) {
     const st = diffState;
-    if (prefs.allRows) return rows;
+    if (prefs.rowFilter === 'all') return rows;
+    if (prefs.rowFilter === 'diff') return rows.filter(r => r.t !== 'ctx' || isEditedRow(r));
     const expanded = st.expanded.get(st.sheet) || new Set();
     const out = [];
     let x = 0;
@@ -481,19 +525,59 @@
 
   function keyCol(header) { return header && /^##var$/i.test(String(header[0] || '').trim()) && header.length > 1 ? 1 : 0; }
 
-  function visibleCols(sheet, rows) {
-    const all = Array.from({ length: Math.max(1, sheet.view.cols) }, (_, c) => c);
-    if (!prefs.onlyCols) return all;
-    const set = new Set();
-    rows.forEach(r => { if (r.t === 'mod') r.d.forEach(c => set.add(c)); if (r.oe?.ed.size) r.oe.ed.forEach(c => set.add(c)); if (r.ne?.ed.size) r.ne.ed.forEach(c => set.add(c)); });
-    const only = sheet.onlyCols;
-    if (only) [...only.local, ...only.cloud].forEach(c => { if (c < sheet.view.cols) set.add(c); });
-    if (!set.size) return all;
-    set.add(keyCol(sheet.header));
-    return all.filter(c => set.has(c));
+  function labelColOf(sheet, kc) {
+    const header = sheet.header || [];
+    const cols = Array.from({ length: Math.max(1, sheet.view?.cols || header.length) }, (_, c) => c);
+    const prefer = /^(name|title|key|adkey|scene|desc|descname|remark|comment|label)/i;
+    for (const c of cols) {
+      if (c === kc) continue;
+      const h = String(header[c] || '').trim();
+      if (h && !/^##/.test(h) && prefer.test(h)) return c;
+    }
+    for (const c of cols) {
+      if (c === kc) continue;
+      const h = String(header[c] || '').trim();
+      if (h && !/^##/.test(h)) return c;
+    }
+    return null;
   }
 
-  // 只在一侧有内容的列：按当前方向换算成「旧侧缺 / 新侧缺」（用于斜纹占位）
+  function visibleCols(sheet, rows) {
+    const all = Array.from({ length: Math.max(1, sheet.view.cols) }, (_, c) => c);
+    let cols = all;
+    if (prefs.onlyCols) {
+      const set = new Set();
+      rows.forEach(r => {
+        if (r.t === 'mod') r.d.forEach(c => set.add(c));
+        if (r.oe?.ed.size) r.oe.ed.forEach(c => set.add(c));
+        if (r.ne?.ed.size) r.ne.ed.forEach(c => set.add(c));
+      });
+      const only = sheet.onlyCols;
+      if (only) [...only.local, ...only.cloud].forEach(c => { if (c < sheet.view.cols) set.add(c); });
+      if (set.size) {
+        const kc = keyCol(sheet.header);
+        set.add(kc);
+        const lc = labelColOf(sheet, kc);
+        if (lc != null) set.add(lc);
+        cols = all.filter(c => set.has(c));
+      }
+    }
+    // Luban 表第 1 列（##var 标记列）在所有数据行都为空且无差异时自动隐藏，节省横向空间
+    if (sheet.headerMeta?.isLuban && cols.includes(0) && cols.length > 1) {
+      const only = sheet.onlyCols || { local: [], cloud: [] };
+      const col0Used = only.local.includes(0) || only.cloud.includes(0) || rows.some(r => {
+        if (r.t === 'gap') return false;
+        if (r.t === 'mod' && r.d.has(0)) return true;
+        if (r.oe?.ed?.has(0) || r.ne?.ed?.has(0)) return true;
+        const val = r.t === 'mod' ? (r.ov?.[0] || r.nv?.[0]) : r.v?.[0];
+        return String(val ?? '').trim() !== '';
+      });
+      if (!col0Used) cols = cols.filter(c => c !== 0);
+    }
+    return cols;
+  }
+
+  // 只在一侧有内容的列：按当前方向换算成「旧侧缺 / 新侧缺」
   function missingCols(sheet) {
     const only = sheet.onlyCols || { local: [], cloud: [] };
     const oldSide = diffState.oldSide;
@@ -501,15 +585,19 @@
     return { old: new Set(only[newSide]), new: new Set(only[oldSide]) };
   }
 
-  // 列标签直接写「仅本地 / 仅云端」：说「新增 / 删除」要先假定同步方向，
-  // 冲突（两边都改过）时本地新加的列会被说成「删除列」，反而误导
-  function headHtml(sheet, c, miss) {
-    const label = esc(headLabel(sheet, c));
+  function colTypeOf(sheet, c) {
+    const t = String(sheet.headerMeta?.types?.[c] ?? '').trim();
+    return t && !/^##/.test(t) ? t : '';
+  }
+
+  function colDescOf(sheet, c) {
+    const s = String(sheet.headerMeta?.descs?.[c] ?? '').trim();
+    return s && !/^##/.test(s) ? s : '';
+  }
+
+  function colOnlySide(sheet, c) {
     const only = sheet.onlyCols || { local: [], cloud: [] };
-    const side = only.local.includes(c) ? 'local' : only.cloud.includes(c) ? 'cloud' : '';
-    if (!side) return label;
-    const cls = (side === diffState.newSide) ? 'add' : 'del';
-    return `${label}<span class="col-tag ${cls}">仅${SIDE_NAME[side]}</span>`;
+    return only.local.includes(c) ? 'local' : only.cloud.includes(c) ? 'cloud' : '';
   }
 
   function headLabel(sheet, c) {
@@ -517,22 +605,7 @@
     return h && !/^##/.test(h) ? `${colLetter(c)} · ${h}` : colLetter(c);
   }
 
-  const textWidth = s => { let w = 0; for (const ch of String(s)) { w += ch.charCodeAt(0) > 0x2e80 ? 13 : 7; if (w > 400) break; } return w; };
-  function colWidths(sheet, rows, cols) {
-    const only = sheet.onlyCols || { local: [], cloud: [] };
-    return cols.map(c => {
-      let w = textWidth(headLabel(sheet, c)) + (only.local.includes(c) || only.cloud.includes(c) ? 50 : 0);   // 留出「新增列 / 删除列」标签
-      for (const r of rows) {
-        for (const v of [r.v, r.ov, r.nv]) if (v && v[c]) w = Math.max(w, textWidth(v[c]));
-        if (w >= 260) break;
-      }
-      return Math.max(44, Math.min(280, w + 16));
-    });
-  }
-
   // 单元格文本：换行 / 制表符显示成可见符号（否则单行里看不出来）
-  // 改动段里的空格也显示出来，避免「只差一个空格 / 换行」时高亮了却看不出差在哪
-  // 换行 ↵（\n 或 \r\n）、单独的回车 ␍（\r，Google 表格导出常见）、制表符 ⇥、空格 ·
   const WS_SIGN = { '\t': '⇥', ' ': '·', '\r': '␍' };
   const escWs = (s, re) => esc(s).replace(re, m => `<i class="ws">${WS_SIGN[m] || '↵'}</i>`);
   const escCell = s => escWs(s, /\r\n|\n|\r|\t/g);
@@ -576,41 +649,25 @@
     return `${prefix}${midHtml}${suffix}`;
   }
 
-  function cellsHtml(vals, cols, hl, other, side, miss, rowObj) {
-    let h = '';
-    const here = side === 'old' ? diffState.oldSide : diffState.newSide;
-    for (const c of cols) {
-      if (miss && miss.has(c)) { h += `<td class="nocol" data-c="${c}" title="这一侧没有这一列（整列为空）"></td>`; continue; }
-      const v = vals ? vals[c] ?? '' : '';
-      const isHl = hl && hl.has(c);
-      const isEd = rowObj && rowObj.ed.has(c);
-      const o = other ? other[c] ?? '' : '';
-      const title = isHl ? `${SIDE_NAME[here]}：${v || '（空）'}\n${SIDE_NAME[otherSide(here)]}：${o || '（空）'}` : v;
-      const cls = [isHl && 'hl', isEd && 'ed'].filter(Boolean).join(' ');
-      h += `<td data-c="${c}"${cls ? ` class="${cls}"` : ''}${title ? ` title="${esc(title)}"` : ''}>${isHl && v && o ? markDiff(v, o) : escCell(v)}</td>`;
+  function fmtCellHtml(val, other, missing) {
+    if (missing) return '（无此列）';
+    const s = String(val ?? '');
+    if (s === '') return '<span class="diff-detail-empty">（空）</span>';
+    if (other !== null && other !== undefined && String(other) !== s) {
+      return String(other) === '' ? `<mark>${escMark(s)}</mark>` : markDiff(s, String(other));
     }
-    return h;
+    return escCell(s);
   }
 
-  // 行内「复制到另一侧」箭头（只在有差异的行显示）：左侧 →、右侧 ←
-  function arrowHtml(r, side, edit) {
-    if (!edit || r.p == null || !(r.t === 'mod' || r.t === 'add' || r.t === 'del')) return '';
-    const from = side === 'old' ? diffState.oldSide : diffState.newSide;
-    const to = otherSide(from);
-    const what = r.t === 'mod' ? `用这一行的${SIDE_NAME[from]}内容覆盖${SIDE_NAME[to]}`
-      : (r.t === 'del') === (side === 'old') ? `把这一行复制到${SIDE_NAME[to]}` : `在${SIDE_NAME[to]}删除这一行`;
-    return `<button type="button" class="cp" data-side="${side}" title="${what}">${side === 'old' ? '→' : '←'}</button>`;
-  }
-
-  // 改动行分组：连续的改动（修改 / 新增 / 删除）算一处，用于上下跳转和右侧标尺
+  // 改动行分组：按改动类型（修改 / 新增 / 仅旧侧 / 已编辑）的连续段分组，用于上下跳转和右侧标尺
   function groupRows(rows) {
     let g = -1;
-    let inChange = false;
+    let prevKind = '';
     for (const r of rows) {
-      const chg = r.t === 'mod' || r.t === 'add' || r.t === 'del' || isEditedRow(r);
-      if (chg && !inChange) g++;
-      inChange = chg;
-      r.g = chg ? g : -1;
+      const kind = r.t === 'mod' || r.t === 'add' || r.t === 'del' ? r.t : (isEditedRow(r) ? 'ed' : '');
+      if (kind && kind !== prevKind) g++;
+      prevKind = kind;
+      r.g = kind ? g : -1;
     }
     return g + 1;
   }
@@ -618,58 +675,467 @@
   function gapText(r) {
     if (activeSheets(diffState)[diffState.sheet]?.orderChanged) return `⋯ ${r.fixed ? '' : '展开 '}${r.count} 行相同内容`;
     const range = (a, n) => (a == null ? '' : n > 1 ? `${a}–${a + n - 1}` : `${a}`);
-    return `⋯ ${r.fixed ? '' : '展开 '}${r.count} 行相同内容（− ${range(r.o, r.count)} / + ${range(r.n, r.count)}）${r.fixed ? '：表太大，未加载' : ''}`;
+    return `⋯ ${r.fixed ? '' : '展开 '}${r.count} 行相同内容（${range(r.o, r.count)} / ${range(r.n, r.count)}）${r.fixed ? '：表太大，未加载' : ''}`;
   }
 
-  const SHORT = { local: '本', cloud: '云' };
-  function unifiedHtml(sheet, rows, cols, widths) {
-    const total = 44 * 2 + 22 + widths.reduce((a, b) => a + b, 0);
-    let h = `<table class="dg" style="width:${total}px"><colgroup><col style="width:44px"><col style="width:44px"><col style="width:22px">`;
-    widths.forEach(w => { h += `<col style="width:${w}px">`; });
-    h += `</colgroup><thead><tr><th class="gut g1">${SIDE_NAME[diffState.oldSide]}</th><th class="gut g2">${SIDE_NAME[diffState.newSide]}</th><th class="sign s3"></th>`;
-    const miss = missingCols(sheet);
-    const so = SHORT[diffState.oldSide];
-    const sn = SHORT[diffState.newSide];
-    cols.forEach(c => { h += `<th title="${esc(headLabel(sheet, c))}">${headHtml(sheet, c, miss)}</th>`; });
-    h += '</tr></thead><tbody>';
-    rows.forEach((r, x) => {
-      const g = r.g >= 0 ? ` data-g="${r.g}"` : '';
-      if (r.t === 'ctx') h += `<tr data-r="${x}"><td class="gut g1">${r.o ?? ''}</td><td class="gut g2">${r.n ?? ''}</td><td class="sign s3"></td>${cellsHtml(r.v, cols)}</tr>`;
-      else if (r.t === 'del') h += `<tr class="orph"${g} data-r="${x}"><td class="gut g1">${r.o}</td><td class="gut g2"></td><td class="sign s3">${so}</td>${cellsHtml(r.v, cols, null, null, 'old', miss.old, r.oe)}</tr>`;
-      else if (r.t === 'add') h += `<tr class="orph"${g} data-r="${x}"><td class="gut g1"></td><td class="gut g2">${r.n}</td><td class="sign s3">${sn}</td>${cellsHtml(r.v, cols, null, null, 'new', miss.new, r.ne)}</tr>`;
+  function resolveButtonsHtml(act, p, col, activeSide, prefix = '用') {
+    const st = diffState;
+    const s1 = st.oldSide;
+    const s2 = st.newSide;
+    const cAttr = col != null ? ` data-c="${col}"` : '';
+    const mkBtn = s => `<button type="button" class="diff-btn-sm${activeSide === s ? ' on' : ''}" data-act="${act}" data-p="${p}"${cAttr} data-side="${s}">${activeSide === s ? '✓ ' : ''}${prefix}${SIDE_NAME[s]}</button>`;
+    return `${mkBtn(s1)}${mkBtn(s2)}`;
+  }
+
+  // ---------- 1. 内联单表矩阵 ----------
+  function matrixHtml(sheet, rows, cols, miss, edit) {
+    const st = diffState;
+    const kc = keyCol(sheet.header);
+    const stickyCol = cols[0] === kc ? kc : null;
+    const oldName = SIDE_NAME[st.oldSide];
+    const newName = SIDE_NAME[st.newSide];
+
+    let th = '<th class="sticky-col-0">#</th>';
+    cols.forEach(c => {
+      const sticky = c === stickyCol ? ' sticky-col-1' : '';
+      const type = colTypeOf(sheet, c);
+      const desc = colDescOf(sheet, c);
+      const onlySide = colOnlySide(sheet, c);
+      const onlyTag = onlySide ? `<span class="dg-th-tag">仅${SIDE_NAME[onlySide]}列</span>` : '';
+      th += `<th class="${sticky.trim()}" title="${esc(headLabel(sheet, c))}${desc ? `\n${esc(desc)}` : ''}">
+        <div class="dg-th-top">
+          <span class="dg-th-name">${esc(headLabel(sheet, c))}${onlyTag}</span>
+          ${type ? `<span class="diff-type-pill">${esc(type)}</span>` : ''}
+        </div>
+        ${desc ? `<div class="dg-th-desc">${esc(desc)}</div>` : ''}
+      </th>`;
+    });
+
+    const body = rows.map((r, x) => {
+      const gAttr = r.g >= 0 ? ` data-g="${r.g}"` : '';
+      if (r.t === 'gap') {
+        return `<tr class="gap${r.fixed ? ' fixed' : ''}" data-x="${x}"><td class="sticky-col-0">⋯</td><td colspan="${cols.length}"><span class="gap-text">${gapText(r)}</span></td></tr>`;
+      }
+      const rowNo = r.o != null && r.n != null && r.o !== r.n ? `${r.o}/${r.n}` : (r.o ?? r.n ?? '');
+
+      if (r.t === 'del' || r.t === 'add') {
+        const isOld = r.t === 'del';
+        const actualSide = isOld ? st.oldSide : st.newSide;
+        const rowCls = isOld ? 'orphan-old' : 'orphan-new';
+        const badgeCls = isOld ? 'diff-badge-old' : 'diff-badge-new';
+        const sideMiss = isOld ? miss.old : miss.new;
+        const tds = cols.map(c => {
+          const sticky = c === stickyCol ? ' sticky-col-1' : '';
+          if (sideMiss.has(c)) return `<td class="dg-plain empty${sticky}" data-c="${c}">（无此列）</td>`;
+          const val = String(r.v?.[c] ?? '');
+          return `<td class="dg-plain${val === '' ? ' empty' : ''}${sticky}" data-c="${c}" title="${esc(val)}">${val === '' ? '—' : escCell(val)}</td>`;
+        }).join('');
+        const hoverActions = edit && r.p != null
+          ? `<div class="dg-row-actions">${resolveButtonsHtml('resolve-row', r.p, null, null)}</div>`
+          : '';
+        return `<tr class="orphan-row ${rowCls}"${gAttr} data-r="${x}">
+          <td class="sticky-col-0">
+            <div>${rowNo}</div>
+            <span class="${badgeCls}">仅${SIDE_NAME[actualSide]}</span>
+            ${hoverActions}
+          </td>
+          ${tds}
+        </tr>`;
+      }
+
+      const editedRow = isEditedRow(r);
+      const rowAdded = r.le?.add || r.ce?.add;
+      const tds = cols.map(c => {
+        const sticky = c === stickyCol ? ' sticky-col-1' : '';
+        const adopted = adoptedSideOfCell(r, c);
+        const isDiff = r.t === 'mod' && r.d.has(c);
+
+        if (!isDiff && !adopted) {
+          const val = String((r.t === 'mod' ? r.ov : r.v)?.[c] ?? '');
+          return `<td class="dg-plain${val === '' ? ' empty' : ''}${sticky}" data-c="${c}" title="${esc(val)}">${val === '' ? '—' : escCell(val)}</td>`;
+        }
+
+        const hoverActions = edit && r.p != null
+          ? `<div class="dg-cell-actions">${resolveButtonsHtml('resolve-cell', r.p, c, adopted)}</div>`
+          : '';
+
+        if (!isDiff && adopted) {
+          const val = r.v?.[c] ?? '';
+          return `<td class="dg-cell-diff has-ed${sticky}" data-c="${c}">
+            <div class="dg-cell-stack">
+              <div class="dg-line ed-adopted">
+                <span class="dg-line-val" title="${esc(val)}">${fmtCellHtml(val, null, false)}</span>
+                <span class="dg-line-side">✓ 已用${SIDE_NAME[adopted]}</span>
+              </div>
+            </div>
+            ${hoverActions}
+          </td>`;
+        }
+
+        const ov = miss.old.has(c) ? null : String(r.ov?.[c] ?? '');
+        const nv = miss.new.has(c) ? null : String(r.nv?.[c] ?? '');
+        return `<td class="dg-cell-diff${adopted ? ' has-ed' : ''}${sticky}" data-c="${c}">
+          <div class="dg-cell-stack">
+            <div class="dg-line ${miss.old.has(c) ? 'nocol' : 'old'}">
+              <span class="dg-line-val">${fmtCellHtml(ov, nv, miss.old.has(c))}</span>
+              <span class="dg-line-side">${oldName}</span>
+            </div>
+            <div class="dg-line ${miss.new.has(c) ? 'nocol' : 'new'}">
+              <span class="dg-line-val">${fmtCellHtml(nv, ov, miss.new.has(c))}</span>
+              <span class="dg-line-side">${newName}</span>
+            </div>
+          </div>
+          ${hoverActions}
+        </td>`;
+      }).join('');
+
+      const adoptedRowSide = r.le?.add ? 'cloud' : r.ce?.add ? 'local' : null;
+      return `<tr class="${rowAdded ? 'ed-row' : r.t === 'ctx' && !editedRow ? 'ctx-row' : ''}"${gAttr} data-r="${x}">
+        <td class="sticky-col-0">
+          <div>${rowNo}</div>
+          ${adoptedRowSide ? `<span class="diff-badge-ed">✓ ${SIDE_NAME[adoptedRowSide]}</span>` : ''}
+        </td>
+        ${tds}
+      </tr>`;
+    }).join('');
+
+    return `<div class="diff-matrix-wrap" data-scroll-key="matrix"><table class="dg-matrix"><thead><tr>${th}</tr></thead><tbody>${body || `<tr><td colspan="${cols.length + 1}" class="dg-empty-note">${sheet.orderChanged ? '已有记录的行序发生变化，但单元格内容无差异；可点击上方「全部行」查看完整表。' : '当前工作表没有可显示的差异行（可点击上方「全部行」查看原表）。'}</td></tr>`}</tbody></table></div>`;
+  }
+
+  // ---------- 2. 策划变更卡片 ----------
+  function cardsHtml(sheet, dataRows, allCols, miss, edit) {
+    const st = diffState;
+    const rows = st.recordSheets ? dataRows : dataRows.filter(r => r.t !== 'ctx' || isEditedRow(r));
+    if (!rows.length) {
+      return '<div class="diff-loading">当前工作表没有差异记录。</div>';
+    }
+    const kc = keyCol(sheet.header);
+    const lc = labelColOf(sheet, kc);
+    const keyTitle = String(sheet.header?.[kc] || colLetter(kc)).replace(/^##/, '');
+    const oldName = SIDE_NAME[st.oldSide];
+    const newName = SIDE_NAME[st.newSide];
+
+    const cards = rows.map(r => {
+      const gAttr = r.g >= 0 ? ` data-g="${r.g}"` : '';
+      const baseVals = r.t === 'mod' ? (r.nv || r.ov) : r.v;
+      const keyVal = String(baseVals?.[kc] ?? '');
+      const lblVal = lc != null ? String(baseVals?.[lc] ?? '') : '';
+      const rowNo = r.o != null && r.n != null && r.o !== r.n ? `左 #${r.o} / 右 #${r.n}` : `第 ${r.o ?? r.n ?? '?'} 行`;
+
+      if (r.t === 'del' || r.t === 'add') {
+        const isOld = r.t === 'del';
+        const actualSide = isOld ? st.oldSide : st.newSide;
+        const sideMiss = isOld ? miss.old : miss.new;
+        const grid = allCols.filter(c => !sideMiss.has(c) && String(r.v?.[c] ?? '') !== '').map(c => {
+          const desc = colDescOf(sheet, c);
+          return `<div class="dc-orphan-item">
+            <div class="dc-orphan-k" title="${esc(desc || headLabel(sheet, c))}">${esc(desc ? `${desc} (${headLabel(sheet, c)})` : headLabel(sheet, c))}</div>
+            <div class="dc-orphan-v">${escCell(String(r.v?.[c] ?? ''))}</div>
+          </div>`;
+        }).join('');
+        const actions = edit && r.p != null ? `<div class="dc-actions">${resolveButtonsHtml('resolve-row', r.p, null, null)}</div>` : '';
+        return `<article class="dc-card"${gAttr}>
+          <div class="dc-head ${isOld ? 'old' : 'new'}">
+            <div class="dc-title">
+              <span class="dc-id">${esc(keyTitle)} = ${esc(keyVal || rowNo)}</span>
+              ${lblVal ? `<span class="dc-label">${esc(lblVal)}</span>` : ''}
+              <span class="${isOld ? 'diff-badge-old' : 'diff-badge-new'}">仅${SIDE_NAME[actualSide]}（${esc(rowNo)}）</span>
+            </div>
+            ${actions}
+          </div>
+          <div class="dc-orphan-grid">${grid || '<span class="diff-detail-empty">（整行为空）</span>'}</div>
+        </article>`;
+      }
+
+      const changedCols = allCols.filter(c => (r.t === 'mod' && r.d.has(c)) || r.le?.ed?.has(c) || r.ce?.ed?.has(c));
+      const adoptedRow = r.le?.add ? 'cloud' : r.ce?.add ? 'local' : null;
+      const fields = changedCols.map(c => {
+        const type = colTypeOf(sheet, c);
+        const desc = colDescOf(sheet, c);
+        const adopted = adoptedSideOfCell(r, c);
+        const isDiff = r.t === 'mod' && r.d.has(c);
+        const ov = miss.old.has(c) ? null : String((isDiff ? r.ov : r.v)?.[c] ?? '');
+        const nv = miss.new.has(c) ? null : String((isDiff ? r.nv : r.v)?.[c] ?? '');
+        const actions = edit && r.p != null ? `<div class="dc-actions">${resolveButtonsHtml('resolve-cell', r.p, c, adopted)}</div>` : '';
+
+        return `<div class="dc-field${adopted ? ' ed' : ''}">
+          <div class="dc-fmeta">
+            <div class="dc-fname"><span>${esc(headLabel(sheet, c))}</span>${type ? `<span class="diff-type-pill">${esc(type)}</span>` : ''}${adopted ? `<span class="diff-badge-ed">✓ 已用${SIDE_NAME[adopted]}</span>` : ''}</div>
+            ${desc ? `<div class="dc-fdesc">${esc(desc)}</div>` : ''}
+          </div>
+          <div class="dc-vbox ${miss.old.has(c) ? 'nocol' : (adopted && !isDiff ? 'ed' : 'old')}">
+            <div class="dc-vbox-side">${oldName}</div>
+            <div>${fmtCellHtml(ov, isDiff ? nv : null, miss.old.has(c))}</div>
+          </div>
+          <div class="dc-vbox ${miss.new.has(c) ? 'nocol' : (adopted && !isDiff ? 'ed' : 'new')}">
+            <div class="dc-vbox-side">${newName}</div>
+            <div>${fmtCellHtml(nv, isDiff ? ov : null, miss.new.has(c))}</div>
+          </div>
+          ${actions || '<span></span>'}
+        </div>`;
+      }).join('');
+
+      const rowActions = edit && r.p != null ? `<div class="dc-actions">${resolveButtonsHtml('resolve-row', r.p, null, adoptedRow, '整条用')}</div>` : '';
+      return `<article class="dc-card"${gAttr}>
+        <div class="dc-head${adoptedRow || (!changedCols.length && isEditedRow(r)) ? ' ed' : ''}">
+          <div class="dc-title">
+            <span class="dc-id">${esc(keyTitle)} = ${esc(keyVal || rowNo)}</span>
+            ${lblVal ? `<span class="dc-label">${esc(lblVal)}</span>` : ''}
+            <span class="dc-sub">${esc(rowNo)}</span>
+            ${changedCols.length ? `<span class="diff-badge-mod">${changedCols.length} 个字段</span>` : `<span class="diff-badge-ed">✓ 已编辑</span>`}
+          </div>
+          ${rowActions}
+        </div>
+        <div>${fields || '<div class="dc-field"><span class="diff-detail-empty">此行已处理完毕</span></div>'}</div>
+      </article>`;
+    }).join('');
+
+    return `<div class="diff-cards-scroll" data-scroll-key="cards">${cards}</div>`;
+  }
+
+  // ---------- 3. 批改规律聚合 ----------
+  function pivotHtml(sheet, dataRows, allCols, miss, edit) {
+    const st = diffState;
+    const kc = keyCol(sheet.header);
+    const lc = labelColOf(sheet, kc);
+    const oldIsLocal = st.oldSide === 'local';
+    const colCounts = new Map();
+    const clusters = new Map();
+    const orphans = [];
+
+    for (const r of dataRows) {
+      if (r.t === 'del' || r.t === 'add') { orphans.push(r); continue; }
+      if (r.t !== 'mod' && !isEditedRow(r)) continue;
+      const origO = r.oe?.orig;
+      const origN = r.ne?.orig;
+      const ov = origO && origO.length ? origO : (r.ov || r.v || []);
+      const nv = origN && origN.length ? origN : (r.nv || r.v || []);
+      const changedCols = allCols.filter(c => (r.d && r.d.has(c)) || r.oe?.ed?.has(c) || r.ne?.ed?.has(c) || !sameVal(ov[c] ?? '', nv[c] ?? ''));
+      if (!changedCols.length) continue;
+
+      changedCols.forEach(c => colCounts.set(c, (colCounts.get(c) || 0) + 1));
+      if (st.pivotCol != null && !changedCols.includes(st.pivotCol)) continue;
+
+      const sig = changedCols.map(c => `${c}:${miss.old.has(c) ? '∅' : (ov[c] ?? '')}→${miss.new.has(c) ? '∅' : (nv[c] ?? '')}`).join('\u0001');
+      if (!clusters.has(sig)) {
+        clusters.set(sig, {
+          sig,
+          changes: changedCols.map(c => ({ c, ov: miss.old.has(c) ? null : String(ov[c] ?? ''), nv: miss.new.has(c) ? null : String(nv[c] ?? '') })),
+          rows: []
+        });
+      }
+      clusters.get(sig).rows.push(r);
+    }
+
+    const sorted = [...clusters.values()].sort((a, b) => b.rows.length - a.rows.length);
+    st.pivotClusters = sorted;
+
+    const pills = [...colCounts.entries()].map(([c, cnt]) => {
+      const on = st.pivotCol === c;
+      return `<button type="button" class="dp-col-pill${on ? ' on' : ''}" data-act="pivot-col" data-col="${c}">${esc(headLabel(sheet, c))} · ${cnt}行</button>`;
+    }).join('');
+
+    const clusterHtml = sorted.map((cl, idx) => {
+      const isBatch = cl.rows.length > 1;
+      const expanded = st.pivotExpanded.has(cl.sig);
+      const ids = cl.rows.map(r => String((r.ov || r.v)?.[kc] || `#${r.o ?? r.n ?? '?'}`));
+      const idSummary = ids.length <= 6 ? ids.join(', ') : `${ids.slice(0, 4).join(', ')} … 共 ${ids.length} 条 (${ids[0]}–${ids[ids.length - 1]})`;
+      const allCloud = cl.rows.every(r => cl.changes.every(ch => adoptedSideOfCell(r, ch.c) === 'cloud'));
+      const allLocal = cl.rows.every(r => cl.changes.every(ch => adoptedSideOfCell(r, ch.c) === 'local'));
+      const doneSide = allCloud ? 'cloud' : allLocal ? 'local' : null;
+
+      const rules = cl.changes.map(ch => {
+        const desc = colDescOf(sheet, ch.c);
+        return `<div class="dp-rule">
+          <div>
+            <span class="dg-th-name">${esc(headLabel(sheet, ch.c))}</span>
+            ${desc ? `<span class="dc-sub" style="margin-left:8px">${esc(desc)}</span>` : ''}
+          </div>
+          <div class="dp-rule-vals">
+            <span class="dp-val-chip old" title="${esc(ch.ov ?? '')}">${fmtCellHtml(ch.ov, ch.nv, ch.ov == null)}</span>
+            <span>→</span>
+            <span class="dp-val-chip new" title="${esc(ch.nv ?? '')}">${fmtCellHtml(ch.nv, ch.ov, ch.nv == null)}</span>
+          </div>
+        </div>`;
+      }).join('');
+
+      const members = expanded ? `<div class="dp-members">${cl.rows.map(r => {
+        const vals = r.ov || r.v || [];
+        const idTxt = String(vals[kc] || `行 ${r.o ?? r.n ?? '?'}`);
+        const lblTxt = lc != null ? String(vals[lc] ?? '') : '';
+        return `<div class="dp-member"><strong>${esc(idTxt)}</strong><span class="dc-sub">${esc(lblTxt)}</span></div>`;
+      }).join('')}</div>` : '';
+
+      const actions = [];
+      if (isBatch) actions.push(`<button type="button" class="diff-btn-sm" data-act="pivot-toggle" data-idx="${idx}">${expanded ? '收起明细' : `展开 ${cl.rows.length} 行明细`}</button>`);
+      if (edit) {
+        const s1 = st.oldSide;
+        const s2 = st.newSide;
+        actions.push(`<button type="button" class="diff-btn-sm${doneSide === s1 ? ' on' : ''}" data-act="pivot-resolve" data-idx="${idx}" data-side="${s1}">${doneSide === s1 ? '✓ ' : ''}整组用${SIDE_NAME[s1]} (${cl.rows.length})</button>`);
+        actions.push(`<button type="button" class="diff-btn-sm${doneSide === s2 ? ' on' : ' primary'}" data-act="pivot-resolve" data-idx="${idx}" data-side="${s2}">${doneSide === s2 ? '✓ ' : ''}整组用${SIDE_NAME[s2]} (${cl.rows.length})</button>`);
+      }
+
+      return `<article class="dp-cluster">
+        <div class="dp-cluster-head">
+          <div class="dp-cluster-meta">
+            <span class="dp-cluster-tag${doneSide ? ' done' : isBatch ? '' : ' single'}">${doneSide ? `✓ 已整组用${SIDE_NAME[doneSide]} (${cl.rows.length}行)` : isBatch ? `批量模式 #${idx + 1} · 影响 ${cl.rows.length} 行` : '单行独立改动'}</span>
+            <span class="dp-cluster-ids">ID: ${esc(idSummary)}</span>
+          </div>
+          <div class="dc-actions">${actions.join('')}</div>
+        </div>
+        <div class="dp-rule-list">${rules}</div>
+        ${members}
+      </article>`;
+    }).join('');
+
+    const orphanBox = orphans.length && st.pivotCol == null ? `<article class="dp-cluster">
+      <div class="dp-cluster-head"><strong>整行仅一侧存在（${orphans.length} 行）</strong></div>
+      <div class="dp-members" style="border-top:0;padding-top:0">${orphans.map(r => {
+        const isOld = r.t === 'del';
+        const actualSide = isOld ? st.oldSide : st.newSide;
+        const idTxt = String(r.v?.[kc] || `行 ${r.o ?? r.n ?? '?'}`);
+        const lblTxt = lc != null ? String(r.v?.[lc] ?? '') : '';
+        return `<div class="dp-member">
+          <span><strong>${esc(idTxt)}</strong> <span class="dc-sub">${esc(lblTxt)}</span></span>
+          <span class="${isOld ? 'diff-badge-old' : 'diff-badge-new'}">仅${SIDE_NAME[actualSide]}</span>
+        </div>`;
+      }).join('')}</div>
+    </article>` : '';
+
+    return `<div class="diff-pivot-scroll" data-scroll-key="pivot">
+      <div class="dp-filter-card">
+        <div class="dp-filter-head">
+          <span>按变动字段筛选（点击聚焦同类批量修改）</span>
+          ${st.pivotCol != null ? '<button type="button" class="diff-btn-sm" data-act="pivot-col" data-col="">清除列筛选</button>' : ''}
+        </div>
+        <div class="dp-pills">${pills || '<span class="diff-detail-empty">当前无字段修改</span>'}</div>
+      </div>
+      ${clusterHtml || '<div class="diff-loading">当前筛选条件下没有匹配的修改规律</div>'}
+      ${orphanBox}
+    </div>`;
+  }
+
+  // ---------- 4. 主从字段检查器 ----------
+  function inspectorHtml(sheet, dataRows, allCols, miss, edit) {
+    const st = diffState;
+    const rows = st.recordSheets ? dataRows : dataRows.filter(r => r.t !== 'ctx' || isEditedRow(r));
+    if (!rows.length) {
+      return '<div class="diff-loading">当前工作表没有可检查的差异行。</div>';
+    }
+    if (st.inspIdx == null || st.inspIdx < 0 || st.inspIdx >= rows.length) st.inspIdx = 0;
+    const r = rows[st.inspIdx];
+    const kc = keyCol(sheet.header);
+    const lc = labelColOf(sheet, kc);
+    const keyTitle = String(sheet.header?.[kc] || colLetter(kc)).replace(/^##/, '');
+    const oldName = SIDE_NAME[st.oldSide];
+    const newName = SIDE_NAME[st.newSide];
+
+    const listRows = rows.map((row, idx) => {
+      const sel = idx === st.inspIdx;
+      const baseVals = row.t === 'mod' ? (row.nv || row.ov) : row.v;
+      const idTxt = String(baseVals?.[kc] || '—');
+      const lblTxt = lc != null ? String(baseVals?.[lc] ?? '') : '';
+      const rowNo = row.o ?? row.n ?? '?';
+      let badge = '';
+      if (row.t === 'del' || row.t === 'add') {
+        const isOld = row.t === 'del';
+        badge = `<span class="${isOld ? 'diff-badge-old' : 'diff-badge-new'}">仅${SIDE_NAME[isOld ? st.oldSide : st.newSide]}</span>`;
+      } else if (row.t === 'mod') {
+        badge = `<span class="diff-badge-mod">${row.d.size} 列变</span>`;
+      } else {
+        badge = '<span class="diff-badge-ed">✓ 已改</span>';
+      }
+      return `<tr class="${sel ? 'sel' : ''}" data-act="insp-select" data-idx="${idx}">
+        <td style="font-family:var(--font-mono);color:var(--text-tertiary)">${rowNo}</td>
+        <td class="di-id">${esc(idTxt)}</td>
+        <td class="di-lbl" title="${esc(lblTxt)}">${esc(lblTxt)}</td>
+        <td style="text-align:right">${badge}</td>
+      </tr>`;
+    }).join('');
+
+    const curVals = r.t === 'mod' ? (r.nv || r.ov) : r.v;
+    const curId = String(curVals?.[kc] || `第 ${r.o ?? r.n ?? '?'} 行`);
+    const fields = st.inspShowAll
+      ? allCols
+      : allCols.filter(c => r.t === 'del' || r.t === 'add' || (r.t === 'mod' && r.d.has(c)) || r.le?.ed?.has(c) || r.ce?.ed?.has(c));
+
+    const fieldCards = fields.map(c => {
+      const type = colTypeOf(sheet, c);
+      const desc = colDescOf(sheet, c);
+      const adopted = adoptedSideOfCell(r, c);
+      const isDiff = r.t === 'mod' && r.d.has(c);
+      const isOrph = r.t === 'del' || r.t === 'add';
+
+      let ov = null;
+      let nv = null;
+      let oMiss = false;
+      let nMiss = false;
+      if (r.t === 'del') { ov = miss.old.has(c) ? null : String(r.v?.[c] ?? ''); oMiss = miss.old.has(c); nMiss = true; }
+      else if (r.t === 'add') { nv = miss.new.has(c) ? null : String(r.v?.[c] ?? ''); oMiss = true; nMiss = miss.new.has(c); }
       else if (r.t === 'mod') {
-        h += `<tr class="mod"${g} data-r="${x}"><td class="gut g1">${r.o}</td><td class="gut g2"></td><td class="sign s3">${so}</td>${cellsHtml(r.ov, cols, r.d, r.nv, 'old', miss.old, r.oe)}</tr>`;
-        h += `<tr class="mod mod2"${g} data-r="${x}"><td class="gut g1"></td><td class="gut g2">${r.n}</td><td class="sign s3">${sn}</td>${cellsHtml(r.nv, cols, r.d, r.ov, 'new', miss.new, r.ne)}</tr>`;
-      } else h += `<tr class="gap${r.fixed ? ' fixed' : ''}" data-x="${x}"><td class="gut g1">⋯</td><td class="gut g2">⋯</td><td class="sign s3"></td><td colspan="${cols.length}"><span class="gap-text">${gapText(r)}</span></td></tr>`;
-    });
-    return `${h}</tbody></table>`;
-  }
+        oMiss = miss.old.has(c);
+        nMiss = miss.new.has(c);
+        ov = oMiss ? null : String(r.ov?.[c] ?? '');
+        nv = nMiss ? null : String(r.nv?.[c] ?? '');
+      } else {
+        oMiss = miss.old.has(c);
+        nMiss = miss.new.has(c);
+        ov = oMiss ? null : String(r.v?.[c] ?? '');
+        nv = nMiss ? null : String(r.v?.[c] ?? '');
+      }
 
-  // 并排：左旧右新，每一行在两边一一对应（缺的一边用斜纹占位）
-  function splitHtml(sheet, rows, cols, widths, side, edit) {
-    const total = 44 + 22 + widths.reduce((a, b) => a + b, 0);
-    let h = `<table class="dg" style="width:${total}px"><colgroup><col style="width:44px"><col style="width:22px">`;
-    widths.forEach(w => { h += `<col style="width:${w}px">`; });
-    h += `</colgroup><thead><tr><th class="gut g1">#</th><th class="sign s2"></th>`;
-    const miss = missingCols(sheet);
-    const sideMiss = miss[side];
-    cols.forEach(c => { h += `<th title="${esc(headLabel(sheet, c))}">${headHtml(sheet, c, miss)}</th>`; });
-    h += '</tr></thead><tbody>';
-    // 缺这一行的一侧画斜纹占位（Beyond Compare 的孤立行对面也是空的）
-    const fill = (r, attrs) => `<tr class="fill${r.t === 'add' || r.t === 'del' ? ' orph-gap' : ''}"${attrs}><td class="gut g1"></td><td class="sign s2">${arrowHtml(r, side, edit)}</td><td colspan="${cols.length}" data-c="${cols[0] ?? 0}"></td></tr>`;
-    rows.forEach((r, x) => {
-      const attrs = `${r.g >= 0 ? ` data-g="${r.g}"` : ''}${r.p != null ? ` data-p="${r.p}"` : ''} data-r="${x}"`;
-      const no = side === 'old' ? r.o : r.n;
-      const obj = side === 'old' ? r.oe : r.ne;
-      const added = obj && obj.add ? ' ed-row' : '';
-      const line = (cls, vals, hl, other) => `<tr class="${cls}${added}"${attrs}><td class="gut g1">${no}</td><td class="sign s2">${arrowHtml(r, side, edit)}</td>${cellsHtml(vals, cols, hl, other, side, sideMiss, obj)}</tr>`;
-      if (r.t === 'ctx') h += no == null ? fill(r, attrs) : line('', r.v);
-      else if (r.t === 'del') h += side === 'old' ? line('orph', r.v) : fill(r, attrs);
-      else if (r.t === 'add') h += side === 'new' ? line('orph', r.v) : fill(r, attrs);
-      else if (r.t === 'mod') h += side === 'old' ? line('mod', r.ov, r.d, r.nv) : line('mod', r.nv, r.d, r.ov);
-      else h += `<tr class="gap${r.fixed ? ' fixed' : ''}" data-x="${x}"><td class="gut g1">⋯</td><td class="sign s2"></td><td colspan="${cols.length}"><span class="gap-text">${gapText(r)}</span></td></tr>`;
-    });
-    return `${h}</tbody></table>`;
+      const actions = edit && r.p != null && (isDiff || adopted)
+        ? `<div class="dc-actions">${resolveButtonsHtml('resolve-cell', r.p, c, adopted)}</div>`
+        : '';
+
+      return `<div class="di-field-card${adopted ? ' ed' : !isDiff && !isOrph ? ' dim' : ''}">
+        <div class="di-field-top">
+          <div>
+            <div class="dc-fname"><span>${esc(headLabel(sheet, c))}</span>${type ? `<span class="diff-type-pill">${esc(type)}</span>` : ''}${adopted ? `<span class="diff-badge-ed">✓ 已用${SIDE_NAME[adopted]}</span>` : ''}</div>
+            ${desc ? `<div class="dc-fdesc">${esc(desc)}</div>` : ''}
+          </div>
+          ${actions}
+        </div>
+        <div class="di-field-vals">
+          <div class="dc-vbox ${oMiss ? 'nocol' : isDiff || r.t === 'del' ? 'old' : adopted ? 'ed' : 'plain'}">
+            <div class="dc-vbox-side">${oldName}</div>
+            <div>${oMiss ? '（无此列或无此行）' : fmtCellHtml(ov, isDiff ? nv : null, false)}</div>
+          </div>
+          <div class="dc-vbox ${nMiss ? 'nocol' : isDiff || r.t === 'add' ? 'new' : adopted ? 'ed' : 'plain'}">
+            <div class="dc-vbox-side">${newName}</div>
+            <div>${nMiss ? '（无此列或无此行）' : fmtCellHtml(nv, isDiff ? ov : null, false)}</div>
+          </div>
+        </div>
+      </div>`;
+    }).join('');
+
+    const rowActions = edit && r.p != null
+      ? `<div class="dc-actions">${resolveButtonsHtml('resolve-row', r.p, null, r.le?.add ? 'cloud' : r.ce?.add ? 'local' : null, r.t === 'del' || r.t === 'add' ? '用' : '整条用')}</div>`
+      : '';
+
+    return `<div class="diff-insp-wrap">
+      <div class="diff-insp-list" data-scroll-key="insp-list">
+        <table class="di-table">
+          <thead><tr><th>#</th><th>${esc(headLabel(sheet, kc))}</th><th>标识</th><th style="text-align:right">差异</th></tr></thead>
+          <tbody>${listRows}</tbody>
+        </table>
+      </div>
+      <div class="diff-insp-detail" data-scroll-key="insp-detail">
+        <div class="di-detail-head">
+          <div class="di-detail-nav">
+            <strong>${esc(keyTitle)} = ${esc(curId)}</strong>
+            <span class="dc-sub">(${st.inspIdx + 1} / ${rows.length})</span>
+            <button type="button" class="diff-btn-sm" data-act="insp-step" data-idx="${st.inspIdx - 1}" ${st.inspIdx <= 0 ? 'disabled' : ''}>↑ 上一条</button>
+            <button type="button" class="diff-btn-sm" data-act="insp-step" data-idx="${st.inspIdx + 1}" ${st.inspIdx >= rows.length - 1 ? 'disabled' : ''}>↓ 下一条</button>
+          </div>
+          <div class="dc-actions">
+            ${rowActions}
+            <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer"><input id="diff-insp-all" type="checkbox"${st.inspShowAll ? ' checked' : ''}> 显示未改动字段</label>
+          </div>
+        </div>
+        ${fieldCards || '<div class="diff-detail-empty">此行已处理完毕，可勾选「显示未改动字段」查看全字段</div>'}
+      </div>
+    </div>`;
   }
 
   function paneJumpControl(actualSide, st) {
@@ -702,15 +1168,24 @@
   }
 
   let panes = [];
-  function renderSheet() {
+  let lastViewCtx = '';
+  function renderSheet({ resetDetailScroll = false, scrollSelectedIntoView = false } = {}) {
     const st = diffState;
     const sheet = activeSheets(st)[st.sheet];
+    const ctx = `${prefs.mode}:${st.sheet}:${st.recordSheets ? 'rec' : 'full'}`;
+    const savedScroll = new Map();
+    if (ctx === lastViewCtx) {
+      d.view.querySelectorAll('[data-scroll-key]').forEach(n => savedScroll.set(n.dataset.scrollKey, { top: n.scrollTop, left: n.scrollLeft }));
+    }
+    lastViewCtx = ctx;
+
     d.view.innerHTML = '';
     d.ruler.innerHTML = '';
     st.groups = [];
     st.cur = -1;
     panes = [];
     if (!sheet || !sheet.view) {
+      d.ruler.classList.add('hidden');
       const box = el('div', 'diff-loading');
       if (st.data.diff.identical) box.appendChild(el('div', 'diff-same-big', '✓ 两边内容完全一致'));
       box.appendChild(el('div', null, sheet ? `工作表「${sheet.name}」两边一致 · ${sheet.localRows} 行` : '没有工作表'));
@@ -719,77 +1194,67 @@
       updatePos();
       return;
     }
+
     const edit = isEditable(sheet);
     const view = edit ? modelView(modelOf(st.sheet)) : sheet.view;
     const vs = { ...sheet, view, onlyCols: view.onlyCols || sheet.onlyCols };
-    st.editing = edit && prefs.mode === 'split';
-    const oriented = orientedRows(vs);
-    const rows = st.recordSheets ? oriented : foldRows(oriented);
-    const groupCount = groupRows(rows);
-    const cols = visibleCols(vs, rows);
-    const widths = colWidths(vs, rows, cols);
-    st.rows = rows;
-    let scrollTimer = 0;
-    const markScrolling = () => {
-      panes.forEach(q => q.classList.add('is-scrolling'));
-      clearTimeout(scrollTimer);
-      scrollTimer = setTimeout(() => panes.forEach(q => q.classList.remove('is-scrolling')), 900);
-    };
-    if (prefs.mode === 'split') {
-      const wrap = el('div', 'diff-split');
-      for (const side of ['old', 'new']) {
-        const actualSide = side === 'old' ? st.oldSide : st.newSide;
-        const pane = el('div', `diff-pane ${side}`);
-        const label = el('div', 'diff-pane-label');
-        const title = el('span', 'diff-pane-title');
-        title.append(el('b', null, side === 'old' ? '左' : '右'), ` ${SIDE_NAME[actualSide]}`);
-        label.append(title);
-        const jump = paneJumpControl(actualSide, st);
-        if (jump) label.append(jump);
-        const scroller = el('div', 'diff-scroll');
-        scroller.innerHTML = splitHtml(vs, rows, cols, widths, side, st.editing);
-        scroller.dataset.side = side;
-        if (st.editing) scroller.classList.add('editing');
-        pane.append(label, scroller);
-        wrap.appendChild(pane);
-        panes.push(scroller);
-      }
-      d.view.appendChild(wrap);
-      // 两侧滚动同步：只让用户正在拖的一侧带动另一侧。程序设置另一侧位置后记下目标值，
-      // 那一侧随后（往往晚一帧）触发的 scroll 事件若正好停在目标值就忽略 —— 原来用一帧的锁，
-      // 锁过期后回声事件又把正在拖的一侧拉回旧位置，两侧来回拉扯，拖横向滑块时画面闪动
-      panes.forEach(p => p.addEventListener('scroll', () => {
-        markScrolling();
-        const echo = p._syncTo;
-        p._syncTo = null;
-        if (echo && Math.abs(p.scrollTop - echo.top) < 1 && Math.abs(p.scrollLeft - echo.left) < 1) return;
-        for (const q of panes) {
-          if (q === p) continue;
-          const before = { top: q.scrollTop, left: q.scrollLeft };
-          q.scrollTop = p.scrollTop;
-          q.scrollLeft = p.scrollLeft;
-          if (q.scrollTop !== before.top || q.scrollLeft !== before.left) q._syncTo = { top: q.scrollTop, left: q.scrollLeft };
-        }
-        scheduleViewport();
-      }));
+    st.editing = edit;
+    const oriented = stripHeaderRows(orientedRows(vs), vs);
+    const allCols = Array.from({ length: Math.max(1, vs.view.cols) }, (_, c) => c);
+    const miss = missingCols(vs);
+
+    let rows = oriented;
+    let cols = allCols;
+    if (prefs.mode === 'matrix') {
+      rows = st.recordSheets ? oriented : foldRows(oriented);
+      const groupCount = groupRows(rows);
+      cols = visibleCols(vs, rows);
+      st.groups = Array.from({ length: groupCount }, (_, g) => g);
+      d.view.innerHTML = matrixHtml(vs, rows, cols, miss, edit);
+    } else if (prefs.mode === 'cards') {
+      const cardRows = st.recordSheets ? oriented : oriented.filter(r => r.t !== 'ctx' || isEditedRow(r));
+      const groupCount = groupRows(cardRows);
+      rows = cardRows;
+      st.groups = Array.from({ length: groupCount }, (_, g) => g);
+      d.view.innerHTML = cardsHtml(vs, oriented, allCols, miss, edit);
+    } else if (prefs.mode === 'pivot') {
+      d.view.innerHTML = pivotHtml(vs, oriented, allCols, miss, edit);
     } else {
-      const scroller = el('div', 'diff-scroll');
-      scroller.innerHTML = unifiedHtml(vs, rows, cols, widths);
-      d.view.appendChild(scroller);
-      panes.push(scroller);
-      scroller.addEventListener('scroll', () => {
-        markScrolling();
-        scheduleViewport();
-      });
+      const inspRows = st.recordSheets ? oriented : oriented.filter(r => r.t !== 'ctx' || isEditedRow(r));
+      rows = inspRows;
+      d.view.innerHTML = inspectorHtml(vs, oriented, allCols, miss, edit);
     }
-    for (const p of panes) p.addEventListener('click', onViewClick);
+
+    st.rows = rows;
+    st.visibleCols = cols;
+    st.activeSheetObj = vs;
+
+    const scrollers = [...d.view.querySelectorAll('[data-scroll-key]')];
+    scrollers.forEach(s => {
+      if (resetDetailScroll && s.dataset.scrollKey === 'insp-detail') return;
+      const pos = savedScroll.get(s.dataset.scrollKey);
+      if (pos) { s.scrollTop = pos.top; s.scrollLeft = pos.left; }
+    });
+    if (scrollSelectedIntoView) {
+      const selRow = d.view.querySelector('.di-table tbody tr.sel');
+      if (selRow) selRow.scrollIntoView({ block: 'nearest' });
+    }
+
+    const mainScroller = d.view.querySelector('.diff-matrix-wrap, .diff-cards-scroll');
+    if (mainScroller) {
+      panes.push(mainScroller);
+      mainScroller.addEventListener('scroll', () => scheduleViewport());
+    }
+
+    const showRuler = prefs.mode === 'matrix' || prefs.mode === 'cards';
+    d.ruler.classList.toggle('hidden', !showRuler);
+
     const notes = [];
     if (sheet.orderChanged) notes.push('已有记录的行序发生变化，两侧行号保留原位置。');
     if (st.recordSheets && !sheet.alignedByKey) notes.push('这个工作表无法按唯一主键配对，匹配项按两侧分别列出。');
     if (st.recordSheets && sheet.matches > sheet.view.rows.length) notes.push(`当前显示前 ${sheet.view.rows.length} 条匹配。`);
     if (sheet.view.truncated) notes.push('改动太多，只显示前 2000 处；完整内容请直接打开两边文件比较。不能在这里编辑。');
     if (!sheet.view.full) notes.push('表很大，相同的行只保留改动前后几行，无法展开，也不能在这里编辑。');
-    if (edit && prefs.mode !== 'split') notes.push('切换到「并排」可以编辑：选中单元格 / 行后复制到另一侧。');
     const colNote = (list, what) => {
       if (!list.length) return;
       const blank = list.filter(c => !String(vs.header?.[c] ?? '').trim());
@@ -798,24 +1263,22 @@
     const only = vs.onlyCols || { local: [], cloud: [] };
     colNote(only.local, '只有本地有');
     colNote(only.cloud, '只有云端有');
-    if (prefs.onlyCols && cols.length < view.cols) notes.push(`已隐藏 ${view.cols - cols.length} 个没有改动的列。`);
+    if (prefs.mode === 'matrix' && prefs.onlyCols && cols.length < view.cols) notes.push(`已隐藏 ${view.cols - cols.length} 个没有改动的列。`);
     if (notes.length) d.view.appendChild(el('div', 'diff-note', notes.join(' ')));
-    st.groups = Array.from({ length: groupCount }, (_, g) => g);
-    st.visibleCols = cols;
-    st.activeSheetObj = vs;
-    if (!st.inspect || st.inspect.sheet !== st.sheet || st.inspect.rIdx >= rows.length) {
-      const firstDiffIdx = rows.findIndex(r => r.g >= 0);
-      if (firstDiffIdx >= 0) inspectRow(firstDiffIdx);
-      else st.inspect = null;
+
+    if (prefs.mode !== 'matrix' && d.cellDetail) {
+      d.cellDetail.innerHTML = '';
+      d.cellDetail.classList.add('hidden');
+    } else {
+      if (!st.inspect || st.inspect.sheet !== st.sheet || st.inspect.rIdx >= rows.length) st.inspect = null;
+      renderCellDetail();
     }
-    requestAnimationFrame(drawRuler);
-    paintSelection();
-    renderCellDetail();
+    if (showRuler) requestAnimationFrame(drawRuler);
     updatePos();
     updateEditBar();
   }
 
-  // ---------- 底部单元格完整差异栏：解决长文本被截断、看不出具体改动字符 ----------
+  // ---------- 底部单元格完整差异栏：仅在「内联单表矩阵」点击单元格时展开查看长文本 ----------
   function diffColsOfRow(r, cols) {
     const out = [];
     if (r.t === 'mod' && r.d) {
@@ -849,7 +1312,7 @@
     if (!d.cellDetail) return;
     const st = diffState;
     const ins = st && st.inspect;
-    if (!st || !ins || ins.sheet !== st.sheet || !st.rows || !st.rows[ins.rIdx]) {
+    if (!st || prefs.mode !== 'matrix' || !ins || ins.sheet !== st.sheet || !st.rows || !st.rows[ins.rIdx]) {
       d.cellDetail.innerHTML = '';
       d.cellDetail.classList.add('hidden');
       return;
@@ -878,7 +1341,7 @@
     }
 
     const rowTag = r.o != null && r.n != null && r.o !== r.n
-      ? `左 #${r.o} / 右 #${r.n}`
+      ? `第 ${r.o} / ${r.n} 行`
       : `第 ${r.o ?? r.n ?? '?'} 行`;
     const colText = headLabel(sheet, c);
     const diffCols = diffColsOfRow(r, cols);
@@ -901,14 +1364,15 @@
         <span class="diff-detail-loc">${esc(rowTag)} · <b>${esc(colText)}</b></span>
         ${sameNote}
         ${pills}
+        <button type="button" class="diff-btn-sm diff-detail-close" title="收起详情">✕</button>
       </div>
       <div class="diff-detail-body">
         <div class="diff-detail-row old">
-          <span class="diff-detail-side">左 · ${esc(SIDE_NAME[st.oldSide])}</span>
+          <span class="diff-detail-side">${esc(SIDE_NAME[st.oldSide])}</span>
           <div class="diff-detail-val">${fmtVal(oldVal, newVal)}</div>
         </div>
         <div class="diff-detail-row new">
-          <span class="diff-detail-side">右 · ${esc(SIDE_NAME[st.newSide])}</span>
+          <span class="diff-detail-side">${esc(SIDE_NAME[st.newSide])}</span>
           <div class="diff-detail-val">${fmtVal(newVal, oldVal)}</div>
         </div>
       </div>`;
@@ -922,6 +1386,11 @@
 
   if (d.cellDetail) {
     d.cellDetail.addEventListener('click', e => {
+      if (e.target.closest('.diff-detail-close')) {
+        if (diffState) diffState.inspect = null;
+        renderCellDetail();
+        return;
+      }
       const btn = e.target.closest('button.diff-detail-pill[data-col]');
       if (!btn || !diffState?.inspect) return;
       diffState.inspect.c = Number(btn.dataset.col);
@@ -929,53 +1398,106 @@
     });
   }
 
-  function onViewClick(e) {
+  d.view.addEventListener('click', e => {
+    const st = diffState;
+    if (!st) return;
+
+    const actEl = e.target.closest('[data-act]');
+    if (actEl) {
+      const act = actEl.dataset.act;
+      if (act === 'resolve-cell') {
+        resolveCells([{ p: Number(actEl.dataset.p), col: Number(actEl.dataset.c) }], actEl.dataset.side);
+      } else if (act === 'resolve-row') {
+        resolveCells([{ p: Number(actEl.dataset.p), col: null }], actEl.dataset.side);
+      } else if (act === 'pivot-col') {
+        const colStr = actEl.dataset.col;
+        st.pivotCol = colStr === '' ? null : Number(colStr);
+        renderSheet();
+      } else if (act === 'pivot-toggle') {
+        const cl = st.pivotClusters?.[Number(actEl.dataset.idx)];
+        if (!cl) return;
+        if (st.pivotExpanded.has(cl.sig)) st.pivotExpanded.delete(cl.sig);
+        else st.pivotExpanded.add(cl.sig);
+        renderSheet();
+      } else if (act === 'pivot-resolve') {
+        const cl = st.pivotClusters?.[Number(actEl.dataset.idx)];
+        if (!cl) return;
+        const targets = [];
+        for (const r of cl.rows) {
+          if (r.p == null) continue;
+          for (const ch of cl.changes) targets.push({ p: r.p, col: ch.c });
+        }
+        resolveCells(targets, actEl.dataset.side, `整组（${cl.rows.length} 行）`);
+      } else if (act === 'insp-select') {
+        st.inspIdx = Number(actEl.dataset.idx);
+        renderSheet({ resetDetailScroll: true });
+        updatePos();
+      } else if (act === 'insp-step') {
+        const idx = Number(actEl.dataset.idx);
+        if (idx >= 0 && st.rows && idx < st.rows.length) {
+          st.inspIdx = idx;
+          renderSheet({ resetDetailScroll: true, scrollSelectedIntoView: true });
+          updatePos();
+        }
+      }
+      return;
+    }
+
     const trGap = e.target.closest('tr.gap');
     if (trGap && !trGap.classList.contains('fixed')) {
-      const st = diffState;
       const r = st.rows[Number(trGap.dataset.x)];
       if (!r || r.key == null) return;
       if (!st.expanded.has(st.sheet)) st.expanded.set(st.sheet, new Set());
       st.expanded.get(st.sheet).add(r.key);
-      const top = panes[0].scrollTop;
-      const left = panes[0].scrollLeft;
       renderSheet();
-      panes.forEach(p => { p.scrollTop = top; p.scrollLeft = left; });
       return;
     }
-    const td = e.target.closest('td[data-c]');
-    const tr = td && td.closest('tr[data-r]');
-    if (td && tr && diffState) {
-      inspectRow(Number(tr.dataset.r), Number(td.dataset.c));
-      renderCellDetail();
+
+    if (prefs.mode === 'matrix') {
+      const td = e.target.closest('td[data-c]');
+      const tr = td && td.closest('tr[data-r]');
+      if (td && tr) {
+        const isDiffCell = td.classList.contains('dg-cell-diff');
+        const isTruncated = td.scrollWidth > td.clientWidth + 2;
+        if (isDiffCell || isTruncated) {
+          inspectRow(Number(tr.dataset.r), Number(td.dataset.c));
+          renderCellDetail();
+        }
+      }
     }
-  }
+  });
+
+  d.view.addEventListener('change', e => {
+    if (e.target.id === 'diff-insp-all' && diffState) {
+      diffState.inspShowAll = e.target.checked;
+      renderSheet();
+    }
+  });
 
   // ---------- 右侧标尺：整张表的改动分布 + 当前可视范围 ----------
   function drawRuler() {
     const st = diffState;
     d.ruler.innerHTML = '';
     if (!st || !panes.length) return;
-    const table = panes[0].querySelector('table');
-    if (!table) return;
-    const total = table.offsetHeight || 1;
+    const scroller = panes[0];
+    const total = scroller.scrollHeight || 1;
     const H = d.ruler.clientHeight;
+    const baseTop = scroller.getBoundingClientRect().top;
     const marks = new Map();
-    for (const tr of table.querySelectorAll('tr[data-g]')) {
-      const g = Number(tr.dataset.g);
-      const m = marks.get(g) || { top: tr.offsetTop, bottom: 0, add: false, del: false };
-      m.bottom = tr.offsetTop + tr.offsetHeight;
-      if (tr.classList.contains('add')) m.add = true;
-      if (tr.classList.contains('del')) m.del = true;
-      if (tr.classList.contains('fill')) { /* 并排的占位行：看另一边 */ }
+    for (const node of scroller.querySelectorAll('[data-g]')) {
+      const g = Number(node.dataset.g);
+      const top = node.getBoundingClientRect().top - baseTop + scroller.scrollTop;
+      const bottom = top + node.offsetHeight;
+      const m = marks.get(g) || { top, bottom };
+      m.top = Math.min(m.top, top);
+      m.bottom = Math.max(m.bottom, bottom);
       marks.set(g, m);
     }
-    // 并排模式下左边只有删除 / 占位，用行模型判断类型更准
     const kind = new Map();
     for (const r of st.rows) if (r.g >= 0) { const k = kind.get(r.g) || new Set(); k.add(r.t); kind.set(r.g, k); }
     for (const [g, m] of marks) {
       const k = kind.get(g) || new Set();
-      const cls = k.has('mod') || (k.has('add') && k.has('del')) ? 'mod' : 'orph';
+      const cls = k.has('mod') ? 'mod' : k.has('add') ? 'add' : k.has('del') ? 'del' : 'ed';
       const mk = el('div', `rk ${cls}`);
       mk.style.top = `${(m.top / total) * H}px`;
       mk.style.height = `${Math.max(3, ((m.bottom - m.top) / total) * H)}px`;
@@ -1006,7 +1528,7 @@
   d.ruler.addEventListener('click', e => {
     if (!panes.length) return;
     const mk = e.target.closest('.rk[data-g]');
-    if (mk) { goTo(Number(mk.dataset.g)); return; }
+    if (mk && mk.offsetHeight <= 24) { goTo(Number(mk.dataset.g)); return; }
     const p = panes[0];
     const frac = (e.clientY - d.ruler.getBoundingClientRect().top) / d.ruler.clientHeight;
     p.scrollTop = frac * p.scrollHeight - p.clientHeight / 2;
@@ -1016,18 +1538,23 @@
   // ---------- 上一处 / 下一处 ----------
   function goTo(g) {
     const st = diffState;
-    if (!st || g < 0 || g >= st.groups.length) return;
+    if (!st || g < 0 || g >= st.groups.length || !panes.length) return;
     st.cur = g;
     for (const p of panes) {
-      p.querySelectorAll('tr.cur').forEach(tr => tr.classList.remove('cur'));
-      p.querySelectorAll(`tr[data-g="${g}"]`).forEach(tr => tr.classList.add('cur'));
+      p.querySelectorAll('.cur').forEach(tr => tr.classList.remove('cur'));
+      p.querySelectorAll(`[data-g="${g}"]`).forEach(tr => tr.classList.add('cur'));
     }
-    const first = panes[0].querySelector(`tr[data-g="${g}"]`);
-    if (first) panes[0].scrollTop = Math.max(0, first.offsetTop - panes[0].clientHeight / 3);
-    const rIdx = st.rows ? st.rows.findIndex(r => r.g === g) : -1;
-    if (rIdx >= 0) {
-      inspectRow(rIdx);
-      renderCellDetail();
+    const first = panes[0].querySelector(`[data-g="${g}"]`);
+    if (first) {
+      const top = first.getBoundingClientRect().top - panes[0].getBoundingClientRect().top + panes[0].scrollTop;
+      panes[0].scrollTop = Math.max(0, top - panes[0].clientHeight / 3);
+    }
+    if (prefs.mode === 'matrix' && d.cellDetail && !d.cellDetail.classList.contains('hidden')) {
+      const rIdx = st.rows ? st.rows.findIndex(r => r.g === g) : -1;
+      if (rIdx >= 0) {
+        inspectRow(rIdx);
+        renderCellDetail();
+      }
     }
     updatePos();
   }
@@ -1035,8 +1562,19 @@
   function step(dir) {
     const st = diffState;
     if (!st || !st.data) return;
-    const target = st.cur + dir;
-    if (target >= 0 && target < st.groups.length) { goTo(target); return; }
+    if (prefs.mode === 'inspector') {
+      const n = st.rows ? st.rows.length : 0;
+      const target = (st.inspIdx ?? 0) + dir;
+      if (target >= 0 && target < n) {
+        st.inspIdx = target;
+        renderSheet({ resetDetailScroll: true, scrollSelectedIntoView: true });
+        updatePos();
+        return;
+      }
+    } else if (prefs.mode === 'matrix' || prefs.mode === 'cards') {
+      const target = st.cur + dir;
+      if (target >= 0 && target < st.groups.length) { goTo(target); return; }
+    }
     // 跨到上 / 下一个有差异的工作表
     const sheets = activeSheets(st);
     for (let i = st.sheet + dir; i >= 0 && i < sheets.length; i += dir) {
@@ -1048,11 +1586,25 @@
 
   function updatePos() {
     const st = diffState;
-    const n = st && st.groups ? st.groups.length : 0;
-    d.pos.textContent = n ? (st.cur >= 0 ? `第 ${st.cur + 1} / ${n} 处` : `共 ${n} 处改动`) : '';
     const sheets = st && st.data ? activeSheets(st) : [];
     const hasPrevSheet = sheets.slice(0, st ? st.sheet : 0).some(s => s.status !== 'same');
     const hasNextSheet = sheets.slice(st ? st.sheet + 1 : 0).some(s => s.status !== 'same');
+    if (prefs.mode === 'inspector') {
+      const n = st && st.rows ? st.rows.length : 0;
+      d.pos.textContent = n ? `第 ${(st.inspIdx ?? 0) + 1} / ${n} 条` : '';
+      d.prev.disabled = !(st && ((st.inspIdx ?? 0) > 0 || hasPrevSheet));
+      d.next.disabled = !(st && ((st.inspIdx ?? 0) < n - 1 || hasNextSheet));
+      return;
+    }
+    if (prefs.mode === 'pivot') {
+      const n = st && st.pivotClusters ? st.pivotClusters.length : 0;
+      d.pos.textContent = n ? `${n} 个模式` : '';
+      d.prev.disabled = !hasPrevSheet;
+      d.next.disabled = !hasNextSheet;
+      return;
+    }
+    const n = st && st.groups ? st.groups.length : 0;
+    d.pos.textContent = n ? (st.cur >= 0 ? `第 ${st.cur + 1} / ${n} 处` : `共 ${n} 处改动`) : '';
     d.prev.disabled = !(st && (st.cur > 0 || hasPrevSheet));
     d.next.disabled = !(st && (st.cur < n - 1 || hasNextSheet));
   }
@@ -1072,11 +1624,16 @@
     setPref(PREF.onlyCols, prefs.onlyCols ? '1' : '0');
     if (diffState && diffState.data) renderSheet();
   });
-  d.allRows.addEventListener('change', () => {
-    prefs.allRows = d.allRows.checked;
-    setPref(PREF.allRows, prefs.allRows ? '1' : '0');
-    if (diffState && diffState.data) renderSheet();
-  });
+  if (d.rowFilter) {
+    d.rowFilter.addEventListener('click', e => {
+      const b = e.target.closest('button[data-rf]');
+      if (!b || !diffState || !diffState.data) return;
+      prefs.rowFilter = b.dataset.rf;
+      setPref(PREF.rowFilter, prefs.rowFilter);
+      syncToolbar();
+      renderSheet();
+    });
+  }
   d.swap.addEventListener('click', () => {
     const st = diffState;
     if (!st || !st.data) return;
@@ -1108,7 +1665,8 @@
     d.dl.classList.toggle('diff-primary', !!data && (!choice || data.diff.identical) && (incoming === 'cloud' || data.diff.identical));
     d.ul.classList.toggle('diff-primary', !!data && !choice && incoming === 'local' && !data.diff.identical);
     d.close.disabled = d.cancel.disabled = !!busy;
-    for (const b of [d.swap, d.prev, d.next, d.onlyCols, d.allRows]) if (!data) b.disabled = true; else if (b !== d.prev && b !== d.next) b.disabled = false;
+    const rfBtns = d.rowFilter ? [...d.rowFilter.querySelectorAll('button')] : [];
+    for (const b of [d.swap, d.prev, d.next, d.onlyCols, ...rfBtns]) if (!data) b.disabled = true; else if (b !== d.prev && b !== d.next) b.disabled = false;
     if (data) updatePos();
     updateEditBar();
   }
@@ -1217,110 +1775,113 @@
     if (st.stale) d.refresh.focus();
   }
 
-  // ======================= 编辑：选择 / 复制到另一侧 / 撤销 / 保存 =======================
-  // 选择以「行对 × 列」为单位：sel = { a: { p, c }, b: { p, c }, rows }（p = 行对下标，c = 列；rows = 整行选择）
-  // 两侧窗格同步高亮同一块区域；「复制到右侧 / 左侧」把选中区域里一侧的内容写到另一侧。
+  // ======================= 编辑：按单元格 / 整行 / 整组采纳「云端」或「本地」 · 撤销 · 保存 =======================
   const anyDirty = st => !!st?.models && [...st.models.values()].some(m => m.dirty.local || m.dirty.cloud);
   const dirtySides = st => ({
     local: !!st?.models && [...st.models.values()].some(m => m.dirty.local),
     cloud: !!st?.models && [...st.models.values()].some(m => m.dirty.cloud)
   });
 
-  function selRange(sel) {
-    const p0 = Math.min(sel.a.p, sel.b.p);
-    const p1 = Math.max(sel.a.p, sel.b.p);
-    if (sel.rows || sel.a.c == null || sel.b.c == null) return { p0, p1, cols: null };
-    return { p0, p1, cols: [Math.min(sel.a.c, sel.b.c), Math.max(sel.a.c, sel.b.c)] };
-  }
-
-  function paintSelection() {
-    const st = diffState;
-    for (const pane of panes) {
-      pane.querySelectorAll('.sel, .sel-row').forEach(n => n.classList.remove('sel', 'sel-row'));
-    }
-    if (!st?.sel || !st.editing) return;
-    const { p0, p1, cols } = selRange(st.sel);
-    for (const pane of panes) {
-      for (const tr of pane.querySelectorAll('tr[data-p]')) {
-        const p = Number(tr.dataset.p);
-        if (p < p0 || p > p1) continue;
-        if (!cols) { tr.classList.add('sel-row'); continue; }
-        for (const td of tr.querySelectorAll('td[data-c]')) {
-          const c = Number(td.dataset.c);
-          if (td.colSpan > 1 || (c >= cols[0] && c <= cols[1])) td.classList.add('sel');
-        }
-      }
-    }
-  }
-
   function cloneModel(m) {
     const map = new Map();
     const cr = r => {
       if (!r) return null;
-      if (!map.has(r)) map.set(r, { src: r.src, v: [...r.v], ed: new Set(r.ed), add: r.add });
+      if (!map.has(r)) map.set(r, { src: r.src, v: [...r.v], orig: [...r.orig], ed: new Set(r.ed), add: r.add });
       return map.get(r);
     };
-    return { name: m.name, L: m.L.map(cr), C: m.C.map(cr), pairs: m.pairs.map(p => ({ l: cr(p.l), c: cr(p.c) })), dirty: { ...m.dirty } };
+    return {
+      name: m.name,
+      L: m.L.map(cr),
+      C: m.C.map(cr),
+      pairs: m.pairs.map(p => ({ l: cr(p.l), c: cr(p.c) })),
+      origLen: { ...m.origLen },
+      dirty: { ...m.dirty }
+    };
   }
 
   const trimRow = r => { while (r.v.length && r.v[r.v.length - 1] === '') r.v.pop(); };
 
-  // 一对行上，把 from 侧的内容写到 to 侧；cols 为 null 时整行。返回是否有改动
-  function applyCopy(m, x, from, to, cols) {
+  function recomputeDirty(m) {
+    m.dirty.local = m.L.length !== m.origLen.local || m.L.some(r => r.add || r.ed.size > 0);
+    m.dirty.cloud = m.C.length !== m.origLen.cloud || m.C.some(r => r.add || r.ed.size > 0);
+  }
+
+  // 把某一行对（或某列）设为采用 targetSide（'cloud' | 'local'）的值
+  function resolvePair(m, x, colOrNull, targetSide) {
     const pair = m.pairs[x];
     if (!pair) return false;
+    const from = targetSide;
+    const to = otherSide(targetSide);
     const S = pair[sideKey(from)];
     const D = pair[sideKey(to)];
     if (!S && !D) return false;
     const target = rowsOfSide(m, to);
+
     if (S && D) {
-      const n = Math.max(S.v.length, D.v.length);
-      const a = cols ? cols[0] : 0;
-      const b = cols ? Math.min(cols[1], n - 1) : n - 1;
+      const n = Math.max(S.v.length, D.v.length, S.orig.length, D.orig.length);
+      const colList = colOrNull != null ? [colOrNull] : Array.from({ length: n }, (_, j) => j);
       let changed = false;
-      for (let j = a; j <= b; j++) {
+      for (const j of colList) {
+        if (S.ed.has(j)) {
+          while (S.v.length <= j) S.v.push('');
+          S.v[j] = S.orig[j] ?? '';
+          S.ed.delete(j);
+          trimRow(S);
+          changed = true;
+        }
         const v = S.v[j] ?? '';
-        if ((D.v[j] ?? '') === v) continue;
-        while (D.v.length <= j) D.v.push('');
-        D.v[j] = v;
-        D.ed.add(j);
-        changed = true;
+        if ((D.v[j] ?? '') !== v) {
+          while (D.v.length <= j) D.v.push('');
+          D.v[j] = v;
+          trimRow(D);
+          if (sameVal(D.v[j] ?? '', D.orig[j] ?? '')) D.ed.delete(j);
+          else D.ed.add(j);
+          changed = true;
+        } else if (D.ed.has(j) && sameVal(D.v[j] ?? '', D.orig[j] ?? '')) {
+          D.ed.delete(j);
+          changed = true;
+        }
       }
-      trimRow(D);
+      if (changed) recomputeDirty(m);
       return changed;
     }
+
     if (S) {
-      // 只在 from 侧有：在 to 侧插入整行，位置跟在视图里上一行对应的 to 侧行后面
       let at = 0;
       for (let y = x - 1; y >= 0; y--) {
         const prev = m.pairs[y][sideKey(to)];
         if (prev) { at = target.indexOf(prev) + 1; break; }
       }
-      const row = { src: null, v: [...S.v], ed: new Set(S.v.map((_, j) => j)), add: true };
+      const row = { src: null, v: [...S.v], orig: [], ed: new Set(S.v.map((_, j) => j)), add: true };
       target.splice(at, 0, row);
       pair[sideKey(to)] = row;
+      recomputeDirty(m);
       return true;
     }
-    // 只在 to 侧有：from 侧是空的 —— 复制过去就是在 to 侧删掉这一行
-    target.splice(target.indexOf(D), 1);
+
+    const idx = target.indexOf(D);
+    if (idx >= 0) target.splice(idx, 1);
     pair[sideKey(to)] = null;
+    recomputeDirty(m);
     return true;
   }
 
-  function copySelection(fromPane) {
+  function resolveCells(targets, targetSide, scopeLabel) {
     const st = diffState;
-    if (!st?.editing || !st.sel || st.busy) return;
-    const from = fromPane === 'old' ? st.oldSide : st.newSide;
-    const to = otherSide(from);
+    if (!st?.editing || st.busy || !targets.length) return;
     const m = modelOf(st.sheet);
     const before = cloneModel(m);
-    const { p0, p1, cols } = selRange(st.sel);
     let changed = false;
-    for (let x = p0; x <= p1; x++) changed = applyCopy(m, x, from, to, cols) || changed;
-    if (!changed) { setMsg(d.msg, '选中范围里两边已经一样，没有可复制的内容'); return; }
+    for (const { p, col } of targets) {
+      changed = resolvePair(m, p, col, targetSide) || changed;
+    }
+    if (!changed) {
+      setMsg(d.msg, `当前已与${SIDE_NAME[targetSide]}一致，无需更改`);
+      return;
+    }
     st.undo.push({ sheet: st.sheet, model: before });
-    m.dirty[to] = true;
-    setMsg(d.msg, `已把${SIDE_NAME[from]}的选中内容复制到${SIDE_NAME[to]}（未保存）`);
+    const to = otherSide(targetSide);
+    setMsg(d.msg, `已${scopeLabel ? `把${scopeLabel}` : ''}设为采用${SIDE_NAME[targetSide]}（将写入${SIDE_NAME[to]}，未保存）`);
     rerenderKeepScroll();
   }
 
@@ -1335,110 +1896,19 @@
   }
 
   function rerenderKeepScroll() {
-    const top = panes[0]?.scrollTop || 0;
-    const left = panes[0]?.scrollLeft || 0;
     renderMeta();
     renderTree();
     renderSheet();
-    panes.forEach(p => { p.scrollTop = top; p.scrollLeft = left; });
     updateButtons();
   }
-
-  // ---------- 鼠标：拖选单元格 / 点行号选整行 / Shift 扩展 ----------
-  let dragging = false;
-  function hitOf(e) {
-    const st = diffState;
-    if (!st?.editing) return null;
-    const tr = e.target.closest('tr[data-p]');
-    if (!tr || !d.view.contains(tr)) return null;
-    const p = Number(tr.dataset.p);
-    const gut = e.target.closest('td.gut, td.sign');
-    const td = e.target.closest('td[data-c]');
-    return { p, c: gut || !td ? null : Number(td.dataset.c), row: !!gut };
-  }
-
-  d.view.addEventListener('mousedown', e => {
-    if (e.button !== 0 || e.target.closest('button.cp')) return;
-    const hit = hitOf(e);
-    if (!hit) return;
-    const st = diffState;
-    e.preventDefault();
-    if (e.shiftKey && st.sel) st.sel = { a: st.sel.a, b: { p: hit.p, c: hit.c ?? st.sel.b.c }, rows: st.sel.rows || hit.row };
-    else st.sel = { a: { p: hit.p, c: hit.c }, b: { p: hit.p, c: hit.c }, rows: hit.row };
-    dragging = true;
-    paintSelection();
-    updateEditBar();
-  });
-  d.view.addEventListener('mousemove', e => {
-    if (!dragging) return;
-    const hit = hitOf(e);
-    const st = diffState;
-    if (!hit || !st.sel) return;
-    const b = { p: hit.p, c: st.sel.rows ? null : (hit.c ?? st.sel.b.c) };
-    if (b.p === st.sel.b.p && b.c === st.sel.b.c) return;
-    st.sel.b = b;
-    paintSelection();
-  });
-  document.addEventListener('mouseup', () => { dragging = false; });
-
-  // 行内箭头：选中这一行并复制到另一侧
-  d.view.addEventListener('click', e => {
-    const btn = e.target.closest('button.cp');
-    if (!btn) return;
-    const tr = btn.closest('tr[data-p]');
-    const st = diffState;
-    if (!tr || !st?.editing) return;
-    const p = Number(tr.dataset.p);
-    st.sel = { a: { p, c: null }, b: { p, c: null }, rows: true };
-    copySelection(btn.dataset.side);
-  });
-
-  // ---------- 右键菜单 ----------
-  const ctxMenu = el('div', 'diff-ctx hidden');
-  document.body.appendChild(ctxMenu);
-  const hideCtx = () => ctxMenu.classList.add('hidden');
-  d.view.addEventListener('contextmenu', e => {
-    const hit = hitOf(e);
-    const st = diffState;
-    if (!hit) return;
-    e.preventDefault();
-    const inSel = st.sel && (() => {
-      const { p0, p1, cols } = selRange(st.sel);
-      return hit.p >= p0 && hit.p <= p1 && (!cols || hit.c == null || (hit.c >= cols[0] && hit.c <= cols[1]));
-    })();
-    if (!inSel) { st.sel = { a: { p: hit.p, c: hit.c }, b: { p: hit.p, c: hit.c }, rows: hit.row }; paintSelection(); updateEditBar(); }
-    ctxMenu.innerHTML = '';
-    const item = (text, fn, disabled) => {
-      const b = el('button', null, text);
-      b.type = 'button';
-      b.disabled = !!disabled;
-      b.addEventListener('click', () => { hideCtx(); fn(); });
-      ctxMenu.appendChild(b);
-    };
-    item(`复制到右侧（${SIDE_NAME[st.oldSide]} → ${SIDE_NAME[st.newSide]}）`, () => copySelection('old'));
-    item(`复制到左侧（${SIDE_NAME[st.newSide]} → ${SIDE_NAME[st.oldSide]}）`, () => copySelection('new'));
-    item('撤销', undoEdit, !st.undo.length);
-    ctxMenu.style.left = `${Math.min(e.clientX, window.innerWidth - 260)}px`;
-    ctxMenu.style.top = `${Math.min(e.clientY, window.innerHeight - 120)}px`;
-    ctxMenu.classList.remove('hidden');
-  });
-  document.addEventListener('mousedown', e => { if (!ctxMenu.contains(e.target)) hideCtx(); });
-  window.addEventListener('blur', hideCtx);
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') hideCtx(); }, true);
 
   // ---------- 工具栏 / 底部按钮状态 ----------
   function updateEditBar() {
     const st = diffState;
-    const sheet = st?.data ? activeSheets(st)[st.sheet] : null;
-    const edit = !!st?.data && isEditable(sheet) && prefs.mode === 'split';
-    d.editTools.classList.toggle('hidden', !edit);
-    if (edit) {
-      d.copyRight.textContent = `复制到右侧 →`;
-      d.copyLeft.textContent = `← 复制到左侧`;
-      d.copyRight.title = `把选中范围从左侧（${SIDE_NAME[st.oldSide]}）复制到右侧（${SIDE_NAME[st.newSide]}）（⌥→）`;
-      d.copyLeft.title = `把选中范围从右侧（${SIDE_NAME[st.newSide]}）复制到左侧（${SIDE_NAME[st.oldSide]}）（⌥←）`;
-      d.copyRight.disabled = d.copyLeft.disabled = !st.sel || !!st.busy;
-      d.undo.disabled = !st.undo?.length || !!st.busy;
+    const hasUndo = !!(st?.undo?.length);
+    d.editTools.classList.toggle('hidden', !hasUndo);
+    if (hasUndo) {
+      d.undo.disabled = !!st?.busy;
     }
     const sides = dirtySides(st);
     const dirty = sides.local || sides.cloud;
@@ -1538,7 +2008,8 @@
     // 另一侧还有没保存的编辑：保留，只把这一侧当作新的基准（行号按写入后的位置重排）
     for (const m of st.models.values()) {
       if (!m.dirty[side]) continue;
-      rowsOfSide(m, side).forEach((r, i) => { r.src = i + 1; r.ed.clear(); r.add = false; });
+      rowsOfSide(m, side).forEach((r, i) => { r.src = i + 1; r.orig = [...r.v]; r.ed.clear(); r.add = false; });
+      m.origLen[side] = rowsOfSide(m, side).length;
       m.dirty[side] = false;
     }
     if (side === 'local' && data.localVersion) st.data.downloadVersion.localVersion = data.localVersion;
@@ -1566,8 +2037,6 @@
     return confirm(`有未保存的编辑，${action}会丢失这些编辑。继续吗？`);
   }
 
-  d.copyRight.addEventListener('click', () => copySelection('old'));
-  d.copyLeft.addEventListener('click', () => copySelection('new'));
   d.undo.addEventListener('click', undoEdit);
   d.saveLocal.addEventListener('click', () => saveSide('local'));
   d.saveCloud.addEventListener('click', () => saveSide('cloud'));
@@ -1714,11 +2183,9 @@
       if (!diffState?.busy && confirmLoseEdits('关闭')) finishDiff(null);
       return;
     }
-    // 编辑快捷键：⌘Z / Ctrl+Z 撤销，⌥→ / ⌥← 复制到右侧 / 左侧
+    // 编辑快捷键：⌘Z / Ctrl+Z 撤销
     if (diffState?.editing && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) {
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'z') { e.preventDefault(); undoEdit(); return; }
-      if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); copySelection('old'); return; }
-      if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); copySelection('new'); return; }
     }
     if (e.key === 'Tab') {
       const controls = [...d.modal.querySelectorAll('button:not(:disabled), input:not(:disabled)')]

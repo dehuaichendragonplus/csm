@@ -942,21 +942,36 @@
         <div><strong id="diff-title">差异预览</strong> <span id="diff-path" class="fl-file"></span></div>
         <button id="diff-close" type="button" class="modal-close-btn" title="关闭">✕</button>
       </header>
-      <div id="diff-meta" class="diff-meta"></div>
-      <div class="diff-toolbar">
-        <div class="diff-seg" id="diff-mode-seg">
-          <button type="button" data-v="unified" title="上下排列：旧行在上、新行在下">统一</button>
-          <button type="button" data-v="split" title="左右并排：左边旧、右边新">并排</button>
+      <div id="diff-meta" class="diff-meta">
+        <div id="diff-meta-sides"></div>
+        <div class="diff-meta-row">
+          <div id="diff-meta-summary" class="dm-summary"></div>
+          <form id="diff-find" class="diff-find">
+            <input id="diff-record" type="search" aria-label="业务 ID" placeholder="按业务 ID 查找记录" autocomplete="off" spellcheck="false" maxlength="200">
+            <button id="diff-find-submit" type="submit">查找</button>
+            <button id="diff-find-clear" type="button" class="hidden">返回完整差异</button>
+            <span id="diff-find-status" role="status"></span>
+          </form>
         </div>
-        <button type="button" id="diff-swap" title="交换旧 / 新两边">⇄ 交换</button>
-        <label title="只显示有改动的列（以及主键列）"><input type="checkbox" id="diff-onlycols"> 只看改动列</label>
-        <label title="不折叠相同的行"><input type="checkbox" id="diff-allrows"> 显示全部行</label>
+      </div>
+      <div class="diff-toolbar">
+        <div class="diff-seg" id="diff-mode-seg" role="tablist" aria-label="差异对比视图">
+          <button type="button" data-v="matrix" role="tab" title="单表内联对比：单元格内上下对照旧值与新值，Luban 表头与主键列固定">1. 内联单表矩阵</button>
+          <button type="button" data-v="cards" role="tab" title="按主键生成配置卡片：只看有变动的字段与中文说明">2. 策划变更卡片</button>
+          <button type="button" data-v="pivot" role="tab" title="按修改规律聚类：把相同批改聚成一组，支持按列筛选和整组采纳">3. 批改规律聚合</button>
+          <button type="button" data-v="inspector" role="tab" title="左侧紧凑行列表 + 右侧完整字段检查器，独立双栏滚动">4. 主从字段检查器</button>
+        </div>
+        <button type="button" id="diff-swap" title="交换基准与目标顺序">⇄ 交换</button>
+        <label id="diff-onlycols-wrap" title="只显示有改动的列（以及主键列）"><input type="checkbox" id="diff-onlycols"> 只看改动列</label>
+        <div class="diff-seg" id="diff-row-filter" title="无差异行的显示方式">
+          <button type="button" data-rf="diff">仅差异行</button>
+          <button type="button" data-rf="context">±3 上下文</button>
+          <button type="button" data-rf="all">全部行</button>
+        </div>
         <span id="diff-edit-tools" class="diff-edit-tools hidden">
-          <button type="button" id="diff-copy-right">复制到右侧 →</button>
-          <button type="button" id="diff-copy-left">← 复制到左侧</button>
           <button type="button" id="diff-undo" title="撤销（⌘Z）">↶ 撤销</button>
         </span>
-        <span class="diff-legend" title="配色同 Beyond Compare：红 = 两边不同，紫 = 只有一侧有（孤立行），黄 = 已编辑未保存">
+        <span class="diff-legend" title="配色说明：红/绿 = 两边不同，紫 = 只有一侧有（孤立行），黄 = 已编辑未保存">
           <i class="lg mod"></i>差异 <i class="lg orph"></i>仅一侧 <i class="lg ed"></i>已编辑
         </span>
         <span class="diff-spacer"></span>
@@ -964,12 +979,6 @@
         <button type="button" id="diff-prev" title="上一处改动（K / ⌥↑）">↑</button>
         <button type="button" id="diff-next" title="下一处改动（J / ⌥↓）">↓</button>
       </div>
-      <form id="diff-find" class="diff-find">
-        <input id="diff-record" type="search" aria-label="业务 ID" placeholder="按业务 ID 查找记录" autocomplete="off" spellcheck="false" maxlength="200">
-        <button id="diff-find-submit" type="submit">查找</button>
-        <button id="diff-find-clear" type="button" class="hidden">返回完整差异</button>
-        <span id="diff-find-status" role="status"></span>
-      </form>
       <div class="diff-main">
         <aside id="diff-tree" class="diff-tree"></aside>
         <section id="diff-view" class="diff-view"></section>
