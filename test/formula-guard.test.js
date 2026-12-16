@@ -75,6 +75,20 @@ test('toValueRanges：同一行连续列合并；表名里的引号转义；= �
   ]);
 });
 
+test('toValueRanges：+ / - / 撇号开头的文本也加撇号，负数仍按数字写入', () => {
+  const input = v => guard.toValueRanges('S', [{ row: 0, col: 0, value: v }])[0].values[0][0];
+  // USER_ENTERED 会把 + / - 开头的文本当公式解析，写进去变成 #ERROR!（如多语言文案「+{0} slots」）
+  assert.strictEqual(input('+{0} slots'), "'+{0} slots");
+  assert.strictEqual(input('+1 life'), "'+1 life");
+  assert.strictEqual(input('+5'), "'+5");
+  assert.strictEqual(input('- 第一条'), "'- 第一条");
+  assert.strictEqual(input('-{0}%'), "'-{0}%");
+  assert.strictEqual(input('-'), "'-");
+  // 开头的撇号会被当成「文本标记」吃掉，需要再补一个
+  assert.strictEqual(input("'quoted'"), "''quoted'");
+  for (const v of ['-5', '-0.25', '-1e-7', '12', '칸 +{0}', 'a-b', '']) assert.strictEqual(input(v), v);
+});
+
 function fakeSheets({ probe, grid }) {
   const calls = { batchUpdate: [], valuesBatchUpdate: [] };
   return {

@@ -1749,8 +1749,9 @@
     setDiffProgress(null);
     if (r.ok) {
       if (r.data?.formulaProtected && r.data?.blockedCount > 0) {
-        setMsg(d.msg, `上传未完全生效：${r.data.blockedCount} 个单元格因云端公式保护未写入（源表是公式）。`, 'error');
-        if (d.forceUl) d.forceUl.classList.remove('hidden');
+        const forceable = r.data.forceableCount > 0;
+        setMsg(d.msg, forceable ? `上传未完全生效：${r.data.blockedCount} 个单元格未写入（源表是公式）。` : `上传未完全生效：${r.data.blockedCount} 处未写入，原因见日志。`, 'error');
+        if (d.forceUl) d.forceUl.classList.toggle('hidden', !forceable);
         updateButtons();
         return;
       }
@@ -1947,7 +1948,7 @@
         body: JSON.stringify({
           path: st.path, side, sheets,
           expect: { localVersion: st.data.downloadVersion?.localVersion, cloudModifiedTime: st.data.cloud.modifiedTime },
-          ignoreLock: !!extra.ignoreLock, writeThrough: !!extra.writeThrough
+          ignoreLock: !!extra.ignoreLock, writeThrough: !!extra.writeThrough, rowPlan: extra.rowPlan
         })
       });
       if (side === 'cloud' && typeof CSM().readSseResult === 'function') {
@@ -1975,7 +1976,8 @@
     }
     if (resp.status === 409 && data.error === 'NEEDS_WRITE_THROUGH') {
       updateButtons();
-      if (confirm(`这张表是公式镜像（IMPORTRANGE），有 ${data.sourceWriteCount ?? '若干'} 处改动要写回源表。\n\n继续写入吗？（此时还没有写入任何内容）`)) return saveSide(side, { ...extra, writeThrough: true });
+      const rowLines = window.RowChanges.rowChangeLines(data.sources);
+      if (confirm(`这张表是公式镜像（IMPORTRANGE），有 ${data.sourceWriteCount ?? '若干'} 处改动要写回源表。\n\n${rowLines.length ? `${rowLines.join('\n')}\n\n` : ''}继续写入吗？（此时还没有写入任何内容）`)) return saveSide(side, { ...extra, writeThrough: true, rowPlan: data.rowPlan });
       setMsg(d.msg, '已取消：没有写入任何内容', 'error');
       return;
     }

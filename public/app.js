@@ -1342,12 +1342,13 @@
 
   // 上传请求（确认流程在差异预览里）：expect = 用户确认时看到的云端修改时间，force = 云端已变仍强制覆盖。
   // 返回 { ok, status, data }；授权类错误在这里统一提示
-  async function uploadRequest(p, { expect, force, writeThrough, overwriteFormulas, onProgress } = {}) {
+  async function uploadRequest(p, { expect, force, writeThrough, overwriteFormulas, rowPlan, onProgress } = {}) {
     const q = new URLSearchParams({ path: p });
     if (expect) q.set('expect', expect);
     if (force) q.set('force', '1');
     if (writeThrough) q.set('writeThrough', '1');
     if (overwriteFormulas) q.set('overwriteFormulas', '1');
+    if (rowPlan) q.set('rowPlan', rowPlan);
     if (typeof onProgress === 'function') q.set('stream', '1');
     setBusy(true);
     setRowBusy(p, true, '上传中…');
@@ -1366,11 +1367,14 @@
         if (confirm('当前 Google 授权只有只读权限，需要重新授权才能上传。现在去授权吗？')) location.href = '/auth/start';
       } else if (status === 409 && data.error === 'NEEDS_WRITE_THROUGH') {
         // 云端是公式镜像（IMPORTRANGE）：要全部覆盖，镜像区的改动只能写回源表，先让用户确认（此时什么都没写）
-        if (confirm(writeThroughConfirmText(p, data))) again = { expect, force, writeThrough: true, overwriteFormulas, onProgress };
+        if (confirm(writeThroughConfirmText(p, data))) again = { expect, force, writeThrough: true, overwriteFormulas, rowPlan: data.rowPlan, onProgress };
         else appendLog(`- 已取消上传 ${p}（未写入任何内容）\n`);
       } else if (ok && data.formulaProtected) {
         logFormulaUpload(p, data);
-        if (data.blockedCount > 0) {
+        if (data.blockedCount > 0 && !data.forceableCount) {
+          setConsoleCollapsed(false);
+          showToast(`上传未完全生效：${data.blockedCount} 处未写入，原因见日志`, 'error', 5000);
+        } else if (data.blockedCount > 0) {
           setConsoleCollapsed(false); // 展开控制台抽屉展示详情
           const msg = `【上传未完全生效：检测到云端公式保护】\n\n表「${p}」包含云端公式，本次上传有 ${data.blockedCount} 个单元格未能写入：\n· 核心原因：源表对应单元格本身是公式（如 GOOGLETRANSLATE 机翻公式），CSM 默认保护不覆盖\n· 当前写入：镜像表 ${data.written} 格，源表 ${data.sourceWriteCount || 0} 格\n\n是否立即【强制上传覆盖】这些公式单元格？\n（将用本地精修文本替换源表的机翻公式，各分表联动保持有效）`;
           if (confirm(msg)) {
@@ -1378,6 +1382,8 @@
           } else {
             showToast(`上传未完全生效：${data.blockedCount} 格因公式保护未写入`, 'error', 5000);
           }
+        } else if (data.pendingPullCount > 0) {
+          showToast(`已上传 ${p}；新增的行在部分工作表里还没有，请再从云端下载一次补齐`, 'success', 6000);
         } else {
           showToast(`✓ 已成功上传 ${p}（保留云端公式）`, 'success');
         }
@@ -1405,19 +1411,25 @@
     outside_range: '超出公式引用的范围',
     conflict: '多张镜像表要写同一个源格但值不同',
     source_formula: '源表这一格本身是公式',
-    source_changed: '源表刚被别人改过（镜像还没刷新）',
+    source_changed: '源表刚被改过、镜像还没刷新，请等约一分钟刷新后重新比较再上传',
     source_missing: '找不到源表的工作表',
-    mirror_error: '镜像公式当前报错（如 IMPORTRANGE 未授权），看不到源数据，无法核对'
+    mirror_error: '镜像公式当前报错（如 IMPORTRANGE 未授权），看不到源数据，无法核对',
+    partial_delete: '只有这些工作表删了这一行，其他工作表还在用，源表未删除',
+    order_conflict: '多张工作表的行顺序互相矛盾，无法对齐',
+    row_layout: '各工作表引用源表的起始行或 key 列不同，增删行后无法对齐',
+    all_removed: '本地一行都对不上源表，疑似文件异常，未删除源表内容'
   };
 
   function writeThroughConfirmText(p, d) {
     const lines = [`「${p}」的云端表是公式镜像，镜像区不能直接写值（会把公式顶成 #REF!）。`, '', '要让云端与本地完全一致，将按公式映射写回源表：'];
-    for (const s of d.sources || []) {
+    for (const s of (d.sources || []).filter(x => x.sheets.some(t => t.count))) {
       lines.push(`  · ${s.name || s.sourceId}`);
-      for (const t of s.sheets) {
+      for (const t of s.sheets.filter(x => x.count)) {
         lines.push(`      ${t.title}：${t.count} 个单元格，例：${t.samples.slice(0, 3).map(x => `${x.cell}=「${x.value}」`).join('；')}`);
       }
     }
+    const rowLines = window.RowChanges.rowChangeLines(d.sources);
+    if (rowLines.length) lines.push('', ...rowLines);
     lines.push('', `镜像表自身的非公式区：${d.written} 个单元格。`);
     if (d.derivedCount) lines.push(`另有 ${d.derivedCount} 格是 VLOOKUP 等公式算出来的，不写，源表更新后会自动变。`);
     if (d.blockedCount) lines.push(`有 ${d.blockedCount} 格写不了（见日志），上传后该表仍会显示有差异。`);
@@ -1428,6 +1440,9 @@
   function logFormulaUpload(p, d) {
     appendLog(`✓ ${p}：已保留云端公式。镜像表写入 ${d.written} 格${d.sourceWriteCount ? `，源表写入 ${d.sourceWriteCount} 格` : ''}（云端修改时间 ${formatTime(d.modifiedTime)}）\n`);
     for (const s of d.sources || []) appendLog(`    源表 ${s.name || s.sourceId}：${s.sheets.map(t => `${t.title} ${t.count} 格`).join('，')}\n`);
+    for (const line of window.RowChanges.rowChangeLines(d.sources)) appendLog(`    ${line}\n`);
+    if ((d.rowAlignedSheets || []).length) appendLog(`  已按首列对齐并整行调整：${d.rowAlignedSheets.join('、')}\n`);
+    if (d.pendingPullCount) appendLog(`! ${d.pendingPullCount} 个新增的 key 在部分工作表里还没有，请再从云端下载一次补齐：${(d.pendingPullSamples || []).slice(0, 5).map(x => `${x.key}（缺：${x.missingIn.join('、')}）`).join('；')}\n`);
     if (d.derivedCount) appendLog(`  ${d.derivedCount} 格由 VLOOKUP 等公式计算，未写入，源表刷新后自动更新\n`);
     if (d.blockedCount) {
       appendLog(`! ${d.blockedCount} 格未能写入，该表仍会显示有差异：\n`);

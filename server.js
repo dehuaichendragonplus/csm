@@ -891,7 +891,7 @@ async function main(opts = {}) {
         expect: req.query.expect,
         force: req.query.force === '1',
         writeThrough: req.query.writeThrough === '1',
-        overwriteFormulas: req.query.overwriteFormulas === '1',
+        overwriteFormulas: req.query.overwriteFormulas === '1', rowPlan: req.query.rowPlan,
         onProgress: progress => emit('progress', { path: entry.path, ...progress })
       });
       emit('result', { status: r.status, data: r.body });
@@ -902,7 +902,7 @@ async function main(opts = {}) {
       expect: req.query.expect,
       force: req.query.force === '1',
       writeThrough: req.query.writeThrough === '1',
-      overwriteFormulas: req.query.overwriteFormulas === '1'
+      overwriteFormulas: req.query.overwriteFormulas === '1', rowPlan: req.query.rowPlan
     });
     res.status(r.status).json(r.body);
   });
@@ -949,13 +949,15 @@ async function main(opts = {}) {
         : await uploadXlsxPreservingFormulas(entry.spreadsheetId, buf, oauth2Client, {
             writeThrough: !!opts.writeThrough,
             overwriteFormulas: !!opts.overwriteFormulas,
+            rowPlan: opts.rowPlan || null,
             onProgress: notify
           });
       const extra = info.formulaProtected ? {
         formulaProtected: true, written: info.written, sourceWriteCount: info.sourceWriteCount, sources: info.sources,
         derivedCount: info.derivedCount, derivedSamples: info.derivedSamples,
-        blockedCount: info.blockedCount, blockedSamples: info.blockedSamples,
-        formulaSheets: info.formulaSheets, localOnlySheets: info.localOnlySheets, createdSheets: info.createdSheets, cloudOnlySheets: info.cloudOnlySheets
+        blockedCount: info.blockedCount, blockedSamples: info.blockedSamples, forceableCount: info.forceableCount,
+        pendingPullCount: info.pendingPullCount, pendingPullSamples: info.pendingPullSamples, rowPlan: info.rowPlan,
+        formulaSheets: info.formulaSheets, rowAlignedSheets: info.rowAlignedSheets, localOnlySheets: info.localOnlySheets, createdSheets: info.createdSheets, cloudOnlySheets: info.cloudOnlySheets
       } : {};
       // 需要改源表：先把预览给用户确认，此时什么都没写
       if (info.needsWriteThrough) return reply(409, { error: 'NEEDS_WRITE_THROUGH', ...extra });
@@ -963,8 +965,8 @@ async function main(opts = {}) {
       invalidateCloudExports(exportCacheDir, entry.spreadsheetId);
       delete verifyCacheOf(id)[entry.path];
       writeJson(verifyCachePathOf(id), verifyCacheOf(id));
-      // 还有写不进去的差异（源表有公式 / 源表刚被改过 / 超出公式范围 / 冲突）：云端与本地不一致，不记为「已同步」
-      const partial = !!(info.formulaProtected && (info.blockedCount > 0 || (info.localOnlySheets || []).length > 0));
+      // 还有写不进去的差异（源表有公式 / 源表刚被改过 / 超出公式范围 / 冲突），或新增的行在部分工作表里还没有：云端与本地不一致，不记为「已同步」
+      const partial = !!(info.formulaProtected && (info.blockedCount > 0 || info.pendingPullCount > 0 || (info.localOnlySheets || []).length > 0));
       // 云端内容已与本地一致：记为已同步（并等 Drive 转换后修改时间稳定再记一次），避免上传后显示「有更新」
       const markSynced = cloudInfo => {
         const st = fs.statSync(entry.savePath);
@@ -1681,7 +1683,7 @@ async function main(opts = {}) {
       const emit = (ev, data) => { if (!aborted) sseEmit(res, ev, data); };
       const r = await uploadBufferToCloud(req.ctx, entry, patched.buffer, {
         expect: expect.cloudModifiedTime, force: !!req.body.force, writeThrough: !!req.body.writeThrough,
-        overwriteFormulas: !!req.body.overwriteFormulas,
+        overwriteFormulas: !!req.body.overwriteFormulas, rowPlan: req.body.rowPlan,
         markSynced: equalsLocal, op: 'merge-cloud',
         onProgress: progress => emit('progress', { path: entry.path, ...progress })
       });
@@ -1691,7 +1693,7 @@ async function main(opts = {}) {
     }
     const r = await uploadBufferToCloud(req.ctx, entry, patched.buffer, {
       expect: expect.cloudModifiedTime, force: !!req.body.force, writeThrough: !!req.body.writeThrough,
-      overwriteFormulas: !!req.body.overwriteFormulas,
+      overwriteFormulas: !!req.body.overwriteFormulas, rowPlan: req.body.rowPlan,
       markSynced: equalsLocal, op: 'merge-cloud'
     });
     res.status(r.status).json(r.status === 200 ? { ...r.body, side, warnings: patched.warnings } : r.body);
