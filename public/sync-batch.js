@@ -31,6 +31,22 @@
     }
   }
 
+  // 单张表下载成功后就地更新列表数据，不必等整批结束后的统一刷新；返回更新后的行，找不到返回 null。
+  function markDownloaded(rows, path, now = new Date().toISOString()) {
+    const row = (rows || []).find(item => item.path === path);
+    if (!row) return null;
+    return Object.assign(row, {
+      status: 'synced',
+      direction: null,
+      error: null,
+      changeSummary: null,
+      localExists: true,
+      localChanged: false,
+      localMtime: now,
+      lastSyncedModifiedTime: row.cloudModifiedTime
+    });
+  }
+
   const failedPaths = batch => [...batch.items.values()].filter(item => item.status === 'failed').map(item => item.path);
   const skippedPaths = batch => [...batch.items.values()].filter(item => item.status === 'skipped').map(item => item.path);
 
@@ -81,5 +97,5 @@
     return lines.join('\n');
   }
 
-  return { create, apply, failedPaths, skippedPaths, describeScope, complete, counts, sampleText, format, itemStatus, actionStatus };
+  return { create, apply, markDownloaded, failedPaths, skippedPaths, describeScope, complete, counts, sampleText, format, itemStatus, actionStatus };
 });

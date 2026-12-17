@@ -514,6 +514,58 @@
     });
   }
 
+  // 列表之外的汇总信息：筛选计数、一键下载按钮、项目角标
+  function renderOverview(rows, shown, counts) {
+    // 渲染快捷状态过滤按钮
+    renderFilterChips(rows, shown);
+
+    // 更新一键下载按钮状态
+    const syncCount = rows.filter(r => r.direction === 'download').length;
+    els.btnSyncAll.disabled = busyCount > 0 || !syncCount;
+    if (els.syncAllLabel && els.syncAllBadge && els.syncAllIcon) {
+      if (syncCount === 0) {
+        els.btnSyncAll.classList.add('all-synced');
+        els.syncAllBadge.classList.add('hidden');
+        els.syncAllLabel.textContent = counts.synced === rows.length && rows.length ? '已全部同步' : '无可下载更新';
+        els.syncAllIcon.innerHTML = window.CSMIcons ? window.CSMIcons.check : '✓';
+      } else {
+        els.btnSyncAll.classList.remove('all-synced');
+        els.syncAllLabel.textContent = `下载项目内 ${syncCount} 张`;
+        els.syncAllIcon.innerHTML = window.CSMIcons ? window.CSMIcons.downloadAll : '⬇';
+      }
+    }
+
+    // 更新当前项目角标统计并同步 Dock Badge
+    if (currentId) {
+      const pendingCount = (counts.conflict || 0) + (counts.updated || 0) + (counts.missing_local || 0) + (counts.never_synced || 0) + (counts.local_changed || 0);
+      projectSummaries.set(currentId, {
+        pending: pendingCount,
+        updated: counts.updated || 0,
+        conflict: counts.conflict || 0,
+        missing: counts.missing_local || 0,
+        neverSynced: counts.never_synced || 0,
+        localChanged: counts.local_changed || 0,
+        total: rows.length
+      });
+      updateTabBadges();
+    }
+  }
+
+  // 批量下载中某张表已完成：原位替换该行并更新计数，不重排列表；分组归位留给整批结束后的刷新
+  function showDownloaded(path) {
+    const row = SyncBatch.markDownloaded(lastRows, path);
+    if (!row) return;
+    visibleDownloads = visibleDownloads.filter(p => p !== path);
+    selectedDownloads.delete(path);
+    renderSelection();
+    els.groups.querySelectorAll('.row[data-path]').forEach(div => {
+      if (div.dataset.path === path) div.replaceWith(renderRow(row));
+    });
+    const counts = Object.fromEntries(GROUP_ORDER.map(key => [key, 0]));
+    lastRows.forEach(r => { counts[r.status] = (counts[r.status] || 0) + 1; });
+    renderOverview(lastRows, visibleRows, counts);
+  }
+
   function render(rows) {
     if (rows) lastRows = rows; else rows = lastRows;
     if (!rows) return;
@@ -543,24 +595,7 @@
     renderSelection();
     shown.forEach(r => { (buckets[r.status] || (buckets[r.status] = [])).push(r); });
 
-    // 渲染快捷状态过滤按钮
-    renderFilterChips(rows, shown);
-
-    // 更新一键下载按钮状态
-    const syncCount = downloadable.size;
-    els.btnSyncAll.disabled = busyCount > 0 || !syncCount;
-    if (els.syncAllLabel && els.syncAllBadge && els.syncAllIcon) {
-      if (syncCount === 0) {
-        els.btnSyncAll.classList.add('all-synced');
-        els.syncAllBadge.classList.add('hidden');
-        els.syncAllLabel.textContent = counts.synced === rows.length && rows.length ? '已全部同步' : '无可下载更新';
-        els.syncAllIcon.innerHTML = window.CSMIcons ? window.CSMIcons.check : '✓';
-      } else {
-        els.btnSyncAll.classList.remove('all-synced');
-        els.syncAllLabel.textContent = `下载项目内 ${syncCount} 张`;
-        els.syncAllIcon.innerHTML = window.CSMIcons ? window.CSMIcons.downloadAll : '⬇';
-      }
-    }
+    renderOverview(rows, shown, counts);
 
     // 全同步极简健康状态看板
     if (els.allSyncedBanner) {
@@ -577,21 +612,6 @@
     els.summary.textContent =
       `${rows.length} 个表 | ${counts.conflict ? `⚠ 冲突 ${counts.conflict} | ` : ''}有更新 ${counts.updated} | 未同步 ${counts.never_synced} | 本地缺失 ${counts.missing_local} | 本地变更 ${counts.local_changed}${counts.local_only ? ` | 仅本地 ${counts.local_only}` : ''} | 已同步 ${counts.synced} | 错误 ${counts.error}`
       + (searching ? ` ｜ 搜索命中 ${shown.length} 个` : '');
-
-    // 更新当前项目角标统计并同步 Dock Badge
-    if (currentId) {
-      const pendingCount = (counts.conflict || 0) + (counts.updated || 0) + (counts.missing_local || 0) + (counts.never_synced || 0) + (counts.local_changed || 0);
-      projectSummaries.set(currentId, {
-        pending: pendingCount,
-        updated: counts.updated || 0,
-        conflict: counts.conflict || 0,
-        missing: counts.missing_local || 0,
-        neverSynced: counts.never_synced || 0,
-        localChanged: counts.local_changed || 0,
-        total: rows.length
-      });
-      updateTabBadges();
-    }
 
     els.groups.innerHTML = '';
     let renderedCount = 0;
@@ -1202,7 +1222,7 @@
   function streamSync(paths, versions, onResult, onProgress) {
     // 本批所有表先标「排队中」，轮到谁再切换为「下载中」
     paths.forEach(p => { if (!busyPaths.has(p)) setRowBusy(p, true, '排队中…'); });
-    const summary = { successCount: 0, failedCount: 0, results: [], receivedDone: false, onResult, onProgress };
+    const summary = { successCount: 0, failedCount: 0, results: [], receivedDone: false, projectId: currentId, onResult, onProgress };
     return new Promise((done) => {
       const resolve = () => done(summary);
       fetch(api('/sync'), {
@@ -1274,6 +1294,8 @@
       try {
         const obj = JSON.parse(data);
         setRowBusy(obj.path, false);
+        // 下载途中切换了项目时，不能改到另一个项目的同名表
+        if (obj.success && summary?.projectId === currentId) showDownloaded(obj.path);
         if (summary?.results) summary.results.push(obj);
         summary?.onResult?.(obj);
         appendLog(obj.success ? `✓ ${obj.path}\n` : `✗ ${obj.path}${obj.error ? ': ' + obj.error : ''}\n`);

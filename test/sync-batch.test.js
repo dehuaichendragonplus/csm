@@ -47,3 +47,19 @@ test('版本变化的跳过项只能重新核对，不能作为普通失败重�
   assert.deepEqual(Batch.failedPaths(batch), ['B']);
   assert.equal(Batch.complete(batch), false);
 });
+
+test('单张表下载成功后立即变为已同步，不再可下载，其他表不受影响', () => {
+  const rows = [
+    { path: 'A', status: 'missing_local', direction: 'download', localExists: false, localMtime: null, cloudModifiedTime: 'T2', lastSyncedModifiedTime: null },
+    { path: 'B', status: 'updated', direction: 'download', cloudModifiedTime: 'T3', lastSyncedModifiedTime: 'T1' }
+  ];
+  const row = Batch.markDownloaded(rows, 'A', 'NOW');
+  assert.equal(row, rows[0]);
+  assert.deepEqual(
+    [row.status, row.direction, row.localExists, row.localMtime, row.lastSyncedModifiedTime],
+    ['synced', null, true, 'NOW', 'T2']
+  );
+  assert.equal(rows[1].direction, 'download');
+  assert.equal(Batch.markDownloaded(rows, '不存在'), null);
+  assert.equal(Batch.markDownloaded(null, 'A'), null);
+});
