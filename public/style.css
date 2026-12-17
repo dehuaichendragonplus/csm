@@ -3388,6 +3388,40 @@ kbd {
   border-radius: var(--radius-sm);
 }
 
+/* 配置表清单：列宽随弹窗分配，内容换行而不撑宽表格，避免固定在右侧的操作列盖住状态列 */
+.fl-list-table { table-layout: fixed; }
+.fl-list-table th { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fl-list-table .fl-th-name { width: 14%; }
+.fl-list-table .fl-th-path { width: 19%; }
+.fl-list-table .fl-th-cloud { width: 22%; }
+.fl-list-table .fl-th-status { width: 172px; }
+.fl-list-table .fl-th-ops { width: 176px; text-align: right; }
+.fl-list-table .fl-col-name,
+.fl-list-table .fl-sheet-title { overflow-wrap: anywhere; }
+.fl-list-table .fl-path-pill,
+.fl-list-table .fl-status-pill { white-space: normal; max-width: 100%; }
+.fl-list-table .fl-path-pill { text-align: left; }
+.fl-list-table .fl-path-text { word-break: normal; overflow-wrap: anywhere; }
+.fl-list-table .fl-path-icon,
+.fl-list-table .fl-status-pill .dot { flex-shrink: 0; }
+.fl-list-table .fl-desc-text { max-width: 100%; }
+.fl-list-table .fl-col-ops { text-align: right; }
+.fl-list-table .fl-actions-group { flex-wrap: wrap; }
+
+@media (min-width: 1440px) {
+  .fl-list-table .fl-th-ops { width: 264px; }
+}
+
+/* 窄窗口：编辑 / 删除只留图标（悬停有说明），把宽度让给内容 */
+@media (max-width: 1100px) {
+  .fl-list-table th,
+  .fl-list-table td { padding-left: 10px; padding-right: 10px; }
+  .fl-list-table .fl-th-status { width: 156px; }
+  .fl-list-table .fl-th-ops { width: 122px; }
+  .fl-list-table .fl-btn-ghost span,
+  .fl-list-table .fl-btn-danger span { display: none; }
+}
+
 /* ==========================================================================
    Edit & Add Modals Form Architecture
    ========================================================================== */
