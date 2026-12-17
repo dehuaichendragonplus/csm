@@ -542,10 +542,11 @@
   // ---------- 路径显示：去掉映射目录段，只显示相对部分 ----------
   const lower = x => String(x).toLowerCase();
   function stripPrefix(parts, prefix) {
-    if (!prefix.length || parts.length < prefix.length) return null;
+    if (parts.length < prefix.length) return null;
     return prefix.every((p, i) => lower(parts[i]) === lower(p)) ? parts.slice(prefix.length) : null;
   }
-  const localRootParts = () => String((rootInfo && rootInfo.root && !rootInfo.root.error && rootInfo.root.localRoot) || localRoot || '').split('/').filter(Boolean);
+  // 映射的本地目录可以是空串（清单所在目录本身），不能当成「未设置」而回退到猜测的 localRoot
+  const localRootParts = () => String(rootInfo && rootInfo.root && !rootInfo.root.error && rootInfo.root.localRoot != null ? rootInfo.root.localRoot : localRoot || '').split('/').filter(Boolean);
   const cloudRootParts = () => (rootInfo && rootInfo.root && !rootInfo.root.error ? String(rootInfo.root.rootPath).split(' / ') : guessCloudRoot());
 
   // 映射还没识别出来时（App 刚启动），用清单里已记录的 cloudDir 本地推算云端根目录，让显示立即正确：
