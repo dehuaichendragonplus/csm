@@ -9,7 +9,7 @@ const oauth = require('./lib/oauth');
 const { loadFilelist } = require('./lib/filelist-loader');
 const { loadState, saveState, updateEntry, hashFile, fileVersion } = require('./lib/sync-state');
 const { google } = require('googleapis');
-const { getModifiedTimes, probeFormulas, getCurrentUser, withRetry, uploadXlsxToSheet, uploadXlsxPreservingFormulas, downloadViaDrive, getFileInfo, resolveFolderPath, findSheetInFolder, createSheetFromXlsx } = require('./lib/drive-api');
+const { getModifiedTimes, probeFormulas, getCurrentUser, withRetry, replaceKeepingTitles, uploadXlsxPreservingFormulas, downloadViaDrive, getFileInfo, resolveFolderPath, findSheetInFolder, createSheetFromXlsx } = require('./lib/drive-api');
 const mirrorSources = require('./lib/mirror-sources');
 const backups = require('./lib/backups');
 const { appendHistory, readHistory } = require('./lib/history');
@@ -945,7 +945,7 @@ async function main(opts = {}) {
       // 强制模式下 overwriteFormulas:true 允许覆盖非溢出公式（如 GOOGLETRANSLATE 机翻公式）
       // 配置 preserveCloudFormulas:false 可退回整表替换
       const info = cfg.preserveCloudFormulas === false
-        ? await uploadXlsxToSheet(entry.spreadsheetId, buf, oauth2Client, { onProgress: notify })
+        ? await replaceKeepingTitles(entry.spreadsheetId, buf, oauth2Client, { onProgress: notify })
         : await uploadXlsxPreservingFormulas(entry.spreadsheetId, buf, oauth2Client, {
             writeThrough: !!opts.writeThrough,
             overwriteFormulas: !!opts.overwriteFormulas,
