@@ -1537,7 +1537,7 @@ button:disabled {
   text-overflow: ellipsis;
 }
 
-.status-sub-info .user-tag-local {
+.table-sub-line .user-tag-local {
   background: #f5f3ff;
   color: #7c3aed;
   border-color: #ddd6fe;
@@ -1547,14 +1547,6 @@ button:disabled {
   font-weight: 500;
   margin-left: 0;
   flex-shrink: 0;
-}
-
-.status-sub-info .time-text {
-  font-size: 11px;
-  color: var(--text-tertiary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .status-sub-info .reveal-link {

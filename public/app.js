@@ -1,6 +1,14 @@
 (function () {
   'use strict';
 
+  // 本地最后修改人的来源说明（悬停提示）
+  const LOCAL_AUTHOR_SOURCE_HINTS = {
+    git: '来自 Git 最近提交记录',
+    xlsx: '来自 xlsx 文档属性 (core.xml)',
+    'git-local': '本地有未提交改动，来自 git user.name',
+    os: '本地有未提交改动，来自系统用户'
+  };
+
   // 云端查询错误码 → 行内提示（no_access：Drive 查不到、Sheets 确认表存在但当前账号没权限）
   const CLOUD_ERROR_HINTS = {
     no_access: { text: '没有访问权限 · 点云端表名旁的 ↗ 申请', tip: '表格存在，但当前登录的 Google 账号没有访问权限。打开表格点「请求访问权限」，或联系表格负责人共享给你；拿到权限后点「重新检查」' },
@@ -801,8 +809,17 @@
       noteSpan.title = subText;
       setHighlighted(noteSpan, subText);
       tableSub.appendChild(noteSpan);
-    } else {
+    } else if (!row.localModifiedBy) {
       tableSub.innerHTML = '<span class="cell-empty-text">—</span>';
+    }
+    // 本地最后修改人：所有状态统一放在本地表一栏的备注之后，与云端列的修改人对应
+    if (row.localModifiedBy) {
+      const userTag = document.createElement('span');
+      userTag.className = 'user-tag user-tag-local';
+      setHighlighted(userTag, `@${row.localModifiedBy}`);
+      const sourceHint = LOCAL_AUTHOR_SOURCE_HINTS[row.localModifiedBySource];
+      userTag.title = `本地最后修改人：${row.localModifiedBy}${sourceHint ? `（${sourceHint}）` : ''}`;
+      tableSub.appendChild(userTag);
     }
 
     tableCol.append(tableMain, tableSub);
@@ -850,15 +867,17 @@
     if (isLocalOnly) {
       cloudSub.innerHTML = '<span class="cell-empty-text">尚未加入配置表清单</span>';
     } else if (row.cloudModifiedBy) {
+      if (row.cloudModifiedTime) {
+        const timeSpan = document.createElement('span');
+        timeSpan.className = 'time-text';
+        timeSpan.textContent = formatTime(row.cloudModifiedTime);
+        cloudSub.appendChild(timeSpan);
+      }
+
       const userTag = document.createElement('span');
       userTag.className = 'user-tag';
       userTag.textContent = `@${row.cloudModifiedBy}`;
       cloudSub.appendChild(userTag);
-
-      const timeSpan = document.createElement('span');
-      timeSpan.className = 'time-text';
-      timeSpan.textContent = ` · ${formatTime(row.cloudModifiedTime)}`;
-      cloudSub.appendChild(timeSpan);
     } else if (row.cloudModifiedTime) {
       const timeSpan = document.createElement('span');
       timeSpan.className = 'time-text';
@@ -904,28 +923,6 @@
     statusPill.title = timesTip;
     statusMain.appendChild(statusPill);
 
-    const localAuthorSourceHint = {
-      git: '来自 Git 最近提交记录',
-      xlsx: '来自 xlsx 文档属性 (core.xml)',
-      'git-local': '本地有未提交改动，来自 git user.name',
-      os: '本地有未提交改动，来自系统用户'
-    };
-    const appendLocalModifier = (suffixText) => {
-      if (row.localModifiedBy) {
-        const userTag = document.createElement('span');
-        userTag.className = 'user-tag user-tag-local';
-        setHighlighted(userTag, `@${row.localModifiedBy}`);
-        if (row.localModifiedBySource && localAuthorSourceHint[row.localModifiedBySource]) {
-          userTag.title = `本地修改人：${row.localModifiedBy}（${localAuthorSourceHint[row.localModifiedBySource]}）`;
-        }
-        statusSub.appendChild(userTag);
-      }
-      const textSpan = document.createElement('span');
-      textSpan.className = 'time-text';
-      textSpan.textContent = row.localModifiedBy ? ` · ${suffixText}` : suffixText;
-      statusSub.appendChild(textSpan);
-    };
-
     const statusSub = document.createElement('div');
     statusSub.className = 'cell-sub-line status-sub-info';
     if (row.error) {
@@ -940,17 +937,14 @@
     } else if (row.status === 'updated') {
       statusSub.textContent = '云端时间较新 · 可覆盖下载';
     } else if (row.status === 'conflict') {
-      if (row.localModifiedBy) appendLocalModifier(row.localMtime ? formatTime(row.localMtime) : '双端均被修改');
-      else statusSub.textContent = '双端均被修改 · 请核对差异';
+      statusSub.textContent = `双端均被修改 · ${row.localMtime ? `本地 ${formatTime(row.localMtime)}` : '请核对差异'}`;
     } else if (row.status === 'local_changed') {
-      if (row.localModifiedBy) appendLocalModifier(row.localMtime ? formatTime(row.localMtime) : '本地文件有修改');
-      else statusSub.textContent = '本地文件有修改 · 可预览后回写';
+      statusSub.textContent = `本地文件有修改 · ${row.localMtime ? formatTime(row.localMtime) : '可预览后回写'}`;
     } else if (row.status === 'local_only') {
       const sizeText = row.localSize != null
         ? (row.localSize < 1024 ? `${row.localSize} B` : row.localSize < 1024 * 1024 ? `${(row.localSize / 1024).toFixed(1)} KB` : `${(row.localSize / 1024 / 1024).toFixed(2)} MB`)
         : '';
-      if (row.localModifiedBy) appendLocalModifier([sizeText, '仅本地 · 待关联'].filter(Boolean).join(' · '));
-      else statusSub.textContent = `仅本地文件${sizeText ? ` · ${sizeText}` : ''} · 上传后自动创建并关联`;
+      statusSub.textContent = `仅本地文件${sizeText ? ` · ${sizeText}` : ''} · 上传后自动创建并关联`;
     } else if (row.status === 'missing_local') {
       statusSub.textContent = '本地文件缺失 · 需从云端下载';
     } else {
