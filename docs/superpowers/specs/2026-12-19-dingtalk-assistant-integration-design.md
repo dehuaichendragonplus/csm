@@ -25,7 +25,7 @@
 
 ## 2. 总体架构与目录归属
 
-将改造后的助手源码直接收编进 CSM 仓库，作为唯一源码维护（原 `/Volumes/Work/DingDing` 保留作历史参考，不再双份同步开发）：
+将改造后的助手源码直接收编进 CSM 仓库，**后续只维护 CSM 单一仓库**；原 `/Volumes/Work/DingDing` 在完成迁移与切换验证后即正式停用（仅保留历史快照备份，不再开发或同步维护；切换时停用其旧的 LaunchAgents 自启项，并可按需把本机原有 `state.json` / `events.jsonl` / `promises.json` / `autorun.json` 导入 `DATA_DIR/dingtalk-assistant/` 以保留历史记录）：
 
 ```text
 SyncManager/
