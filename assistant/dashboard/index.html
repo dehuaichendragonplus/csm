@@ -429,8 +429,8 @@ pre.code {
       <button class="nav-item" type="button" onclick="window.CSM_ASSISTANT_SHELL ? window.CSM_ASSISTANT_SHELL.openWeeklyOverlay() : (location.href='/weekly')" title="周报总结">
         <span class="nav-ico">▤</span><span class="nav-lbl">周报总结</span>
       </button>
-      <button class="nav-item" onclick="openSettings()" title="自动化规则">
-        <span class="nav-ico">☰</span><span class="nav-lbl">自动化规则</span>
+      <button class="nav-item" type="button" id="nav-settings-btn" onclick="window.CSM_ASSISTANT_SHELL ? window.CSM_ASSISTANT_SHELL.openTab('auth') : openSettings()" title="设置">
+        <span class="nav-ico">⚙</span><span class="nav-lbl">设置</span>
       </button>
       <button class="nav-item" onclick="toggleTheme()" title="切换明暗主题">
         <span class="nav-ico" id="themeIco">◐</span><span class="nav-lbl" id="themeLbl">切换亮色</span>
@@ -1894,61 +1894,19 @@ async function hideProj(p) {
 }
 
 async function openSettings() {
-  const st = ((D.auto || {}).settings || {});
-  const w = {};
-  const dc = ((D.extras || {}).digest_cfg || {});
-  const lvOpts = (cur) => ["L1", "L2", "L3"].map(l => `<option value="${l}" ${cur === l ? 'selected' : ''}>${l === 'L1' ? 'L1 自动' : l === 'L2' ? 'L2 确认' : 'L3 禁用'}</option>`).join("");
-  const catRows = CAT_MAP.map(([k, sw, lbl]) => {
-    const mode = !st[sw] ? "off" : ((st.start_confirm || {})[k] ? "confirm" : "auto");
-    return `<div class="toggle-row"><span>${lbl}</span><select class="select st-cat" data-cat="${k}" data-sw="${sw}" style="width:130px;height:26px;padding:0 6px">
-      <option value="off" ${mode === 'off' ? 'selected' : ''}>关</option>
-      <option value="confirm" ${mode === 'confirm' ? 'selected' : ''}>需确认开工</option>
-      <option value="auto" ${mode === 'auto' ? 'selected' : ''}>自动开工</option>
-    </select></div>`;
-  }).join("");
-  openModal("自动化规则", `
-    <div style="font-size:12px;font-weight:650;color:var(--accent)">分类自主接单 & 开工确认</div>
-    <div>${catRows}</div>
-    <div style="font-size:12px;font-weight:650;color:var(--accent);margin-top:6px">执行后动作授权（有代码提交时，Jira/回群/重构建自动等合并推送后才执行）</div>
-    <div class="form-row">
-      ${Object.entries((D.auto || {}).action_names || {}).map(([k, n]) => `<div class="field"><label>${esc(n)}</label><select class="select st-lv" data-act="${k}">${lvOpts((st.levels || {})[k] || 'L2')}</select></div>`).join("")}
-    </div>
-    <div class="form-row">
-      <div class="field"><label>每日预算（USD）</label><input class="input" id="stBudget" type="number" step="1" value="${st.daily_budget || 20}"></div>
-      <div class="field"><label>工作树目录（留空用默认数据目录）</label><input class="input" id="stWtRoot" value="${esc(st.worktree_root || '')}" placeholder="可选：与目标仓库同盘"></div>
-    </div>
-    <div style="font-size:12px;font-weight:650;color:var(--accent);margin-top:6px">定时晨报 / 收工日报（发到钉钉单聊）</div>
-    <div class="form-row">
-      <div class="field"><label><input type="checkbox" id="dgMOn" ${dc.morning_enabled ? 'checked' : ''}> 自动晨报</label><input class="input" id="dgMTime" value="${dc.morning_time || '10:00'}"></div>
-      <div class="field"><label><input type="checkbox" id="dgEOn" ${dc.evening_enabled ? 'checked' : ''}> 自动收工日报</label><input class="input" id="dgETime" value="${dc.evening_time || '19:00'}"></div>
-    </div>
-  `, `<button class="btn" onclick="closeModal()">取消</button><button class="btn primary" onclick="saveSettings()">保存设置</button>`);
-}
-async function saveSettings() {
-  const patch = { levels: {}, start_confirm: {}, daily_budget: Number($("#stBudget").value || 20) };
-  $$(".st-cat").forEach(el => {
-    const v = el.value;
-    patch[el.dataset.sw] = v !== "off";
-    patch.start_confirm[el.dataset.cat] = v === "confirm";
-  });
-  $$(".st-lv").forEach(el => patch.levels[el.dataset.act] = el.value);
-  patch.worktree_root = ($("#stWtRoot")?.value || "").trim();
-  await post("/api/auto/settings", { patch });
-  await post("/api/digest/config", {
-    morning_enabled: $("#dgMOn").checked, morning_time: $("#dgMTime").value,
-    evening_enabled: $("#dgEOn").checked, evening_time: $("#dgETime").value,
-  });
-  toast("设置已保存");
-  closeModal();
-  loadData();
+  if (window.CSM_ASSISTANT_SHELL && window.CSM_ASSISTANT_SHELL.openTab) {
+    return window.CSM_ASSISTANT_SHELL.openTab("automation");
+  }
 }
 
 function openPalette() {
   const items = [
     ...Object.entries(VIEW_TITLES).map(([k, v]) => ({ lbl: `切换视图：${v}`, act: () => switchView(k) })),
-    { lbl: "打开自动化规则", act: () => openSettings() },
-    { lbl: "打开账号与环境", act: () => window.CSM_ASSISTANT_SHELL?.openTab("setup") },
-    { lbl: "打开项目与仓库 / 探索本机项目", act: () => window.CSM_ASSISTANT_SHELL?.openTab("discover") },
+    { lbl: "打开设置：账号授权", act: () => window.CSM_ASSISTANT_SHELL?.openTab("auth") },
+    { lbl: "打开设置：自动化规则", act: () => window.CSM_ASSISTANT_SHELL?.openTab("automation") },
+    { lbl: "打开设置：项目与身份", act: () => window.CSM_ASSISTANT_SHELL?.openTab("projects") },
+    { lbl: "打开设置：桌面与外观", act: () => window.CSM_ASSISTANT_SHELL?.openTab("desktop") },
+    { lbl: "打开设置：运行环境", act: () => window.CSM_ASSISTANT_SHELL?.openTab("env") },
     { lbl: "新建 AI 任务", act: () => openManualTask() },
     { lbl: "发起资源接力", act: () => openResRelay() },
     { lbl: "新建智能提醒", act: () => openReminderAdd() },

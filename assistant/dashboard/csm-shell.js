@@ -137,16 +137,17 @@
     ov.id = 'csm-shell-overlay';
     ov.className = 'csm-shell-overlay hidden';
     ov.innerHTML = `
-      <div class="csm-shell-modal" role="dialog" aria-label="账号、环境与项目管理">
+      <div class="csm-shell-modal" role="dialog" aria-label="设置">
         <div class="csm-shell-hd">
-          <h3>账号、环境与项目管理</h3>
+          <h3>设置</h3>
           <button class="csm-btn" id="csm-shell-close">✕ 关闭</button>
         </div>
         <div class="csm-shell-tabs">
-          <button class="csm-shell-tab active" data-tab="setup">1. 账号与环境</button>
-          <button class="csm-shell-tab" data-tab="identity">2. 我的身份</button>
-          <button class="csm-shell-tab" data-tab="discover">3. 探索本机项目</button>
-          <button class="csm-shell-tab" data-tab="projects">4. 项目与仓库</button>
+          <button class="csm-shell-tab active" data-tab="auth">账号授权</button>
+          <button class="csm-shell-tab" data-tab="automation">自动化规则</button>
+          <button class="csm-shell-tab" data-tab="projects">项目与身份</button>
+          <button class="csm-shell-tab" data-tab="desktop">桌面与外观</button>
+          <button class="csm-shell-tab" data-tab="env">运行环境</button>
         </div>
         <div class="csm-shell-bd" id="csm-shell-body"></div>
       </div>`;
@@ -234,7 +235,7 @@
             <button class="csm-btn primary" data-go-auth="${esc(item.key)}">${esc(meta.btn)}</button>
             ${item.dismiss ? `<button class="csm-btn" data-dismiss="${esc(item.dismiss)}" title="本次会话不再提醒">×</button>` : ''}
           </span>`;
-        bar.querySelector('[data-go-auth]').onclick = () => openTab('setup', { focusCard: item.key });
+        bar.querySelector('[data-go-auth]').onclick = () => openTab('auth', { focusCard: item.key });
         const dis = bar.querySelector('[data-dismiss]');
         if (dis) dis.onclick = () => { setDismissed(item.dismiss); bar.remove(); };
         view.insertBefore(bar, view.firstChild);
@@ -252,26 +253,38 @@
     return envState;
   }
 
-  async function openTab(tab = 'setup', opts = {}) {
+  async function openTab(tab = 'auth', opts = {}) {
     clearDwsLogSub();
+    let targetTab = tab;
+    const effOpts = { ...(opts || {}) };
+    if (tab === 'setup') targetTab = (effOpts.focusCard === 'python') ? 'env' : 'auth';
+    else if (tab === 'identity') targetTab = 'projects';
+    else if (tab === 'discover') { targetTab = 'projects'; effOpts.expandDiscover = true; }
+
     const ov = ensureShellOverlay();
     ov.classList.remove('hidden');
-    ov.querySelectorAll('.csm-shell-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+    ov.querySelectorAll('.csm-shell-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === targetTab));
     const bd = ov.querySelector('#csm-shell-body');
     bd.innerHTML = '<div class="csm-muted">正在加载…</div>';
-    if (tab === 'setup') {
+    if (targetTab === 'auth') {
       await renderSetup(bd);
-      if (opts && opts.focusCard) {
-        const card = bd.querySelector(`#csm-card-${opts.focusCard}`);
+      if (effOpts.focusCard) {
+        const card = bd.querySelector(`#csm-card-${effOpts.focusCard}`);
         if (card) {
           card.scrollIntoView({ behavior: 'smooth', block: 'center' });
           card.classList.add('csm-card-pulse');
           setTimeout(() => card.classList.remove('csm-card-pulse'), 2200);
         }
       }
-    } else if (tab === 'discover') await renderDiscover(bd);
-    else if (tab === 'projects') await renderProjects(bd);
-    else if (tab === 'identity') await renderIdentity(bd);
+    } else if (targetTab === 'automation') {
+      await renderAutomation(bd);
+    } else if (targetTab === 'projects') {
+      await renderProjectsHub(bd, effOpts);
+    } else if (targetTab === 'desktop') {
+      await renderDesktop(bd);
+    } else if (targetTab === 'env') {
+      await renderEnv(bd);
+    }
   }
 
   async function renderSetup(bd) {
@@ -283,7 +296,6 @@
     const jk = (st && st.jenkins) || { mode: 'readonly', reason: '未配置凭证' };
     const claudeAuth = (hostSt && hostSt.claudeAuth) || { loggedIn: false };
     const claudeExpire = claudeAuth.loginExpiresAt ? String(claudeAuth.loginExpiresAt).slice(0, 10) : '';
-    const widgetCfg = bridge && bridge.getWidgetSettings ? await bridge.getWidgetSettings().catch(() => null) : null;
     const jiraBase = (st && st.jira_base) || 'https://jira.dragonplus.vip';
     const safeBase = safeHttpUrl(jiraBase);
     const patUrl = safeBase ? safeHttpUrl(`${safeBase.replace(/\/+$/, '')}/secure/ViewProfile.jspa?selectedTab=com.atlassian.pats.pats-plugin:jira-user-personal-access-tokens`) : '';
@@ -293,15 +305,10 @@
     const jkUserUrl = safeJkBase ? safeHttpUrl(`${safeJkBase.replace(/\/+$/, '')}/me/api/json`) : '';
 
     bd.innerHTML = `
-      ${hostSt && hostSt.externalDetected ? `<div class="csm-card" style="border-color:rgba(245,158,11,.4)"><div class="csm-row"><span>检测到外部已在运行旧版钉钉私人助手（${esc(hostSt.url || '')}）</span><button class="csm-btn primary" id="csm-switch-isolated">切换独立端口托管</button></div></div>` : ''}
-      ${hostSt && hostSt.secretsCorrupt ? `<div class="csm-card" style="border-color:rgba(248,113,113,.4)"><div class="csm-muted" style="color:#fca5a5">⚠️ 本地加密凭证文件曾损坏并已备份为 secrets.json.bak，请重新保存 Jira Token。</div></div>` : ''}
-      <div class="csm-card" id="csm-card-python">
-        <div class="csm-row"><strong>1. Python 运行环境</strong><span class="csm-badge ${cli.python && cli.python.available ? 'ok' : 'warn'}">${cli.python && cli.python.available ? esc(cli.python.version || '已就绪') : '未检测到 Python 3.10+'}</span></div>
-        <div class="csm-muted" style="margin-top:4px">${cli.python && cli.python.available ? esc(cli.python.path || '') : '请安装 Python 3.10 或更高版本后重启 CSM。'}</div>
-      </div>
+      ${hostSt && hostSt.secretsCorrupt ? `<div class="csm-card" style="border-color:rgba(248,113,113,.4)"><div class="csm-muted" style="color:#fca5a5">⚠️ 本地加密凭证文件曾损坏并已备份为 secrets.json.bak，请重新保存 Token。</div></div>` : ''}
       <div class="csm-card" id="csm-card-dws">
         <div class="csm-row">
-          <strong>2. 钉钉 CLI (dws) 与本人授权</strong>
+          <strong>1. 钉钉账号（dws）</strong>
           <span class="csm-badge ${dwsAuth.authenticated ? 'ok' : 'warn'}">${dwsAuth.authenticated ? '已授权 · ' + esc(dwsAuth.user_name || '') : (cli.dws && cli.dws.available ? '已安装 · 待授权' : '未安装')}</span>
         </div>
         <div class="csm-muted" style="margin-top:6px">每位成员需使用自己的钉钉账号完成授权；所有消息、待办、日程仅来自你本人账号。</div>
@@ -311,12 +318,12 @@
           <button class="csm-btn" id="csm-dws-login">浏览器直连登录</button>
           <button class="csm-btn" id="csm-dws-cancel" style="display:none">取消授权</button>
           ${dwsAuth.authenticated ? '<button class="csm-btn danger" id="csm-dws-logout">清除授权</button>' : ''}
-          <button class="csm-btn" id="csm-env-recheck">重新检测</button>
+          <button class="csm-btn" id="csm-env-recheck">刷新状态</button>
         </div>
         <div class="csm-log" id="csm-dws-log" style="display:none;margin-top:8px"></div>
       </div>
       <div class="csm-card" id="csm-card-jira">
-        <div class="csm-row"><strong>3. 连接 Jira（可选，用于个人工单跟进）</strong><span class="csm-badge ${st && st.jira_configured ? 'ok' : ''}">${st && st.jira_configured ? '已加密配置' : '未配置'}</span></div>
+        <div class="csm-row"><strong>2. Jira 个人授权（可选）</strong><span class="csm-badge ${st && st.jira_configured ? 'ok' : ''}">${st && st.jira_configured ? '已加密配置' : '未配置'}</span></div>
         <div class="csm-muted" style="margin-top:6px">在默认浏览器中打开 Jira 个人令牌页，新建 Personal Access Token 并复制，然后粘贴到下方输入框（仅保存在本机系统加密存储中）。</div>
         <div class="csm-row" style="margin-top:10px;justify-content:flex-start">
           <input class="csm-input" id="csm-jira-base" value="${esc(jiraBase)}" placeholder="Jira 地址" style="flex:1 1 220px;min-width:160px">
@@ -330,7 +337,7 @@
         <div class="csm-muted" id="csm-jira-msg" style="margin-top:6px"></div>
       </div>
       <div class="csm-card" id="csm-card-jenkins">
-        <div class="csm-row"><strong>4. Jenkins 权限探测与个人授权（可选）</strong><span class="csm-badge ${jk.mode === 'full' ? 'ok' : 'ro'}">${jk.mode === 'full' ? '完整权限' : '只读构建信息'}</span></div>
+        <div class="csm-row"><strong>3. Jenkins 个人授权（可选）</strong><span class="csm-badge ${jk.mode === 'full' ? 'ok' : 'ro'}">${jk.mode === 'full' ? '完整权限' : '只读构建信息'}</span></div>
         <div class="csm-muted" style="margin-top:6px">${esc(jk.reason || '')}${jk.mode === 'full' && !(hostSt && hostSt.jenkinsConfigured) ? '（来自外部 Jenkins MCP / 环境变量）' : ''}。无 Jenkins 权限的成员可跳过；用户名请填 <b>登录账号（User ID，不是中文昵称）</b>，可在「查看用户名」页面直接复制 <code>"id"</code> 字段的值；API Token 在令牌页点 Add new Token 生成后粘贴。</div>
         <div class="csm-row" style="margin-top:10px;justify-content:flex-start">
           <input class="csm-input" id="csm-jenkins-url" value="${esc(jenkinsUrl)}" placeholder="Jenkins 地址" style="flex:1 1 200px;min-width:150px">
@@ -347,7 +354,7 @@
       </div>
       <div class="csm-card" id="csm-card-claude">
         <div class="csm-row">
-          <strong>5. Claude AI（claude CLI）与账号授权（可选）</strong>
+          <strong>4. Claude AI（claude CLI，可选）</strong>
           <span class="csm-badge ${claudeAuth.loggedIn ? 'ok' : 'warn'}">${claudeAuth.loggedIn ? '已授权' + (claudeAuth.email ? ' · ' + esc(claudeAuth.email) : '') : (cli.claude && cli.claude.available ? '已安装 · 待授权' : '未安装')}</span>
         </div>
         <div class="csm-muted" style="margin-top:6px">${claudeAuth.loggedIn
@@ -360,21 +367,6 @@
           ${claudeAuth.loggedIn ? '<button class="csm-btn danger" id="csm-claude-logout">清除授权</button>' : ''}
         </div>
         <div class="csm-log" id="csm-claude-log" style="display:none;margin-top:8px"></div>
-      </div>
-      <div class="csm-card" id="csm-card-widget">
-        <div class="csm-row">
-          <strong>6. 桌面悬浮小部件（Windows / Mac 通用）</strong>
-          <span class="csm-badge ${widgetCfg && widgetCfg.enabled ? 'ok' : ''}">${widgetCfg && widgetCfg.enabled ? '已启用' : '未启用'}</span>
-        </div>
-        <div class="csm-muted" style="margin-top:6px">在桌面常驻显示待决定、新需求与构建失败数量，支持拖动位置、点击直达控制台。</div>
-        <div class="csm-row" style="margin-top:10px;justify-content:flex-start;gap:14px">
-          <label class="csm-muted"><input type="checkbox" id="csm-widget-enabled" ${widgetCfg && widgetCfg.enabled ? 'checked' : ''} ${widgetCfg ? '' : 'disabled'}> 启用桌面小部件</label>
-          <label class="csm-muted"><input type="checkbox" id="csm-widget-top" ${!widgetCfg || widgetCfg.alwaysOnTop !== false ? 'checked' : ''} ${widgetCfg ? '' : 'disabled'}> 窗口置顶</label>
-          <label class="csm-muted" style="display:flex;align-items:center;gap:6px">透明度
-            <input type="range" id="csm-widget-opacity" min="50" max="100" step="5" value="${widgetCfg ? Math.round((widgetCfg.opacity || 0.92) * 100) : 92}" ${widgetCfg ? '' : 'disabled'}>
-            <span id="csm-widget-op-val">${widgetCfg ? Math.round((widgetCfg.opacity || 0.92) * 100) : 92}%</span>
-          </label>
-        </div>
       </div>`;
 
     const logEl = bd.querySelector('#csm-dws-log');
@@ -593,7 +585,27 @@
         await renderSetup(bd);
       };
     }
+  }
 
+  async function renderDesktop(bd) {
+    const widgetCfg = bridge && bridge.getWidgetSettings ? await bridge.getWidgetSettings().catch(() => null) : null;
+    bd.innerHTML = `
+      <div class="csm-card" id="csm-card-widget">
+        <div class="csm-row">
+          <strong>桌面悬浮小部件（Windows / Mac 通用）</strong>
+          <span class="csm-badge ${widgetCfg && widgetCfg.enabled ? 'ok' : ''}">${widgetCfg && widgetCfg.enabled ? '已启用' : '未启用'}</span>
+        </div>
+        <div class="csm-muted" style="margin-top:6px">在桌面常驻显示待决定、新需求与构建失败数量，支持拖动位置、自动记忆坐标，点击直达控制台。</div>
+        <div class="csm-row" style="margin-top:12px;justify-content:flex-start;gap:16px">
+          <label class="csm-muted"><input type="checkbox" id="csm-widget-enabled" ${widgetCfg && widgetCfg.enabled ? 'checked' : ''} ${widgetCfg ? '' : 'disabled'}> 启用桌面小部件</label>
+          <label class="csm-muted"><input type="checkbox" id="csm-widget-top" ${!widgetCfg || widgetCfg.alwaysOnTop !== false ? 'checked' : ''} ${widgetCfg ? '' : 'disabled'}> 窗口置顶</label>
+          <label class="csm-muted" style="display:flex;align-items:center;gap:6px">透明度
+            <input type="range" id="csm-widget-opacity" min="50" max="100" step="5" value="${widgetCfg ? Math.round((widgetCfg.opacity || 0.92) * 100) : 92}" ${widgetCfg ? '' : 'disabled'}>
+            <span id="csm-widget-op-val">${widgetCfg ? Math.round((widgetCfg.opacity || 0.92) * 100) : 92}%</span>
+          </label>
+        </div>
+        ${!widgetCfg ? '<div class="csm-muted" style="margin-top:8px">请在 CSM 桌面客户端中调整桌面小部件设置。</div>' : ''}
+      </div>`;
     const wEn = bd.querySelector('#csm-widget-enabled');
     const wTop = bd.querySelector('#csm-widget-top');
     const wOp = bd.querySelector('#csm-widget-opacity');
@@ -616,6 +628,169 @@
         wOp.onchange = () => saveW({ opacity: Number(wOp.value) / 100 });
       }
     }
+  }
+
+  async function renderAutomation(bd) {
+    let data = window.D;
+    if (!data || !data.auto) {
+      data = await api('/api/data').catch(() => ({}));
+    }
+    const st = (data.auto && data.auto.settings) || {};
+    const dc = (data.extras && data.extras.digest_cfg) || {};
+    const actionNames = (data.auto && data.auto.action_names) || {};
+    const catMap = Array.isArray(window.CAT_MAP) ? window.CAT_MAP : [];
+    const lvOpts = cur => ['L1', 'L2', 'L3'].map(l => `<option value="${l}" ${cur === l ? 'selected' : ''}>${l === 'L1' ? 'L1 自动' : l === 'L2' ? 'L2 确认' : 'L3 禁用'}</option>`).join('');
+    const catRows = catMap.map(([k, sw, lbl]) => {
+      const mode = !st[sw] ? 'off' : ((st.start_confirm || {})[k] ? 'confirm' : 'auto');
+      return `<div class="csm-row" style="padding:4px 0"><span class="csm-muted" style="color:var(--ink,#eef2f6)">${esc(lbl)}</span>
+        <select class="csm-select csm-st-cat" data-cat="${esc(k)}" data-sw="${esc(sw)}" style="width:130px">
+          <option value="off" ${mode === 'off' ? 'selected' : ''}>关</option>
+          <option value="confirm" ${mode === 'confirm' ? 'selected' : ''}>需确认开工</option>
+          <option value="auto" ${mode === 'auto' ? 'selected' : ''}>自动开工</option>
+        </select></div>`;
+    }).join('');
+    bd.innerHTML = `
+      <div class="csm-card">
+        <strong>分类自主接单 & 开工确认</strong>
+        <div style="margin-top:8px;display:flex;flex-direction:column;gap:4px">${catRows || '<div class="csm-muted">暂无可配置分类</div>'}</div>
+      </div>
+      <div class="csm-card">
+        <strong>执行后动作授权</strong>
+        <div class="csm-muted" style="margin-top:4px">有代码提交时，Jira / 回群 / 重构建自动等待合并推送后才执行。</div>
+        <div class="csm-grid" style="margin-top:10px">
+          ${Object.entries(actionNames).map(([k, n]) => `<div><div class="csm-muted" style="margin-bottom:4px">${esc(n)}</div><select class="csm-select csm-st-lv" data-act="${esc(k)}" style="width:100%">${lvOpts((st.levels || {})[k] || 'L2')}</select></div>`).join('')}
+        </div>
+        <div class="csm-grid" style="margin-top:10px">
+          <div><div class="csm-muted" style="margin-bottom:4px">每日预算（USD）</div><input class="csm-input" id="csm-st-budget" type="number" step="1" value="${esc(st.daily_budget || 20)}" style="width:100%"></div>
+          <div><div class="csm-muted" style="margin-bottom:4px">工作树目录（留空用默认数据目录）</div><input class="csm-input" id="csm-st-wtroot" value="${esc(st.worktree_root || '')}" placeholder="可选：与目标仓库同盘" style="width:100%"></div>
+        </div>
+      </div>
+      <div class="csm-card">
+        <strong>定时晨报 / 收工日报（发到钉钉单聊）</strong>
+        <div class="csm-grid" style="margin-top:10px">
+          <div><label class="csm-muted"><input type="checkbox" id="csm-dg-m-on" ${dc.morning_enabled ? 'checked' : ''}> 自动晨报</label><input class="csm-input" id="csm-dg-m-time" value="${esc(dc.morning_time || '10:00')}" style="width:100%;margin-top:6px"></div>
+          <div><label class="csm-muted"><input type="checkbox" id="csm-dg-e-on" ${dc.evening_enabled ? 'checked' : ''}> 自动收工日报</label><input class="csm-input" id="csm-dg-e-time" value="${esc(dc.evening_time || '19:00')}" style="width:100%;margin-top:6px"></div>
+        </div>
+      </div>
+      <div class="csm-row" style="justify-content:flex-end">
+        <span class="csm-muted" id="csm-auto-msg" style="margin-right:auto"></span>
+        <button class="csm-btn primary" id="csm-auto-save">保存自动化规则</button>
+      </div>`;
+    bd.querySelector('#csm-auto-save').onclick = async () => {
+      const btn = bd.querySelector('#csm-auto-save');
+      const msg = bd.querySelector('#csm-auto-msg');
+      btn.disabled = true;
+      msg.textContent = '正在保存…';
+      try {
+        const patch = { levels: {}, start_confirm: {}, daily_budget: Number(bd.querySelector('#csm-st-budget').value || 20) };
+        bd.querySelectorAll('.csm-st-cat').forEach(el => {
+          const v = el.value;
+          patch[el.dataset.sw] = v !== 'off';
+          patch.start_confirm[el.dataset.cat] = v === 'confirm';
+        });
+        bd.querySelectorAll('.csm-st-lv').forEach(el => { patch.levels[el.dataset.act] = el.value; });
+        patch.worktree_root = (bd.querySelector('#csm-st-wtroot').value || '').trim();
+        await api('/api/auto/settings', { method: 'POST', body: { patch } });
+        await api('/api/digest/config', {
+          method: 'POST',
+          body: {
+            morning_enabled: bd.querySelector('#csm-dg-m-on').checked,
+            morning_time: bd.querySelector('#csm-dg-m-time').value,
+            evening_enabled: bd.querySelector('#csm-dg-e-on').checked,
+            evening_time: bd.querySelector('#csm-dg-e-time').value
+          }
+        });
+        msg.textContent = '✅ 自动化规则已保存';
+        if (typeof window.loadData === 'function') window.loadData();
+      } catch (err) {
+        msg.textContent = `❌ 保存失败：${err.message}`;
+      } finally {
+        btn.disabled = false;
+      }
+    };
+  }
+
+  async function renderEnv(bd) {
+    const st = await refreshEnv();
+    const hostSt = hostState || (bridge ? await bridge.getStatus().catch(() => null) : null);
+    if (hostSt) hostState = hostSt;
+    const cli = (hostSt && hostSt.cli) || (st && st.cli) || {};
+    const cliRow = (id, title, info, installBtnHtml = '') => `
+      <div class="csm-card" id="csm-card-${id}">
+        <div class="csm-row"><strong>${esc(title)}</strong><span class="csm-badge ${info && info.available ? 'ok' : 'warn'}">${info && info.available ? esc(info.version || '已就绪') : '未安装'}</span></div>
+        <div class="csm-row" style="margin-top:6px">
+          <div class="csm-muted">${info && info.available ? esc(info.path || '') : '未在本机 PATH 中检测到该命令。'}</div>
+          ${installBtnHtml}
+        </div>
+      </div>`;
+    bd.innerHTML = `
+      ${hostSt && hostSt.externalDetected ? `<div class="csm-card" style="border-color:rgba(245,158,11,.4)"><div class="csm-row"><span>检测到外部已在运行旧版钉钉私人助手（${esc(hostSt.url || '')}）</span><button class="csm-btn primary" id="csm-switch-isolated">切换独立端口托管</button></div></div>` : ''}
+      ${hostSt && hostSt.secretsCorrupt ? `<div class="csm-card" style="border-color:rgba(248,113,113,.4)"><div class="csm-muted" style="color:#fca5a5">⚠️ 本地加密凭证文件曾损坏并已备份为 secrets.json.bak，请前往「账号授权」重新保存 Token。</div></div>` : ''}
+      ${cliRow('python', 'Python 3.10+ 运行环境', cli.python)}
+      ${cliRow('dws-cli', '钉钉 CLI (dws)', cli.dws, !(cli.dws && cli.dws.available) ? '<button class="csm-btn primary" id="csm-env-dws-install">一键安装</button>' : '')}
+      ${cliRow('git', 'Git 命令行', cli.git)}
+      ${cliRow('claude-cli', 'Claude AI CLI (claude)', cli.claude, !(cli.claude && cli.claude.available) ? '<button class="csm-btn primary" id="csm-env-claude-install">一键安装</button>' : '')}
+      <div class="csm-card">
+        <div class="csm-row"><strong>本地数据目录</strong><button class="csm-btn" id="csm-env-refresh">重新检测</button></div>
+        <div class="csm-muted" style="margin-top:6px;word-break:break-all">${esc((st && st.data_dir) || '')}</div>
+        <div class="csm-log" id="csm-env-log" style="display:none;margin-top:8px"></div>
+      </div>`;
+    const envLog = bd.querySelector('#csm-env-log');
+    const appendEnvLog = txt => { envLog.style.display = 'block'; envLog.textContent += txt; envLog.scrollTop = envLog.scrollHeight; };
+    const isoBtn = bd.querySelector('#csm-switch-isolated');
+    if (isoBtn && bridge && bridge.openIsolated) isoBtn.onclick = async () => { isoBtn.disabled = true; await bridge.openIsolated(); };
+    bd.querySelector('#csm-env-refresh').onclick = () => renderEnv(bd);
+    const dwsInst = bd.querySelector('#csm-env-dws-install');
+    if (dwsInst) dwsInst.onclick = async () => {
+      if (!bridge || !bridge.installDws) return appendEnvLog('请在终端执行: npm i -g dingtalk-workspace-cli\n');
+      dwsInst.disabled = true;
+      appendEnvLog('正在安装 dingtalk-workspace-cli…\n');
+      const r = await bridge.installDws();
+      appendEnvLog((r.output || '') + '\n' + (r.ok ? '安装完成' : '安装失败') + '\n');
+      dwsInst.disabled = false;
+      if (r.ok) await renderEnv(bd);
+    };
+    const clInst = bd.querySelector('#csm-env-claude-install');
+    if (clInst) clInst.onclick = async () => {
+      if (!bridge || !bridge.installClaude) return appendEnvLog('请在终端执行: npm i -g @anthropic-ai/claude-code\n');
+      clInst.disabled = true;
+      appendEnvLog('正在安装 @anthropic-ai/claude-code…\n');
+      const r = await bridge.installClaude();
+      appendEnvLog((r.output || '') + '\n' + (r.ok ? '安装完成' : '安装失败') + '\n');
+      clInst.disabled = false;
+      if (r.ok) await renderEnv(bd);
+    };
+  }
+
+  async function renderProjectsHub(bd, opts = {}) {
+    bd.innerHTML = `
+      <div id="csm-hub-identity"></div>
+      <div class="csm-card">
+        <div class="csm-row">
+          <strong>探索本机项目（全程只读）</strong>
+          <button class="csm-btn" id="csm-hub-toggle-disc">${opts.expandDiscover ? '收起探索面板' : '✦ 展开探索本机项目'}</button>
+        </div>
+        <div id="csm-hub-discover" style="margin-top:10px;display:${opts.expandDiscover ? 'flex' : 'none'};flex-direction:column;gap:10px"></div>
+      </div>
+      <div id="csm-hub-projects"></div>`;
+    await renderIdentity(bd.querySelector('#csm-hub-identity'));
+    await renderProjects(bd.querySelector('#csm-hub-projects'));
+    const discBox = bd.querySelector('#csm-hub-discover');
+    const togBtn = bd.querySelector('#csm-hub-toggle-disc');
+    let discLoaded = false;
+    if (opts.expandDiscover) {
+      discLoaded = true;
+      await renderDiscover(discBox);
+    }
+    togBtn.onclick = async () => {
+      const open = discBox.style.display === 'none';
+      discBox.style.display = open ? 'flex' : 'none';
+      togBtn.textContent = open ? '收起探索面板' : '✦ 展开探索本机项目';
+      if (open && !discLoaded) {
+        discLoaded = true;
+        await renderDiscover(discBox);
+      }
+    };
   }
 
   async function renderIdentity(bd) {
@@ -916,24 +1091,6 @@
       if (lbl) lbl.textContent = '周报总结';
       a.onclick = e => { e.preventDefault(); openWeeklyOverlay(); };
     });
-    const foot = document.querySelector('.rail-foot');
-    if (!foot || document.getElementById('csm-nav-setup')) return;
-    const btnDiscover = document.createElement('button');
-    btnDiscover.id = 'csm-nav-discover';
-    btnDiscover.className = 'nav-item';
-    btnDiscover.title = '项目与仓库';
-    btnDiscover.innerHTML = '<span class="nav-ico">✦</span><span class="nav-lbl">项目与仓库</span>';
-    btnDiscover.onclick = () => openTab('projects');
-
-    const btnSetup = document.createElement('button');
-    btnSetup.id = 'csm-nav-setup';
-    btnSetup.className = 'nav-item';
-    btnSetup.title = '账号与环境';
-    btnSetup.innerHTML = '<span class="nav-ico">⛨</span><span class="nav-lbl">账号与环境</span>';
-    btnSetup.onclick = () => openTab('setup');
-
-    foot.insertBefore(btnDiscover, foot.firstChild);
-    foot.insertBefore(btnSetup, foot.firstChild);
   }
 
   async function init() {
