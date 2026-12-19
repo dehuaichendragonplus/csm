@@ -334,3 +334,22 @@ npm test
 ```
 
 执行 `node --test 'test/**/*.test.js'`。覆盖状态判定与冲突检测、状态持久化与指纹缓存、filelist 解析、端口扫描、表格聚合、xlsx 读取与差异、备份、操作历史、Drive 限流重试与批量查询和更新检查。OAuth 与 Drive API 实际调用部分通过手动方式验证。
+
+## 内置钉钉私人助手（Windows & macOS）
+
+CSM 已将「钉钉私人助手」源码收编至 `assistant/` 目录，**后续仅需维护 CSM 单一仓库**；原独立 `/Volumes/Work/DingDing` 目录在确认切换完成后可停用其 LaunchAgents 并保留为历史备份。
+
+### 使用方式
+1. 在 CSM 桌面版顶栏点击常驻按钮 **「钉钉助手 ↗」**，将弹出独立原生窗口（单例聚焦，不跳转系统浏览器；关闭窗口不停止后台监控）。
+2. 首次打开会进入 **「授权与环境」** 引导：
+   - **Python 3.10+**：自动探测 `python3` / `python` / `py -3`（全部为纯标准库，无需安装第三方 pip 包）。
+   - **钉钉 `dws`**：未安装时支持一键执行 `npm i -g dingtalk-workspace-cli`；未登录时点击授权按钮走本人 `dws auth login --recommend`（支持 `--device` 设备码登录）。
+   - **Jira PAT（可选）**：提供跳转链接获取 Personal Access Token，校验通过后通过 Electron `safeStorage`（macOS Keychain / Windows DPAPI）加密保存到 `DATA_DIR/dingtalk-assistant/secrets.json`。
+   - **Jenkins 权限自适应**：无 Jenkins 凭证/权限时自动处于只读模式（展示钉钉群内只读构建信息与下载链接），有权限时自动解锁失败诊断、重构建与自主修复。
+3. 在 **「项目探索与管理」** 中可执行本机项目只读自动探索（支持可选 `claude` CLI 智能归类与自动推断工作画像），勾选确认导入后可随时新增、编辑多仓库（`code` / `art` / `level` / `config`）、设置 LFS/自动合并策略或移除配置（绝不删除磁盘文件）。
+
+### 测试
+```bash
+npm test
+python3 -m unittest discover -s assistant/tests -v
+```
