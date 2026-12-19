@@ -88,8 +88,10 @@
       .csm-shell-tabs::-webkit-scrollbar { display: none; }
       .csm-shell-tab { background: transparent; border: none; border-bottom: 2px solid transparent; color: var(--ink-2, #9aa5b5); padding: 8px 12px; cursor: pointer; font-size: 13px; flex: none; }
       .csm-shell-tab.active { color: var(--accent, #38bdf8); border-bottom-color: var(--accent, #38bdf8); font-weight: 600; }
-      .csm-shell-bd { padding: 16px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
-      .csm-card { background: var(--surface-2, #161c27); border: 1px solid var(--border, rgba(255,255,255,.08)); border-radius: 10px; padding: 12px 14px; min-width: 0; }
+      .csm-shell-bd { padding: 16px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; min-width: 0; flex: 1 1 auto; }
+      .csm-shell-bd > * { flex-shrink: 0; }
+      .csm-stack { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+      .csm-card { background: var(--surface-2, #161c27); border: 1px solid var(--border, rgba(255,255,255,.08)); border-radius: 10px; padding: 12px 14px; min-width: 0; flex-shrink: 0; }
       .csm-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; min-width: 0; }
       .csm-badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: rgba(148,163,184,.16); color: var(--ink-2, #cbd5e1); }
       .csm-badge.ok { background: rgba(16,185,129,.16); color: #34d399; }
@@ -764,23 +766,31 @@
 
   async function renderProjectsHub(bd, opts = {}) {
     bd.innerHTML = `
-      <div id="csm-hub-identity"></div>
+      <div class="csm-stack" id="csm-hub-identity"></div>
       <div class="csm-card">
         <div class="csm-row">
           <strong>探索本机项目（全程只读）</strong>
           <button class="csm-btn" id="csm-hub-toggle-disc">${opts.expandDiscover ? '收起探索面板' : '✦ 展开探索本机项目'}</button>
         </div>
-        <div id="csm-hub-discover" style="margin-top:10px;display:${opts.expandDiscover ? 'flex' : 'none'};flex-direction:column;gap:10px"></div>
+        <div id="csm-hub-discover" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border,rgba(255,255,255,.08));display:${opts.expandDiscover ? 'flex' : 'none'};flex-direction:column;gap:10px"></div>
       </div>
-      <div id="csm-hub-projects"></div>`;
-    await renderIdentity(bd.querySelector('#csm-hub-identity'));
-    await renderProjects(bd.querySelector('#csm-hub-projects'));
+      <div class="csm-stack" id="csm-hub-projects"></div>`;
+    const idBox = bd.querySelector('#csm-hub-identity');
+    const projBox = bd.querySelector('#csm-hub-projects');
     const discBox = bd.querySelector('#csm-hub-discover');
     const togBtn = bd.querySelector('#csm-hub-toggle-disc');
+    await renderIdentity(idBox);
+    await renderProjects(projBox);
+    const onApplied = async () => {
+      await renderIdentity(idBox);
+      await renderProjects(projBox);
+      discBox.style.display = 'none';
+      togBtn.textContent = '✦ 展开探索本机项目';
+    };
     let discLoaded = false;
     if (opts.expandDiscover) {
       discLoaded = true;
-      await renderDiscover(discBox);
+      await renderDiscover(discBox, onApplied, true);
     }
     togBtn.onclick = async () => {
       const open = discBox.style.display === 'none';
@@ -788,7 +798,7 @@
       togBtn.textContent = open ? '收起探索面板' : '✦ 展开探索本机项目';
       if (open && !discLoaded) {
         discLoaded = true;
-        await renderDiscover(discBox);
+        await renderDiscover(discBox, onApplied, true);
       }
     };
   }
@@ -827,16 +837,15 @@
     };
   }
 
-  async function renderDiscover(bd) {
+  async function renderDiscover(bd, onApplied = null, embedded = false) {
     const csmProjects = bridge && bridge.getCsmProjects ? await bridge.getCsmProjects().catch(() => []) : [];
     const csmDirs = (csmProjects || []).map(p => p.dir || p.path || '').filter(Boolean);
     const rootRes = await api('/api/projects/discover/roots', { method: 'POST', body: { csm_project_dirs: csmDirs } });
     const roots = rootRes.roots || [];
 
     const missingClaude = getMissingAuth().claude;
-    bd.innerHTML = `
-      <div class="csm-card">
-        <div class="csm-row"><strong>AI 自主探索本机项目（全程只读）</strong><button class="csm-btn" id="csm-disc-add-root">+ 添加扫描目录</button></div>
+    const inner = `
+        <div class="csm-row"><strong>${embedded ? '选择扫描目录' : 'AI 自主探索本机项目（全程只读）'}</strong><button class="csm-btn" id="csm-disc-add-root">+ 添加扫描目录</button></div>
         <div id="csm-disc-roots" style="margin-top:8px;display:flex;flex-direction:column;gap:4px">
           ${roots.map(r => `<label class="csm-muted"><input type="checkbox" class="csm-root-chk" value="${esc(r.path)}" ${r.selected ? 'checked' : ''}> ${esc(r.path)} <span class="csm-badge">${esc(r.source)}</span></label>`).join('') || '<div class="csm-muted">未检测到默认工作目录，请点击右上角手动添加。</div>'}
         </div>
@@ -844,9 +853,8 @@
           <label class="csm-muted"><input type="checkbox" id="csm-disc-ai" checked> 启用 AI 智能归类（本机有 claude CLI 时自动启用）</label>
           ${missingClaude ? '<button class="csm-btn" id="csm-disc-go-claude">去授权 Claude AI ↗</button>' : ''}
           <button class="csm-btn primary" id="csm-disc-run">开始探索</button>
-        </div>
-      </div>
-      <div id="csm-disc-results"></div>`;
+        </div>`;
+    bd.innerHTML = `${embedded ? `<div>${inner}</div>` : `<div class="csm-card">${inner}</div>`}<div id="csm-disc-results"></div>`;
     const goClaudeBtn = bd.querySelector('#csm-disc-go-claude');
     if (goClaudeBtn) goClaudeBtn.onclick = () => openTab('setup', { focusCard: 'claude' });
 
@@ -922,7 +930,8 @@
           method: 'POST',
           body: { selected: Array.from(pickedMap.values()), ignored_paths: [], inferred_profile: res.inferred_profile }
         });
-        await renderProjects(bd);
+        if (typeof onApplied === 'function') await onApplied();
+        else await renderProjects(bd);
       };
     };
 
