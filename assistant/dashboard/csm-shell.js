@@ -174,7 +174,7 @@
     const patUrl = safeBase ? safeHttpUrl(`${safeBase.replace(/\/+$/, '')}/secure/ViewProfile.jspa?selectedTab=com.atlassian.pats.pats-plugin:jira-user-personal-access-tokens`) : '';
     const jenkinsUrl = (jk && jk.url) || 'https://jenkins.dragonplus.vip';
     const safeJkBase = safeHttpUrl(jenkinsUrl);
-    const jkTokenUrl = safeJkBase ? safeHttpUrl(`${safeJkBase.replace(/\/+$/, '')}/me/configure`) : '';
+    const jkTokenUrl = safeJkBase ? safeHttpUrl(`${safeJkBase.replace(/\/+$/, '')}/me/security`) : '';
 
     bd.innerHTML = `
       ${hostSt && hostSt.externalDetected ? `<div class="csm-card" style="border-color:rgba(245,158,11,.4)"><div class="csm-row"><span>检测到外部已在运行旧版钉钉私人助手（${esc(hostSt.url || '')}）</span><button class="csm-btn primary" id="csm-switch-isolated">切换独立端口托管</button></div></div>` : ''}
@@ -215,7 +215,7 @@
       </div>
       <div class="csm-card">
         <div class="csm-row"><strong>4. Jenkins 权限探测与个人授权（可选）</strong><span class="csm-badge ${jk.mode === 'full' ? 'ok' : 'ro'}">${jk.mode === 'full' ? '完整权限' : '只读构建信息'}</span></div>
-        <div class="csm-muted" style="margin-top:6px">${esc(jk.reason || '')}${jk.mode === 'full' && !(hostSt && hostSt.jenkinsConfigured) ? '（来自外部 Jenkins MCP / 环境变量）' : ''}。无 Jenkins 权限的成员可跳过；如需访问个人 Jenkins 数据或日志，请在默认浏览器打开个人配置页新建 API Token 后回填。</div>
+        <div class="csm-muted" style="margin-top:6px">${esc(jk.reason || '')}${jk.mode === 'full' && !(hostSt && hostSt.jenkinsConfigured) ? '（来自外部 Jenkins MCP / 环境变量）' : ''}。无 Jenkins 权限的成员可跳过；如需访问个人 Jenkins 数据或日志，请在默认浏览器打开个人安全页（或点右上角用户名 → Security → API Token → Add new Token）生成后回填。</div>
         <div class="csm-row" style="margin-top:10px;justify-content:flex-start">
           <input class="csm-input" id="csm-jenkins-url" value="${esc(jenkinsUrl)}" placeholder="Jenkins 地址" style="flex:1 1 220px;min-width:160px">
           ${jkTokenUrl ? `<a class="csm-btn" href="${esc(jkTokenUrl)}" target="_blank" rel="noopener">1. 打开 Jenkins 令牌页 ↗</a>` : ''}
