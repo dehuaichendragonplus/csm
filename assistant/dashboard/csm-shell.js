@@ -35,10 +35,25 @@
   }
 
   let envState = null;
+  let hostState = null;
   let lastScan = null;
   let dwsLogUnsub = null;
   let claudeLogUnsub = null;
   let projectsCache = { jira_base: 'https://jira.dragonplus.vip', projects: [], ignored_paths: [] };
+
+  const AUTH_META = {
+    dws: { title: '钉钉账号 (dws)', desc: '需要钉钉本人授权才能读取消息、待办和日程。', btn: '去授权钉钉' },
+    jira: { title: 'Jira 账号', desc: '连接 Jira 后可自动同步与跟进分配给你的个人工单。', btn: '去连接 Jira' },
+    jenkins: { title: 'Jenkins 个人账号', desc: '当前为只读构建信息模式，如需查看完整日志或触发构建，请配置个人 API Token。', btn: '去授权 Jenkins' },
+    claude: { title: 'Claude AI (claude CLI)', desc: '需要登录 Claude AI 才能启用 AI 任务分析与项目智能归类。', btn: '去授权 Claude AI' }
+  };
+
+  function isDismissed(scopeKey) {
+    try { return sessionStorage.getItem(`csm_auth_dismiss_${scopeKey}`) === '1'; } catch (_) { return false; }
+  }
+  function setDismissed(scopeKey) {
+    try { sessionStorage.setItem(`csm_auth_dismiss_${scopeKey}`, '1'); } catch (_) {}
+  }
 
   function clearDwsLogSub() {
     if (dwsLogUnsub) { try { dwsLogUnsub(); } catch (_) {} dwsLogUnsub = null; }
@@ -100,6 +115,12 @@
       }
       body.jenkins-readonly [data-jenkins-action], body.jenkins-readonly .btn-jenkins-fix, body.jenkins-readonly .btn-jenkins-rebuild { display: none !important; }
       .csm-jenkins-ro-banner { font-size: 12px; color: #7dd3fc; background: rgba(14,165,233,.10); border: 1px solid rgba(14,165,233,.25); border-radius: 8px; padding: 6px 10px; margin: 8px 0; }
+      .csm-auth-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 9px 12px; border-radius: 9px; margin-bottom: 12px; font-size: 12px; border: 1px solid rgba(245,158,11,.35); background: rgba(245,158,11,.10); color: #fde68a; }
+      .csm-auth-bar.info { border-color: rgba(56,189,248,.30); background: rgba(14,165,233,.09); color: #bae6fd; }
+      .csm-auth-bar-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+      .csm-card-pulse { border-color: var(--accent, #38bdf8) !important; box-shadow: 0 0 0 2px rgba(56,189,248,.35); transition: box-shadow .3s ease, border-color .3s ease; }
+      .csm-auth-prompt-ov { position: fixed; inset: 0; background: rgba(6,10,18,.68); display: flex; align-items: center; justify-content: center; z-index: 10020; backdrop-filter: blur(3px); }
+      .csm-auth-prompt-box { width: min(440px, calc(100vw - 28px)); background: var(--surface, #11161f); color: var(--ink, #eef2f6); border: 1px solid var(--border-strong, rgba(255,255,255,.16)); border-radius: 12px; padding: 16px 18px; box-shadow: 0 18px 48px rgba(0,0,0,.5); display: flex; flex-direction: column; gap: 10px; }
     `;
     document.head.appendChild(style);
   }
@@ -146,28 +167,112 @@
     });
   }
 
+  function getMissingAuth() {
+    const dwsAuth = (envState && envState.dws_auth) || {};
+    const jk = (envState && envState.jenkins) || { mode: 'readonly' };
+    const claudeAuth = (hostState && hostState.claudeAuth) || {};
+    return {
+      dws: !dwsAuth.authenticated,
+      jira: !(envState && envState.jira_configured),
+      jenkins: jk.mode !== 'full',
+      claude: !claudeAuth.loggedIn
+    };
+  }
+
+  function promptAuth(key, customReason) {
+    const meta = AUTH_META[key] || { title: key, desc: '该功能需要完成账号授权后使用。', btn: '去授权页面' };
+    const old = document.getElementById('csm-auth-prompt');
+    if (old) old.remove();
+    const ov = document.createElement('div');
+    ov.id = 'csm-auth-prompt';
+    ov.className = 'csm-auth-prompt-ov';
+    ov.innerHTML = `
+      <div class="csm-auth-prompt-box" role="dialog" aria-label="需要账号授权">
+        <strong style="font-size:14px">需要授权：${esc(meta.title)}</strong>
+        <div class="csm-muted" style="line-height:1.5">${esc(customReason || meta.desc)}</div>
+        <div class="csm-row" style="justify-content:flex-end;margin-top:4px">
+          <button class="csm-btn" id="csm-ap-cancel">暂不</button>
+          <button class="csm-btn primary" id="csm-ap-go">${esc(meta.btn)}</button>
+        </div>
+      </div>`;
+    document.body.appendChild(ov);
+    const close = () => ov.remove();
+    ov.onclick = e => { if (e.target === ov) close(); };
+    ov.querySelector('#csm-ap-cancel').onclick = close;
+    ov.querySelector('#csm-ap-go').onclick = () => {
+      close();
+      openTab('setup', { focusCard: key });
+    };
+  }
+
+  function renderViewAuthBanners() {
+    if (!envState) return;
+    const missing = getMissingAuth();
+    const specs = [
+      { viewId: 'view-overview', keys: missing.dws ? [{ key: 'dws', level: 'warn' }] : (missing.jira ? [{ key: 'jira', level: 'info', dismiss: 'overview_jira' }] : []) },
+      { viewId: 'view-engine', keys: missing.claude ? [{ key: 'claude', level: 'warn' }] : [] },
+      { viewId: 'view-daily', keys: missing.dws ? [{ key: 'dws', level: 'warn' }] : (missing.jira ? [{ key: 'jira', level: 'info', dismiss: 'daily_jira' }] : []) },
+      { viewId: 'view-release', keys: missing.jenkins ? [{ key: 'jenkins', level: 'info', dismiss: 'release_jenkins' }] : [] }
+    ];
+    for (const s of specs) {
+      const view = document.getElementById(s.viewId);
+      if (!view) continue;
+      view.querySelectorAll('.csm-auth-bar').forEach(el => el.remove());
+      for (const item of s.keys) {
+        if (item.dismiss && isDismissed(item.dismiss)) continue;
+        const meta = AUTH_META[item.key];
+        const bar = document.createElement('div');
+        bar.className = `csm-auth-bar${item.level === 'info' ? ' info' : ''}`;
+        bar.innerHTML = `
+          <span>${item.level === 'warn' ? '⚠️' : 'ℹ️'} ${esc(meta.desc)}</span>
+          <span class="csm-auth-bar-actions">
+            <button class="csm-btn primary" data-go-auth="${esc(item.key)}">${esc(meta.btn)}</button>
+            ${item.dismiss ? `<button class="csm-btn" data-dismiss="${esc(item.dismiss)}" title="本次会话不再提醒">×</button>` : ''}
+          </span>`;
+        bar.querySelector('[data-go-auth]').onclick = () => openTab('setup', { focusCard: item.key });
+        const dis = bar.querySelector('[data-dismiss]');
+        if (dis) dis.onclick = () => { setDismissed(item.dismiss); bar.remove(); };
+        view.insertBefore(bar, view.firstChild);
+      }
+    }
+  }
+
   async function refreshEnv() {
     envState = await api('/api/env/status').catch(() => null);
+    if (bridge && bridge.getStatus) {
+      hostState = await bridge.getStatus().catch(() => hostState);
+    }
     if (envState && envState.jenkins) applyJenkinsMode(envState.jenkins);
+    renderViewAuthBanners();
     return envState;
   }
 
-  async function openTab(tab = 'setup') {
+  async function openTab(tab = 'setup', opts = {}) {
     clearDwsLogSub();
     const ov = ensureShellOverlay();
     ov.classList.remove('hidden');
     ov.querySelectorAll('.csm-shell-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
     const bd = ov.querySelector('#csm-shell-body');
     bd.innerHTML = '<div class="csm-muted">正在加载…</div>';
-    if (tab === 'setup') await renderSetup(bd);
-    else if (tab === 'discover') await renderDiscover(bd);
+    if (tab === 'setup') {
+      await renderSetup(bd);
+      if (opts && opts.focusCard) {
+        const card = bd.querySelector(`#csm-card-${opts.focusCard}`);
+        if (card) {
+          card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          card.classList.add('csm-card-pulse');
+          setTimeout(() => card.classList.remove('csm-card-pulse'), 2200);
+        }
+      }
+    } else if (tab === 'discover') await renderDiscover(bd);
     else if (tab === 'projects') await renderProjects(bd);
     else if (tab === 'identity') await renderIdentity(bd);
   }
 
   async function renderSetup(bd) {
     const st = await refreshEnv();
-    const hostSt = bridge ? await bridge.getStatus().catch(() => null) : null;
+    const hostSt = hostState || (bridge ? await bridge.getStatus().catch(() => null) : null);
+    if (hostSt) hostState = hostSt;
     const cli = (hostSt && hostSt.cli) || (st && st.cli) || {};
     const dwsAuth = (st && st.dws_auth) || {};
     const jk = (st && st.jenkins) || { mode: 'readonly', reason: '未配置凭证' };
@@ -184,11 +289,11 @@
     bd.innerHTML = `
       ${hostSt && hostSt.externalDetected ? `<div class="csm-card" style="border-color:rgba(245,158,11,.4)"><div class="csm-row"><span>检测到外部已在运行旧版钉钉私人助手（${esc(hostSt.url || '')}）</span><button class="csm-btn primary" id="csm-switch-isolated">切换独立端口托管</button></div></div>` : ''}
       ${hostSt && hostSt.secretsCorrupt ? `<div class="csm-card" style="border-color:rgba(248,113,113,.4)"><div class="csm-muted" style="color:#fca5a5">⚠️ 本地加密凭证文件曾损坏并已备份为 secrets.json.bak，请重新保存 Jira Token。</div></div>` : ''}
-      <div class="csm-card">
+      <div class="csm-card" id="csm-card-python">
         <div class="csm-row"><strong>1. Python 运行环境</strong><span class="csm-badge ${cli.python && cli.python.available ? 'ok' : 'warn'}">${cli.python && cli.python.available ? esc(cli.python.version || '已就绪') : '未检测到 Python 3.10+'}</span></div>
         <div class="csm-muted" style="margin-top:4px">${cli.python && cli.python.available ? esc(cli.python.path || '') : '请安装 Python 3.10 或更高版本后重启 CSM。'}</div>
       </div>
-      <div class="csm-card">
+      <div class="csm-card" id="csm-card-dws">
         <div class="csm-row">
           <strong>2. 钉钉 CLI (dws) 与本人授权</strong>
           <span class="csm-badge ${dwsAuth.authenticated ? 'ok' : 'warn'}">${dwsAuth.authenticated ? '已授权 · ' + esc(dwsAuth.user_name || '') : (cli.dws && cli.dws.available ? '已安装 · 待授权' : '未安装')}</span>
@@ -204,7 +309,7 @@
         </div>
         <div class="csm-log" id="csm-dws-log" style="display:none;margin-top:8px"></div>
       </div>
-      <div class="csm-card">
+      <div class="csm-card" id="csm-card-jira">
         <div class="csm-row"><strong>3. 连接 Jira（可选，用于个人工单跟进）</strong><span class="csm-badge ${st && st.jira_configured ? 'ok' : ''}">${st && st.jira_configured ? '已加密配置' : '未配置'}</span></div>
         <div class="csm-muted" style="margin-top:6px">在默认浏览器中打开 Jira 个人令牌页，新建 Personal Access Token 并复制，然后粘贴到下方输入框（仅保存在本机系统加密存储中）。</div>
         <div class="csm-row" style="margin-top:10px;justify-content:flex-start">
@@ -218,7 +323,7 @@
         </div>
         <div class="csm-muted" id="csm-jira-msg" style="margin-top:6px"></div>
       </div>
-      <div class="csm-card">
+      <div class="csm-card" id="csm-card-jenkins">
         <div class="csm-row"><strong>4. Jenkins 权限探测与个人授权（可选）</strong><span class="csm-badge ${jk.mode === 'full' ? 'ok' : 'ro'}">${jk.mode === 'full' ? '完整权限' : '只读构建信息'}</span></div>
         <div class="csm-muted" style="margin-top:6px">${esc(jk.reason || '')}${jk.mode === 'full' && !(hostSt && hostSt.jenkinsConfigured) ? '（来自外部 Jenkins MCP / 环境变量）' : ''}。无 Jenkins 权限的成员可跳过；用户名请填 <b>登录账号（User ID，不是中文昵称）</b>，可在「查看用户名」页面直接复制 <code>"id"</code> 字段的值；API Token 在令牌页点 Add new Token 生成后粘贴。</div>
         <div class="csm-row" style="margin-top:10px;justify-content:flex-start">
@@ -234,7 +339,7 @@
         </div>
         <div class="csm-muted" id="csm-jenkins-msg" style="margin-top:6px"></div>
       </div>
-      <div class="csm-card">
+      <div class="csm-card" id="csm-card-claude">
         <div class="csm-row">
           <strong>5. Claude AI（claude CLI）与账号授权（可选）</strong>
           <span class="csm-badge ${claudeAuth.loggedIn ? 'ok' : 'warn'}">${claudeAuth.loggedIn ? '已授权' + (claudeAuth.email ? ' · ' + esc(claudeAuth.email) : '') : (cli.claude && cli.claude.available ? '已安装 · 待授权' : '未安装')}</span>
@@ -509,6 +614,7 @@
     const rootRes = await api('/api/projects/discover/roots', { method: 'POST', body: { csm_project_dirs: csmDirs } });
     const roots = rootRes.roots || [];
 
+    const missingClaude = getMissingAuth().claude;
     bd.innerHTML = `
       <div class="csm-card">
         <div class="csm-row"><strong>AI 自主探索本机项目（全程只读）</strong><button class="csm-btn" id="csm-disc-add-root">+ 添加扫描目录</button></div>
@@ -517,10 +623,13 @@
         </div>
         <div class="csm-row" style="margin-top:10px;justify-content:flex-start">
           <label class="csm-muted"><input type="checkbox" id="csm-disc-ai" checked> 启用 AI 智能归类（本机有 claude CLI 时自动启用）</label>
+          ${missingClaude ? '<button class="csm-btn" id="csm-disc-go-claude">去授权 Claude AI ↗</button>' : ''}
           <button class="csm-btn primary" id="csm-disc-run">开始探索</button>
         </div>
       </div>
       <div id="csm-disc-results"></div>`;
+    const goClaudeBtn = bd.querySelector('#csm-disc-go-claude');
+    if (goClaudeBtn) goClaudeBtn.onclick = () => openTab('setup', { focusCard: 'claude' });
 
     bd.querySelector('#csm-disc-add-root').onclick = async () => {
       let picked = '';
@@ -601,13 +710,18 @@
     if (lastScan) drawResults(lastScan);
     bd.querySelector('#csm-disc-run').onclick = async () => {
       const btn = bd.querySelector('#csm-disc-run');
+      const useAi = bd.querySelector('#csm-disc-ai').checked;
+      if (useAi && getMissingAuth().claude) {
+        promptAuth('claude', '你勾选了「启用 AI 智能归类」，但当前未登录 Claude AI。你可以前往授权页面登录，或取消勾选后使用启发式规则探索。');
+        return;
+      }
       const selectedRoots = Array.from(bd.querySelectorAll('.csm-root-chk:checked')).map(x => x.value);
       btn.disabled = true;
       btn.textContent = '探索中…';
       try {
         lastScan = await api('/api/projects/discover/scan', {
           method: 'POST',
-          body: { roots: selectedRoots, use_ai: bd.querySelector('#csm-disc-ai').checked }
+          body: { roots: selectedRoots, use_ai: useAi }
         });
         drawResults(lastScan);
       } finally {
@@ -749,7 +863,7 @@
     }
   }
 
-  window.CSM_ASSISTANT_SHELL = { openTab, refreshEnv };
+  window.CSM_ASSISTANT_SHELL = { openTab, refreshEnv, promptAuth, getMissingAuth };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 })();
