@@ -42,16 +42,38 @@ class TestProfile(unittest.TestCase):
     def test_render(self):
         txt = workprofile.render({
             "me": ["陈德怀"], "inferred_profile": "偏代码开发", "my_projects": ["MergeX11"],
-            "repos": [{"name": "RoomMatch2", "project": "RoomMatch2", "mine": 3, "my_last": "2026-12-19",
-                       "subjects": ["fix: 修复"], "last_any": "2026-12-19"},
-                      {"name": "MergeX11", "project": "MergeX11", "mine": 0, "my_last": "",
-                       "subjects": [], "last_any": "2026-11-25"}],
+            "memory": "- 角色：客户端程序\n- MergeX11｜长期主力",
+            "repos": [{"name": "RoomMatch2", "project": "RoomMatch2", "total": 120, "first": "2025-06-01",
+                       "my_last": "2026-12-19", "months": 14, "topics": ["ios_check"], "long_subjects": [],
+                       "mine": 3, "subjects": ["fix: 修复"], "last_any": "2026-12-19"},
+                      {"name": "NewDragonSDK", "project": "", "total": 0, "first": "", "my_last": "", "months": 0,
+                       "topics": [], "long_subjects": [], "mine": 0, "subjects": [], "last_any": "2026-05-08"}],
             "recent_reqs": ["RoomMatch2：去 SDK 提审"], "my_chats": [("RoomMatch2", 5)],
             "corrections": ["认领为我的：[MergeX11] 工具人小龙：玩家反馈 · 游戏故障"]})
-        self.assertIn("RoomMatch2（项目 RoomMatch2）：3 次", txt)
-        self.assertIn("近期没有提交：MergeX11(2026-11-25)", txt)
+        self.assertIn("RoomMatch2（项目 RoomMatch2）：共 120 次提交，2025-06 至 2026-12，活跃 14 个月", txt)
+        self.assertIn("常做模块：ios_check", txt)
+        self.assertIn("没有我的提交：NewDragonSDK(2026-05-08)", txt)
+        self.assertIn("MergeX11｜长期主力", txt)
         self.assertIn("手动纠正", txt)
         self.assertIn("认领为我的", txt)
+
+    def test_collect_memories(self):
+        home = tempfile.mkdtemp()
+        os.environ["CLAUDE_CONFIG_DIR"] = home
+        try:
+            for key, body in (("-Volumes-Work-MergeX11", "- [发版](a.md) — 发版流程"),
+                              ("-private-tmp-claude-scratchpad", "- 临时")):
+                d = os.path.join(home, "projects", key, "memory")
+                os.makedirs(d)
+                open(os.path.join(d, "MEMORY.md"), "w", encoding="utf-8").write(body)
+                open(os.path.join(d, "a.md"), "w", encoding="utf-8").write("---\nmetadata:\n  type: user\n---\n我是客户端")
+            mems = workprofile.collect_memories(lambda t: "MergeX11" if "mergex11" in t.lower() else "")
+            self.assertEqual([m["project"] for m in mems], ["MergeX11"])  # 临时目录被跳过
+            self.assertIn("我是客户端", mems[0]["user"][0])
+            src = workprofile.memory_source(mems)
+            self.assertIn("发版流程", src)
+        finally:
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
 
     def test_prompt_contains_profile(self):
         refine.set_me(["陈德怀"])
