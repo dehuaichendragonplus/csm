@@ -4,7 +4,7 @@
 
 **Goal:** 将 `/Volumes/Work/DingDing` 跨平台改造并收编进 CSM 单一仓库，通过 Electron 独立原生子窗口（Windows & macOS）提供全团队可用、个人数据严格隔离、支持本机项目 AI 自主探索与多仓库（含策划美术/关卡/配置仓）AI 自主执行的钉钉私人助手。
 
-**Architecture:** CSM 仓库新增 `assistant/`（纯标准库 Python，随 `extraResources` 分发到 `asar` 之外），由新增的 Electron 主进程宿主模块 `electron/assistant-host.js` 托管动态端口子进程、单例 `BrowserWindow`、原生系统通知、`dws` 授权引导及 `safeStorage` 加密凭证（Jira PAT / Jenkins Token）。CSM 主窗口顶栏「钉钉助手」改为常驻按钮，点击通过 IPC 弹出/聚焦独立窗口，关闭窗口不停止后台监控；助手通过 HTTP 回调与 CSM 主窗口联动定位项目/配置表。
+**Architecture:** CSM 仓库新增 `assistant/`（纯标准库 Python，随 `extraResources` 分发到 `asar` 之外），由新增的 Electron 主进程宿主模块 `electron/assistant-host.js` 托管动态端口子进程、单例 `BrowserWindow`、原生系统通知、`dws` 授权引导及 `safeStorage` 加密凭证（Jira PAT / Jenkins Token）。CSM 主窗口顶栏「钉钉助手」改为常驻按钮，点击通过 IPC 弹出/聚焦独立窗口，关闭窗口不停止后台监控；本阶段聚焦钉钉相关任务的跟进与处理，不做专门面向策划的高阶配置表联动或角色定制视图。
 
 **Tech Stack:** Electron 45 (Node.js 22+, `node:test`), Express 4, Python 3.10+ (100% 标准库, `unittest`), `dws` CLI (`dingtalk-workspace-cli`), Git / Git LFS, 可选 `claude` CLI。
 
@@ -43,7 +43,7 @@
 **Interfaces:**
 - Produces:
   - `assistant/templates/projects.default.json`: `{ port, jira_base, build_chat_keywords, projects: [{ name, jira, aliases }], repo_ignore }`
-  - `assistant/templates/config.default.json`: `{ interval_seconds, reopen_window, keywords, strong_keywords, role_presets }`
+  - `assistant/templates/config.default.json`: `{ interval_seconds, reopen_window, keywords, strong_keywords }`
 
 - [ ] **Step 1: 复制纯净源码文件到 `assistant/`（剔除 Mac 专属与个人数据）**
 
@@ -61,7 +61,7 @@ rm -f assistant/dashboard/test_server.py assistant/dashboard/test_extensions.py
 - [ ] **Step 2: 编写团队默认模板（零密钥、零绝对路径、合并程序与策划/关卡/美术关键词）**
 
 写入 `assistant/templates/projects.default.json`（保留 16 个团队项目名、别名、Jira Key、`jira_base: "https://jira.dragonplus.vip"`、`build_chat_keywords: ["打包", "构建", "包包"]`，**不写** `repo_roots`）。
-写入 `assistant/templates/config.default.json`：含 `interval_seconds: 15`、`reopen_window: 3600`、合并后的 `keywords` / `strong_keywords`（加入「改表、配置、活动、档期、奖励、数值、掉落、多语言、文案、礼包、定价、关卡、美术、资源、prefab」）以及 `role_presets`（`designer` / `developer` 默认面板展开项与提示语）。
+写入 `assistant/templates/config.default.json`：含 `interval_seconds: 15`、`reopen_window: 3600`、通用钉钉任务跟进 `keywords` / `strong_keywords`（覆盖需求、改表、配置、活动、关卡、美术、资源、bug、修复、打包等常见词）。
 
 - [ ] **Step 3: 更新 `package.json` 的 `build.extraResources` 与 `.gitignore`**
 
@@ -319,21 +319,19 @@ git commit -m "feat(assistant): 支持多仓库模型及美术/关卡/配置仓 
   - `CSM_ASSISTANT_DATA`: 本机个人数据目录（`DATA_DIR/dingtalk-assistant`）
   - `CSM_ASSISTANT_PORT`: 监听端口（默认 `8787`）
   - `CSM_NOTIFY_URL`: Electron 主进程通知回调 URL（`http://127.0.0.1:<ipcPort>/notify`）
-  - `CSM_FOCUS_URL`: Electron 唤醒 CSM 主窗口定位项目/表回调 URL（`http://127.0.0.1:<ipcPort>/csm/focus`）
   - `JIRA_API_TOKEN` / `JENKINS_TOKEN` / `JENKINS_USER` / `JENKINS_URL`: 运行时内存中注入
 - 新增/增强 HTTP API（均只绑 `127.0.0.1` + `Origin` 校验）：
-  - `GET /api/identity` / `POST /api/identity`（读取/刷新/更新个人别名与角色预设）
+  - `GET /api/identity` / `POST /api/identity`（读取/刷新/更新个人别名与备注身份）
   - `POST /api/jira/verify`（使用传入或当前内存 token 实时调 `/rest/api/2/myself` 并回显身份，不落盘明文）
   - `GET /api/projects` / `POST /api/projects` / `PUT /api/projects/:name` / `DELETE /api/projects/:name`（完整多仓库 CRUD，绝不删磁盘文件）
   - `POST /api/projects/discover/roots`（返回本机存在的候选扫描目录）
   - `POST /api/projects/discover/scan`（执行只读快扫 + 可选 AI 归类）
   - `POST /api/projects/discover/apply`（确认导入勾选项目与更新忽略列表）
-  - `POST /api/csm/focus`（转发 `{ project, query }` 给 `CSM_FOCUS_URL` 唤醒主窗口定位表）
   - `GET /api/env/status`（返回 `platform_compat.detect_cli_status()` 与 `dws` 授权状态摘要）
   - `GET /api/health`（兼容既有字段，补充个人隔离状态与跨平台项）
 - 改造要点：
   - 移除 `jira_token()` 中的 `/usr/bin/security` 调用，改为仅读运行时注入环境变量
-  - 移除 `WIDGET_PLIST` / `launchctl` 相关调用与 `server.py:1458` 写死的「Unity 手游项目的程序负责人」文案，改用 `identity.py` 角色预设
+  - 移除 `WIDGET_PLIST` / `launchctl` 相关调用与 `server.py:1458` 写死的「Unity 手游项目的程序负责人」文案，改用 `identity.py` 中的本人身份信息
   - `server.py` 与 `monitor_dws.py` 所有数据文件统一读写 `CSM_ASSISTANT_DATA`，首次启动从 `assistant/templates/` 拷贝初始化（不含密钥/绝对路径）
   - Jira / 承诺 / 需求 / 周报 / Token 统计全部使用 `identity.my_names` 与 `currentUser()`，团队 `weekly` 显式标记 `readonly_shared: true`
 
@@ -380,7 +378,7 @@ git commit -m "feat(assistant): 改造后端支持个人隔离、项目管理 CR
 
 **Interfaces:**
 - Produces (`electron/assistant-host.js`):
-  - `createAssistantHost({ app, BrowserWindow, dialog, shell, Notification, safeStorage, dataDir, assistantDir, getCsmProjects, onFocusCsmProject, log })`:
+  - `createAssistantHost({ app, BrowserWindow, dialog, shell, Notification, safeStorage, dataDir, assistantDir, getCsmProjects, log })`:
     - `openWindow() -> Promise<{ ok, url, mode }>`（单例 `BrowserWindow`，最小化时恢复并聚焦；自动按需启动托管服务或连接外部旧版 8787 提示用户选择）
     - `getStatus() -> Promise<object>`（返回运行态、端口、Python/`dws`/`git`/`claude` 检测结果、`dws` 授权状态、Jira 配置状态、是否检测到外部旧实例）
     - `startMonitor() -> Promise<object>` / `stopMonitor() -> Promise<object>`
@@ -393,7 +391,7 @@ git commit -m "feat(assistant): 改造后端支持个人隔离、项目管理 CR
 - IPC 通道（`electron/main.js` 注册，`preload.js` & `assistant-preload.js` 最小暴露）：
   - `assistant:open-window`、`assistant:get-status`、`assistant:start`、`assistant:stop`
   - `assistant:dws-login`、`assistant:dws-install`、`assistant:pick-folder`
-  - `assistant:jira-save`、`assistant:jira-clear`、`assistant:csm-projects`、`assistant:focus-csm`
+  - `assistant:jira-save`、`assistant:jira-clear`、`assistant:csm-projects`
 
 - [ ] **Step 1: Write the failing test**
 
@@ -428,34 +426,32 @@ git commit -m "feat(electron): 新增钉钉私人助手独立子窗口宿主与�
 
 ---
 
-### Task 8: CSM 主界面入口与定位联动
+### Task 8: CSM 主界面常驻入口
 
 **Files:**
 - Modify: `public/index.html`（将 `#btn-dingtalk-console` 改为常驻，移除 `hidden`）
-- Modify: `public/dingtalk-assistant-ui.js`（Electron 下点击调用 `window.electronBridge.assistant.openWindow()`；纯浏览器模式提示或回退检测本机服务）
+- Modify: `public/dingtalk-assistant-ui.js`（Electron 下点击调用 `window.electronBridge.assistant.openWindow()`；纯浏览器模式提示需在桌面端打开）
 - Modify: `public/style.css`（确认常驻按钮视觉协调）
-- Modify: `public/app.js`（在 `window.CSM` 上新增 `focusProjectAndSearch({ project, query })` 并监听来自主进程的 `assistant:focus-csm`）
-- Test: `test/dingtalk-assistant.test.js`（保留对旧探测工具的兼容测试并更新接口断言）
+- Test: `test/dingtalk-assistant.test.js`（保留对本机 8787 探测工具的单元测试，确保外部旧版检测复用）
 
 **Interfaces:**
-- Consumes: `window.electronBridge.assistant.openWindow()`, `window.electronBridge.onFocusCsm`
-- Produces: `window.CSM.focusProjectAndSearch({ project, query })`
+- Consumes: `window.electronBridge.assistant.openWindow()`
 
-- [ ] **Step 1: Write test for `focusProjectAndSearch` match helper**
+- [ ] **Step 1: 更新 `test/dingtalk-assistant.test.js` 覆盖探测与外部实例识别逻辑**
 
-在 `lib/dingtalk-assistant.js` 抽一个纯函数 `findMatchingCsmProject(projects, targetName)`（按名称/目录 basename/不区分大小写匹配），并在 `test/dingtalk-assistant.test.js` 补充单元测试。
+确认 `probeDingTalkAssistant` 仍可准确识别旧版 `127.0.0.1:8787` 实例，供 `assistant-host.js` 启动前冲突检测复用。
 
-- [ ] **Step 2: Run test to verify it fails**
+- [ ] **Step 2: Run test**
 
 Run: `node --test test/dingtalk-assistant.test.js`
-Expected: FAIL
+Expected: PASS
 
-- [ ] **Step 3: Implement changes in `lib/dingtalk-assistant.js`, `public/index.html`, `public/dingtalk-assistant-ui.js`, `public/app.js`**
+- [ ] **Step 3: Implement changes in `public/index.html`, `public/dingtalk-assistant-ui.js`, `public/style.css`**
 
 - `#btn-dingtalk-console` 改为常驻可见，点击调用 Electron 独立窗口；不再依赖 8787 探测才显示。
-- `app.js` 接收主进程转发的 `{ project, query }` 后切换标签到匹配项目并填入搜索框触发过滤。
+- 纯浏览器模式下点击弹出轻量 Toast 提示使用桌面端打开，或若检测到本机已运行服务则直接新开标签页。
 
-- [ ] **Step 4: Run test to verify it passes**
+- [ ] **Step 4: Run tests**
 
 Run: `node --test test/dingtalk-assistant.test.js`
 Expected: PASS
@@ -463,8 +459,8 @@ Expected: PASS
 - [ ] **Step 5: Commit**
 
 ```bash
-git add lib/dingtalk-assistant.js public/index.html public/style.css public/dingtalk-assistant-ui.js public/app.js server.js test/dingtalk-assistant.test.js
-git commit -m "feat(ui): 将 CSM 顶栏钉钉助手改为常驻独立窗口入口并支持项目定位联动"
+git add lib/dingtalk-assistant.js public/index.html public/style.css public/dingtalk-assistant-ui.js server.js test/dingtalk-assistant.test.js
+git commit -m "feat(ui): 将 CSM 顶栏钉钉助手改为常驻独立窗口入口"
 ```
 
 ---
@@ -475,22 +471,20 @@ git commit -m "feat(ui): 将 CSM 顶栏钉钉助手改为常驻独立窗口入�
 - Modify: `assistant/dashboard/index.html`
 
 **Interfaces:**
-- Consumes: Task 6 的 `/api/env/status`、`/api/identity`、`/api/jira/verify`、`/api/projects*`、`/api/projects/discover/*`、`/api/csm/focus` 与 Task 7 的 `window.assistantBridge`（`getStatus`, `runDwsLogin`, `installDws`, `saveJira`, `clearJira`, `pickFolder`, `focusCsm`）
+- Consumes: Task 6 的 `/api/env/status`、`/api/identity`、`/api/jira/verify`、`/api/projects*`、`/api/projects/discover/*` 与 Task 7 的 `window.assistantBridge`（`getStatus`, `runDwsLogin`, `installDws`, `saveJira`, `clearJira`, `pickFolder`）
 
 - [ ] **Step 1: 新增「环境检查与授权引导」弹层 / 首屏视图**
-  - 按步骤展示：Python 3 → `dws` CLI 安装与一键安装 → 钉钉 `dws auth login`（支持 `--device` 设备码备选）→ Jira PAT 连接（含「打开 Jira Token 页面 ↗」、兜底资料页链接、粘贴校验与身份回显）→ 角色预设选择（策划/关卡 或 程序）→ 一键进入项目探索。
+  - 按步骤展示：Python 3 → `dws` CLI 安装与一键安装 → 钉钉 `dws auth login`（支持 `--device` 设备码备选）→ Jira PAT 连接（含「打开 Jira Token 页面 ↗」、兜底资料页链接、粘贴校验与身份回显）→ 一键进入项目探索。
   - 已完成项自动打勾跳过；后续可在「⚙ 设置」中随时重新打开。
 
 - [ ] **Step 2: 新增「我的身份」与「项目管理 + AI 自主探索」页面**
-  - 展示自动获取的钉钉/Git/Jira 身份、编辑常用别名与角色预设、配置 worktree 默认根目录。
+  - 展示自动获取的钉钉/Git/Jira 身份、编辑常用别名、配置 worktree 默认根目录。
   - 项目列表支持新增项目、追加/编辑多仓库（原生选目录、选 `code`/`art`/`level`/`config`、分支、`lfs_mode`、规则、自动合并开关）、移除/忽略项目（明确提示绝不删磁盘文件）。
   - 「探索本机项目」弹层：勾选扫描目录、可选「使用 AI 智能归类」开关、展示按项目分组的候选清单及判定依据、勾选确认导入。
 
-- [ ] **Step 3: 适配多仓库 AI 自主执行与 CSM 联动**
+- [ ] **Step 3: 适配多仓库 AI 自主执行审批卡片**
   - 派活弹窗支持选择目标仓库（按关键词自动预选推荐仓库），展示该仓库类型与 LFS/校验策略。
   - 审批卡片对 `art`/`level` 仓库展示变更文件清单、类型分布、二进制前后大小与「需在编辑器中验收 / 已自动降级为人工确认合并」提示；文本文件仍支持 diff 预览。
-  - 需求卡片增加「在 CSM 中打开 ↗」按钮，调用 `/api/csm/focus`。
-  - 角色预设为 `designer` 时保留 AI 自主执行，默认折叠偏运维的 Jenkins 日志诊断与 `device-qa` 区域。
 
 - [ ] **Step 4: 静态语法检查（JS 语法与必需元素 ID）**
 
