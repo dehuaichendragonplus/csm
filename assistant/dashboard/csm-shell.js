@@ -109,16 +109,16 @@
     ov.id = 'csm-shell-overlay';
     ov.className = 'csm-shell-overlay hidden';
     ov.innerHTML = `
-      <div class="csm-shell-modal" role="dialog" aria-label="环境引导与项目管理">
+      <div class="csm-shell-modal" role="dialog" aria-label="账号、环境与项目管理">
         <div class="csm-shell-hd">
-          <h3>环境引导 · 身份 · 项目与探索</h3>
+          <h3>账号、环境与项目管理</h3>
           <button class="csm-btn" id="csm-shell-close">✕ 关闭</button>
         </div>
         <div class="csm-shell-tabs">
-          <button class="csm-shell-tab active" data-tab="setup">环境与授权</button>
-          <button class="csm-shell-tab" data-tab="discover">项目探索</button>
-          <button class="csm-shell-tab" data-tab="projects">项目管理 (CRUD)</button>
-          <button class="csm-shell-tab" data-tab="identity">我的身份</button>
+          <button class="csm-shell-tab active" data-tab="setup">1. 账号与环境</button>
+          <button class="csm-shell-tab" data-tab="identity">2. 我的身份</button>
+          <button class="csm-shell-tab" data-tab="discover">3. 探索本机项目</button>
+          <button class="csm-shell-tab" data-tab="projects">4. 项目与仓库</button>
         </div>
         <div class="csm-shell-bd" id="csm-shell-body"></div>
       </div>`;
@@ -530,15 +530,15 @@
     const btnDiscover = document.createElement('button');
     btnDiscover.id = 'csm-nav-discover';
     btnDiscover.className = 'nav-item';
-    btnDiscover.title = '项目探索与管理';
-    btnDiscover.innerHTML = '<span class="nav-ico">✦</span><span class="nav-lbl">项目探索与管理</span>';
-    btnDiscover.onclick = () => openTab('discover');
+    btnDiscover.title = '项目与仓库';
+    btnDiscover.innerHTML = '<span class="nav-ico">✦</span><span class="nav-lbl">项目与仓库</span>';
+    btnDiscover.onclick = () => openTab('projects');
 
     const btnSetup = document.createElement('button');
     btnSetup.id = 'csm-nav-setup';
     btnSetup.className = 'nav-item';
-    btnSetup.title = '授权与环境';
-    btnSetup.innerHTML = '<span class="nav-ico">◈</span><span class="nav-lbl">授权与环境</span>';
+    btnSetup.title = '账号与环境';
+    btnSetup.innerHTML = '<span class="nav-ico">⛨</span><span class="nav-lbl">账号与环境</span>';
     btnSetup.onclick = () => openTab('setup');
 
     foot.insertBefore(btnDiscover, foot.firstChild);

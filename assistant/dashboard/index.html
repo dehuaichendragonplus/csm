@@ -403,25 +403,25 @@ pre.code {
       </div>
       <div class="brand-text">
         <div class="brand-title">钉钉私人助手</div>
-        <div class="brand-sub">工作 · 控制 · 监控</div>
+        <div class="brand-sub">任务跟进 · 协作 · 自动化</div>
       </div>
     </div>
 
     <nav class="nav" id="nav">
-      <button class="nav-item active" data-view="overview" title="待办总览">
-        <span class="nav-ico">◈</span><span class="nav-lbl">待办总览</span><span class="nav-badge" id="nb-overview">0</span>
+      <button class="nav-item active" data-view="overview" title="今日待办">
+        <span class="nav-ico">◈</span><span class="nav-lbl">今日待办</span><span class="nav-badge" id="nb-overview">0</span>
       </button>
-      <button class="nav-item" data-view="engine" title="自主引擎">
-        <span class="nav-ico">⚙</span><span class="nav-lbl">自主引擎</span><span class="nav-badge" id="nb-engine">0</span>
+      <button class="nav-item" data-view="engine" title="AI 任务">
+        <span class="nav-ico">⚙</span><span class="nav-lbl">AI 任务</span><span class="nav-badge" id="nb-engine">0</span>
       </button>
-      <button class="nav-item" data-view="release" title="构建与发版">
-        <span class="nav-ico">▸</span><span class="nav-lbl">构建与发版</span><span class="nav-badge" id="nb-release">0</span>
+      <button class="nav-item" data-view="daily" title="日程与日报">
+        <span class="nav-ico">◷</span><span class="nav-lbl">日程与日报</span><span class="nav-badge" id="nb-daily">0</span>
       </button>
-      <button class="nav-item" data-view="daily" title="日程与摘要">
-        <span class="nav-ico">◷</span><span class="nav-lbl">日程与摘要</span><span class="nav-badge" id="nb-daily">0</span>
+      <button class="nav-item" data-view="release" title="构建与出包">
+        <span class="nav-ico">▸</span><span class="nav-lbl">构建与出包</span><span class="nav-badge" id="nb-release">0</span>
       </button>
-      <button class="nav-item" data-view="system" title="效能与健康">
-        <span class="nav-ico">◎</span><span class="nav-lbl">效能与健康</span><span class="nav-badge" id="nb-system">OK</span>
+      <button class="nav-item" data-view="system" title="状态与用量">
+        <span class="nav-ico">◎</span><span class="nav-lbl">状态与用量</span><span class="nav-badge" id="nb-system">OK</span>
       </button>
     </nav>
 
@@ -429,8 +429,8 @@ pre.code {
       <a class="nav-item" href="/weekly" target="_blank" title="周报总结">
         <span class="nav-ico">▤</span><span class="nav-lbl">周报总结 ↗</span>
       </a>
-      <button class="nav-item" onclick="openSettings()" title="设置与授权">
-        <span class="nav-ico">☰</span><span class="nav-lbl">设置与授权</span>
+      <button class="nav-item" onclick="openSettings()" title="自动化规则">
+        <span class="nav-ico">☰</span><span class="nav-lbl">自动化规则</span>
       </button>
       <button class="nav-item" onclick="toggleTheme()" title="切换明暗主题">
         <span class="nav-ico" id="themeIco">◐</span><span class="nav-lbl" id="themeLbl">切换亮色</span>
@@ -442,9 +442,9 @@ pre.code {
   <!-- Main Workspace -->
   <div class="main">
     <header class="topbar">
-      <div class="view-title" id="viewTitle">待办总览</div>
+      <div class="view-title" id="viewTitle">今日待办</div>
       <div class="proj-strip" id="projStrip"></div>
-      <button class="chip proj-add-btn" onclick="openProjManager()" title="管理项目列表">+</button>
+      <button class="chip proj-add-btn" onclick="openProjManager()" title="筛选显示的项目标签">+</button>
       <div class="top-actions">
         <button class="search-trigger" onclick="openPalette()">⌕ 搜索 / 跳转 <span class="kbd">⌘K</span></button>
         <button class="health-pill" id="healthPill" onclick="switchView('system')">
@@ -458,7 +458,7 @@ pre.code {
       <section class="view active" id="view-overview">
         <div class="panel" id="decidePanel">
           <div class="panel-hd">
-            <h2>需要你决定 <span class="tag red" id="decideCount" hidden>0</span></h2>
+            <h2>待你处理 <span class="tag red" id="decideCount" hidden>0</span></h2>
             <span class="sub">按紧急度排序 · 每条仅在此处出现一次</span>
           </div>
           <div class="panel-bd flush" id="decideList"></div>
@@ -467,7 +467,7 @@ pre.code {
         <div class="grid-2">
           <div class="panel">
             <div class="panel-hd">
-              <h2>新需求 <span class="tag" id="reqCount">0</span></h2>
+              <h2>钉钉新需求 <span class="tag" id="reqCount">0</span></h2>
               <div style="display:flex;gap:6px;align-items:center">
                 <label style="font-size:11px;color:var(--ink-3);display:flex;align-items:center;gap:3px;cursor:pointer">
                   <input type="checkbox" id="showNonMine"> 含非指派
@@ -491,7 +491,7 @@ pre.code {
         <div class="grid-2">
           <div class="panel">
             <div class="panel-hd">
-              <h2>我答应的事 <span class="tag" id="promCount">0</span></h2>
+              <h2>我承诺的 <span class="tag" id="promCount">0</span></h2>
               <button class="btn sm ghost" onclick="openPromiseAdd('out')">+ 记一条</button>
             </div>
             <div class="panel-bd flush" id="promList"></div>
@@ -503,7 +503,7 @@ pre.code {
 
           <div class="panel">
             <div class="panel-hd">
-              <h2>等别人的事 <span class="tag" id="waitCount">0</span></h2>
+              <h2>等待回复 <span class="tag" id="waitCount">0</span></h2>
               <button class="btn sm ghost" onclick="openPromiseAdd('in')">+ 记一条</button>
             </div>
             <div class="panel-bd flush" id="waitList"></div>
@@ -543,7 +543,7 @@ pre.code {
         </div>
 
         <div class="panel" id="waitSettlePanel" hidden>
-          <div class="panel-hd"><h2>等待需求定稿 <span class="tag amber" id="waitSettleCount">0</span></h2><span class="sub">安静期结束后由 AI 判定是否定稿</span></div>
+          <div class="panel-hd"><h2>待确认需求（讨论中） <span class="tag amber" id="waitSettleCount">0</span></h2><span class="sub">讨论安静后由 AI 判断是否定稿</span></div>
           <div class="panel-bd flush" id="waitSettleList"></div>
         </div>
 
@@ -564,12 +564,12 @@ pre.code {
       <section class="view" id="view-release">
         <div class="panel">
           <div class="panel-hd">
-            <h2>交付流水线 <span class="sub">构建 → 商店上传 → 可提审（按项目合并，无重复）</span></h2>
+            <h2>构建与出包 <span class="sub">构建 → 商店上传 → 可提审（按项目汇总）</span></h2>
             <div class="seg" id="relSeg">
-              <button class="active" data-tab="pipeline">流水线</button>
+              <button class="active" data-tab="pipeline">概览</button>
               <button data-tab="exports">导表结果</button>
-              <button data-tab="server">服务器构建</button>
-              <button data-tab="repos">代码仓</button>
+              <button data-tab="server">服务端构建</button>
+              <button data-tab="repos">本地仓库</button>
             </div>
           </div>
           <div class="panel-bd flush" id="relTabBody"></div>
@@ -579,7 +579,7 @@ pre.code {
           <!-- Release Preflight & Confirmation Doc -->
           <div class="panel">
             <div class="panel-hd">
-              <h2>发版前只读巡检 & 确认文档</h2>
+              <h2>发版自检与确认单</h2>
               <div style="display:flex;gap:6px;align-items:center">
                 <select class="select" id="pfProject" style="height:26px;padding:0 8px;width:140px"></select>
                 <button class="btn sm" onclick="runPreflight()">巡检</button>
@@ -593,7 +593,7 @@ pre.code {
           <div style="display:flex;flex-direction:column;gap:16px">
             <div class="panel">
               <div class="panel-hd">
-                <h2>提审备注校验器 <span class="mono sub" id="notesLen">0 / 4000</span></h2>
+                <h2>提审文案检查 <span class="mono sub" id="notesLen">0 / 4000</span></h2>
                 <button class="btn sm" onclick="checkNotes()">校验</button>
               </div>
               <div class="panel-bd">
@@ -604,7 +604,7 @@ pre.code {
 
             <div class="panel">
               <div class="panel-hd">
-                <h2>device-qa 真机冒烟</h2>
+                <h2>真机冒烟测试</h2>
                 <button class="btn sm" onclick="triggerDeviceQa()">探测 / 记录冒烟</button>
               </div>
               <div class="panel-bd" id="dqaBody"><div class="empty">正在探测真机连接…</div></div>
@@ -635,7 +635,7 @@ pre.code {
 
           <div class="panel">
             <div class="panel-hd">
-              <h2>条件型提醒 <span class="tag" id="remCount">0</span></h2>
+              <h2>智能提醒 <span class="tag" id="remCount">0</span></h2>
               <button class="btn sm primary" onclick="openReminderAdd()">+ 新建提醒</button>
             </div>
             <div class="panel-bd flush" id="remList"></div>
@@ -678,7 +678,7 @@ pre.code {
           </div>
 
           <div class="panel">
-            <div class="panel-hd"><h2>Token 分布与质量分析</h2><span class="sub" id="refineAccuracy"></span></div>
+            <div class="panel-hd"><h2>用量明细与命中率</h2><span class="sub" id="refineAccuracy"></span></div>
             <div class="panel-bd" id="qualityBody"></div>
           </div>
         </div>
@@ -686,7 +686,7 @@ pre.code {
         <div class="grid-2">
           <div class="panel">
             <div class="panel-hd">
-              <h2>基础设施健康哨兵 <span class="sub" id="healthAt"></span></h2>
+              <h2>连接与环境状态 <span class="sub" id="healthAt"></span></h2>
               <button class="btn sm" onclick="runHealthCheck()">立即巡检</button>
             </div>
             <div class="panel-bd flush" id="healthList"></div>
@@ -694,7 +694,7 @@ pre.code {
 
           <div class="panel">
             <div class="panel-hd">
-              <h2>日志与缓存占用</h2>
+              <h2>本地缓存占用</h2>
               <button class="btn sm warn" onclick="cleanupDisk()">安全清理过期缓存</button>
             </div>
             <div class="panel-bd flush" id="diskList"></div>
@@ -721,11 +721,11 @@ let METRIC_MODE = "cost";
 let PREFLIGHT_CACHE = null;
 
 const VIEW_TITLES = {
-  overview: "待办总览",
-  engine: "自主引擎",
-  release: "构建与发版",
-  daily: "日程与摘要",
-  system: "效能与健康",
+  overview: "今日待办",
+  engine: "AI 任务",
+  daily: "日程与日报",
+  release: "构建与出包",
+  system: "状态与用量",
 };
 const STATUS_LABEL = {
   awaiting: ["待确认开工", "amber"],
@@ -1718,7 +1718,7 @@ async function sendReply(ids) {
 }
 
 function openPromiseAdd(dir) {
-  openModal(dir === "in" ? "记一件等别人的事" : "记一件我答应的事", `
+  openModal(dir === "in" ? "新增等待回复" : "新增我的承诺", `
     <div class="field"><label>事项内容</label><input class="input" id="prWhat" placeholder="例如：把 iOS 证书导出发给我"></div>
     <div class="form-row">
       <div class="field"><label>${dir === "in" ? "等谁" : "对谁"}</label><input class="input" id="prTo" placeholder="姓名"></div>
@@ -1747,7 +1747,7 @@ async function sendNudge(id) {
 
 function openReminderAdd() {
   const projs = (D.my_projects || []).map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join("");
-  openModal("新建条件型提醒", `
+  openModal("新建智能提醒", `
     <div class="field"><label>提醒内容</label><input class="input" id="rmTitle" placeholder="例如：72h 后重出 ProjectASMR2 iOS 包 / code5 上传完通知杨锐提审"></div>
     <div class="form-row">
       <div class="field"><label>触发类型</label><select class="select" id="rmKind" onchange="$('#rmTimeBox').hidden=this.value!=='time';$('#rmEvtBox').hidden=this.value!=='event'"><option value="time">定时 / 延迟小时</option><option value="event">流水线事件触发</option></select></div>
@@ -1786,7 +1786,7 @@ async function openManualTask() {
     if (!el) return;
     el.innerHTML = `<option value="">自动匹配推荐仓库</option>` + repos.map(r => `<option value="${esc(r.id)}">[${esc(r.type || 'code')}] ${esc(r.label || r.path)}</option>`).join("");
   };
-  openModal("手动派发自主任务", `
+  openModal("新建 AI 任务", `
     <div class="form-row">
       <div class="field"><label>项目</label><select class="select" id="mtProj">${projs}</select></div>
       <div class="field"><label>目标仓库</label><select class="select" id="mtRepo"><option value="">自动匹配推荐仓库</option></select></div>
@@ -1823,7 +1823,7 @@ async function startRes() {
 async function openRulesModal() {
   const rules = await api("/api/auto/rules");
   const keys = Object.keys(rules);
-  openModal("项目规则", `
+  openModal("项目处理规则", `
     <div class="field"><label>选择项目</label><select class="select" id="rlProj" onchange="$('#rlText').value=window._rules[this.value]||''">${keys.map(k => `<option value="${esc(k)}">${esc(k)}</option>`).join("")}</select></div>
     <div class="field"><label>规则（派活时自动注入提示词）</label><textarea class="textarea mono" id="rlText" style="min-height:240px">${esc(rules[keys[0]] || '')}</textarea></div>
   `, `<button class="btn primary" onclick="saveRules()">保存</button>`, "wide");
@@ -1837,7 +1837,7 @@ async function saveRules() {
 
 function openLedgerModal() {
   const led = (D.auto || {}).ledger_today || [];
-  openModal("今日审计流水", `<pre class="code">${esc(led.slice().reverse().map(x => `${x.t} [${x.task}] ${x.ok ? '✓' : '✗'} ${x.action} · ${x.detail || ''}`).join("\n") || "今日暂无记录")}</pre>`, `<button class="btn primary" onclick="closeModal()">关闭</button>`, "wide");
+  openModal("执行记录", `<pre class="code">${esc(led.slice().reverse().map(x => `${x.t} [${x.task}] ${x.ok ? '✓' : '✗'} ${x.action} · ${x.detail || ''}`).join("\n") || "今日暂无记录")}</pre>`, `<button class="btn primary" onclick="closeModal()">关闭</button>`, "wide");
 }
 
 function openHandledDrawer() {
@@ -1864,7 +1864,7 @@ function openJiraPool() {
     <div class="row-title"><a class="mono" href="${esc(j.url)}" target="_blank">${esc(j.key)}</a><span class="tag accent">${esc(j.mapped_project || j.project)}</span><span class="tag">${esc(j.status)}</span><span class="tag">${esc(j.assignee || '未指派')}</span></div>
     <div class="row-desc">${esc(j.summary)}</div>
   </div></div>`;
-  openModal(`Jira 池与等 QA 验证（QA ${qa.length} / 活跃 ${pool.length}）`,
+  openModal(`全部 Jira 与待验证（QA ${qa.length} / 活跃 ${pool.length}）`,
     `<div style="font-size:12px;font-weight:600;color:var(--accent)">近期活跃（${pool.length}）</div>` +
     (pool.slice(0, 20).map(row).join("") || `<div class="empty-slim">暂无其他近期活跃 Jira</div>`) +
     `<div style="font-size:12px;font-weight:600;color:var(--amber);margin-top:8px">等 QA 验证（${qa.length}）</div>` +
@@ -1874,7 +1874,7 @@ function openJiraPool() {
 
 function openProjManager() {
   const list = D.my_projects || [];
-  openModal("管理项目列表（与周报共用）", `
+  openModal("显示的项目标签（与周报共用）", `
     <div style="display:flex;gap:6px"><input class="input" id="newProjName" placeholder="新增项目名"><button class="btn primary" onclick="addProj()">添加</button></div>
     <div style="display:flex;gap:6px;flex-wrap:wrap">${list.map(p => `<span class="tag">${esc(p)} <a href="javascript:;" onclick="hideProj('${esc(p)}')" style="color:var(--red);margin-left:3px">×</a></span>`).join("")}</div>
   `, "", "narrow");
@@ -1906,7 +1906,7 @@ async function openSettings() {
       <option value="auto" ${mode === 'auto' ? 'selected' : ''}>自动开工</option>
     </select></div>`;
   }).join("");
-  openModal("设置与授权策略", `
+  openModal("自动化规则", `
     <div style="font-size:12px;font-weight:650;color:var(--accent)">分类自主接单 & 开工确认</div>
     <div>${catRows}</div>
     <div style="font-size:12px;font-weight:650;color:var(--accent);margin-top:6px">执行后动作授权（有代码提交时，Jira/回群/重构建自动等合并推送后才执行）</div>
@@ -1946,11 +1946,13 @@ async function saveSettings() {
 function openPalette() {
   const items = [
     ...Object.entries(VIEW_TITLES).map(([k, v]) => ({ lbl: `切换视图：${v}`, act: () => switchView(k) })),
-    { lbl: "打开设置与授权", act: () => openSettings() },
-    { lbl: "手动派发自主任务", act: () => openManualTask() },
+    { lbl: "打开自动化规则", act: () => openSettings() },
+    { lbl: "打开账号与环境", act: () => window.CSM_ASSISTANT_SHELL?.openTab("setup") },
+    { lbl: "打开项目与仓库 / 探索本机项目", act: () => window.CSM_ASSISTANT_SHELL?.openTab("discover") },
+    { lbl: "新建 AI 任务", act: () => openManualTask() },
     { lbl: "发起资源接力", act: () => openResRelay() },
-    { lbl: "新建条件型提醒", act: () => openReminderAdd() },
-    { lbl: "执行基础设施健康巡检", act: () => { switchView("system"); runHealthCheck(); } },
+    { lbl: "新建智能提醒", act: () => openReminderAdd() },
+    { lbl: "检查连接与环境状态", act: () => { switchView("system"); runHealthCheck(); } },
     { lbl: "打开周报总结", act: () => window.open("/weekly", "_blank") },
     ...(D?.my_projects || []).map(p => ({ lbl: `筛选项目：${p}`, act: () => setProj(p) })),
   ];
