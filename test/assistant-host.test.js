@@ -484,3 +484,53 @@ test('assistant-host: logoutDws / clearJiraAuth / clearJenkinsAuth 清理对应�
   assert.strictEqual(out.ok, true);
   assert.ok(cmds.some(c => c.args[0] === 'auth' && c.args[1] === 'logout'));
 });
+
+test('assistant-host: verifyAndSaveJenkinsToken 使用 Basic Auth 校验并加密保存', async () => {
+  const expectedAuth = 'Basic ' + Buffer.from('alice:JK_TOK_999', 'utf8').toString('base64');
+  const jkServer = http.createServer((req, res) => {
+    if (req.url === '/me/api/json') {
+      if (req.headers.authorization === expectedAuth) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ id: 'alice', fullName: 'Alice Zhang' }));
+        return;
+      }
+      res.writeHead(401);
+      res.end('unauthorized');
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise(r => jkServer.listen(0, '127.0.0.1', r));
+  const jenkinsUrl = `http://127.0.0.1:${jkServer.address().port}`;
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'csm-ah-jk-'));
+  const { MockBrowserWindow } = createMockWindowFactory();
+  const host = createAssistantHost({
+    BrowserWindow: MockBrowserWindow,
+    safeStorage: createMockSafeStorage(true),
+    dataDir,
+    assistantDir: path.join(__dirname, '..', 'assistant'),
+    shell: { openExternal: () => {} },
+    dialog: { showOpenDialog: async () => ({ canceled: true }) },
+    Notification: { isSupported: () => false },
+    log: () => {}
+  });
+  try {
+    const bad = await host.verifyAndSaveJenkinsToken({ jenkinsUrl, username: 'alice', token: 'WRONG' });
+    assert.strictEqual(bad.ok, false);
+    assert.strictEqual(host.getSecret('jenkins_token'), '');
+
+    const ok = await host.verifyAndSaveJenkinsToken({ jenkinsUrl, username: 'alice', token: 'JK_TOK_999' });
+    assert.strictEqual(ok.ok, true);
+    assert.strictEqual(ok.user.id, 'alice');
+    assert.strictEqual(ok.user.fullName, 'Alice Zhang');
+    assert.strictEqual(host.getSecret('jenkins_token'), 'JK_TOK_999');
+    assert.strictEqual(host.getSecret('jenkins_user'), 'alice');
+    assert.strictEqual(host.getSecret('jenkins_url'), jenkinsUrl);
+    const raw = fs.readFileSync(path.join(dataDir, 'dingtalk-assistant', 'secrets.json'), 'utf8');
+    assert.strictEqual(raw.includes('JK_TOK_999'), false);
+  } finally {
+    host.dispose();
+    await new Promise(r => jkServer.close(r));
+  }
+});

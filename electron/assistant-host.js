@@ -808,6 +808,41 @@ function createAssistantHost({
     }
   }
 
+  async function verifyAndSaveJenkinsToken({ jenkinsUrl, username, token }) {
+    const cleanUrl = String(jenkinsUrl || '').trim().replace(/\/+$/, '');
+    const cleanUser = String(username || '').trim();
+    const cleanTok = String(token || '').trim();
+    if (!/^https?:\/\//i.test(cleanUrl) || !cleanUser || !cleanTok) {
+      return { ok: false, error: '请输入有效的 Jenkins 地址、用户名和 API Token' };
+    }
+    try {
+      const auth = 'Basic ' + Buffer.from(`${cleanUser}:${cleanTok}`, 'utf8').toString('base64');
+      const resp = await fetch(`${cleanUrl}/me/api/json`, {
+        headers: { Authorization: auth, Accept: 'application/json' },
+        signal: AbortSignal.timeout(10000)
+      });
+      if (!resp.ok) return { ok: false, error: `Jenkins 校验失败（HTTP ${resp.status}）` };
+      const me = await resp.json();
+      if (!me || (!me.id && !me.fullName)) {
+        return { ok: false, error: 'Jenkins 未返回有效用户身份，请检查用户名与 API Token' };
+      }
+      const saved = saveSecret('jenkins_token', cleanTok);
+      if (!saved.ok) return saved;
+      saveSecret('jenkins_url', cleanUrl);
+      saveSecret('jenkins_user', cleanUser);
+      if (serverProc) await restartBackend();
+      return {
+        ok: true,
+        user: {
+          id: me.id || '',
+          fullName: me.fullName || ''
+        }
+      };
+    } catch (err) {
+      return { ok: false, error: `连接 Jenkins 失败：${err && err.message || '网络错误'}` };
+    }
+  }
+
   async function pickFolder(startDir) {
     const opts = { title: '选择项目或仓库目录', properties: ['openDirectory'] };
     if (startDir && fs.existsSync(startDir)) opts.defaultPath = startDir;
@@ -890,6 +925,7 @@ function createAssistantHost({
     getSecret,
     clearSecret,
     verifyAndSaveJiraToken,
+    verifyAndSaveJenkinsToken,
     pickFolder,
     dispose
   };

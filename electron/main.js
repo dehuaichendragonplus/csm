@@ -206,6 +206,7 @@ ipcMain.handle('assistant:dws-logout', () => assistantHost ? assistantHost.logou
 ipcMain.handle('assistant:dws-install', () => assistantHost ? assistantHost.installDws() : { ok: false });
 ipcMain.handle('assistant:jira-save', (_e, payload) => assistantHost ? assistantHost.verifyAndSaveJiraToken(payload || {}) : { ok: false });
 ipcMain.handle('assistant:jira-clear', () => assistantHost ? assistantHost.clearJiraAuth() : { ok: false });
+ipcMain.handle('assistant:jenkins-save', (_e, payload) => assistantHost ? assistantHost.verifyAndSaveJenkinsToken(payload || {}) : { ok: false });
 ipcMain.handle('assistant:jenkins-clear', () => assistantHost ? assistantHost.clearJenkinsAuth() : { ok: false });
 ipcMain.handle('assistant:pick-folder', (_e, startDir) => assistantHost ? assistantHost.pickFolder(startDir) : { cancelled: true });
 ipcMain.handle('assistant:csm-projects', () => getCsmProjectList());

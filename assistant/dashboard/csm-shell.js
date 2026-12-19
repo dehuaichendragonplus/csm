@@ -172,6 +172,9 @@
     const jiraBase = (st && st.jira_base) || 'https://jira.dragonplus.vip';
     const safeBase = safeHttpUrl(jiraBase);
     const patUrl = safeBase ? safeHttpUrl(`${safeBase.replace(/\/+$/, '')}/secure/ViewProfile.jspa?selectedTab=com.atlassian.pats.pats-plugin:jira-user-personal-access-tokens`) : '';
+    const jenkinsUrl = (jk && jk.url) || 'https://jenkins.dragonplus.vip';
+    const safeJkBase = safeHttpUrl(jenkinsUrl);
+    const jkTokenUrl = safeJkBase ? safeHttpUrl(`${safeJkBase.replace(/\/+$/, '')}/me/configure`) : '';
 
     bd.innerHTML = `
       ${hostSt && hostSt.externalDetected ? `<div class="csm-card" style="border-color:rgba(245,158,11,.4)"><div class="csm-row"><span>检测到外部已在运行旧版钉钉私人助手（${esc(hostSt.url || '')}）</span><button class="csm-btn primary" id="csm-switch-isolated">切换独立端口托管</button></div></div>` : ''}
@@ -211,11 +214,19 @@
         <div class="csm-muted" id="csm-jira-msg" style="margin-top:6px"></div>
       </div>
       <div class="csm-card">
-        <div class="csm-row"><strong>4. Jenkins 权限探测</strong><span class="csm-badge ${jk.mode === 'full' ? 'ok' : 'ro'}">${jk.mode === 'full' ? '完整权限' : '只读构建信息'}</span></div>
-        <div class="csm-row" style="margin-top:6px">
-          <div class="csm-muted">${esc(jk.reason || '')}${jk.mode === 'full' && !(hostSt && hostSt.jenkinsConfigured) ? '（来自外部 Jenkins MCP / 环境变量）' : ''}</div>
+        <div class="csm-row"><strong>4. Jenkins 权限探测与个人授权（可选）</strong><span class="csm-badge ${jk.mode === 'full' ? 'ok' : 'ro'}">${jk.mode === 'full' ? '完整权限' : '只读构建信息'}</span></div>
+        <div class="csm-muted" style="margin-top:6px">${esc(jk.reason || '')}${jk.mode === 'full' && !(hostSt && hostSt.jenkinsConfigured) ? '（来自外部 Jenkins MCP / 环境变量）' : ''}。无 Jenkins 权限的成员可跳过；如需访问个人 Jenkins 数据或日志，请在默认浏览器打开个人配置页新建 API Token 后回填。</div>
+        <div class="csm-row" style="margin-top:10px;justify-content:flex-start">
+          <input class="csm-input" id="csm-jenkins-url" value="${esc(jenkinsUrl)}" placeholder="Jenkins 地址" style="flex:1 1 220px;min-width:160px">
+          ${jkTokenUrl ? `<a class="csm-btn" href="${esc(jkTokenUrl)}" target="_blank" rel="noopener">1. 打开 Jenkins 令牌页 ↗</a>` : ''}
+        </div>
+        <div class="csm-row" style="margin-top:8px;justify-content:flex-start">
+          <input class="csm-input" id="csm-jenkins-user" placeholder="2. Jenkins 用户名" style="flex:1 1 140px;min-width:120px">
+          <input class="csm-input" id="csm-jenkins-tok" type="password" placeholder="3. 粘贴 API Token" style="flex:2 1 180px;min-width:160px">
+          <button class="csm-btn primary" id="csm-jenkins-save">校验并加密保存</button>
           ${hostSt && hostSt.jenkinsConfigured ? '<button class="csm-btn danger" id="csm-jenkins-clear">清除授权</button>' : ''}
         </div>
+        <div class="csm-muted" id="csm-jenkins-msg" style="margin-top:6px"></div>
       </div>`;
 
     const logEl = bd.querySelector('#csm-dws-log');
@@ -330,6 +341,37 @@
         if (bridge && bridge.clearJira) await bridge.clearJira();
         clearDwsLogSub();
         await renderSetup(bd);
+      };
+    }
+    const jkSaveBtn = bd.querySelector('#csm-jenkins-save');
+    if (jkSaveBtn) {
+      jkSaveBtn.onclick = async () => {
+        const msg = bd.querySelector('#csm-jenkins-msg');
+        const url = bd.querySelector('#csm-jenkins-url').value.trim();
+        const username = bd.querySelector('#csm-jenkins-user').value.trim();
+        const token = bd.querySelector('#csm-jenkins-tok').value.trim();
+        if (!url || !username || !token) {
+          msg.textContent = '❌ 请填写 Jenkins 地址、用户名和 API Token。';
+          return;
+        }
+        if (!bridge || !bridge.saveJenkins) {
+          msg.textContent = '请在 CSM 桌面客户端中保存 Jenkins 凭证。';
+          return;
+        }
+        jkSaveBtn.disabled = true;
+        msg.textContent = '正在校验…';
+        try {
+          const r = await bridge.saveJenkins({ jenkinsUrl: url, username, token });
+          if (r && r.ok) {
+            msg.textContent = `✅ 已加密保存并验证身份：${(r.user && (r.user.fullName || r.user.id)) || username}`;
+            clearDwsLogSub();
+            await renderSetup(bd);
+          } else {
+            msg.textContent = `❌ ${(r && r.error) || '保存失败'}`;
+          }
+        } finally {
+          jkSaveBtn.disabled = false;
+        }
       };
     }
     const jkClrBtn = bd.querySelector('#csm-jenkins-clear');
