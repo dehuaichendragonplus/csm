@@ -16,11 +16,16 @@ import subprocess
 import urllib.parse
 import threading
 import time
+import webbrowser
 from datetime import datetime
 
+import platform_compat
+
 HERE = os.path.dirname(os.path.abspath(__file__))
-RUNS_FILE = os.path.join(HERE, "agent_runs.json")
-NOTIFY_LOG = os.path.join(HERE, "notify.log")
+DATA_DIR = platform_compat.default_data_dir()
+os.makedirs(DATA_DIR, exist_ok=True)
+RUNS_FILE = os.path.join(DATA_DIR, "agent_runs.json")
+NOTIFY_LOG = os.path.join(DATA_DIR, "notify.log")
 
 runs_lock = threading.Lock()
 runs = {}  # message_id -> {status, started, finished, cwd, session_id, result, error, project}
@@ -37,13 +42,14 @@ def _esc(s):
 
 def notify(title, subtitle, body, spoken=None, sound="Submarine"):
     body = body if len(body) <= 80 else body[:80] + "…"
-    subprocess.run(["osascript", "-e",
-                    f'display notification "{_esc(body)}" with title "{_esc(title)}" '
-                    f'subtitle "{_esc(subtitle)}" sound name "{sound}"'], capture_output=True)
-    if spoken:
-        subprocess.Popen(["say", "-v", "Tingting", spoken], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    with open(NOTIFY_LOG, "a", encoding="utf-8") as f:
-        f.write(f"{datetime.now():%F %T}\t{title}\t{subtitle}\t{body}\n")
+    full_body = f"{subtitle} · {body}" if subtitle else body
+    platform_compat.emit_notification(title, full_body, category="assistant", speak=bool(spoken))
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(NOTIFY_LOG)), exist_ok=True)
+        with open(NOTIFY_LOG, "a", encoding="utf-8") as f:
+            f.write(f"{datetime.now():%F %T}\t{title}\t{subtitle}\t{body}\n")
+    except OSError:
+        pass
 
 
 # ---------- 通知 ----------
@@ -215,8 +221,16 @@ DESKTOP_PROMPT_MAX = 14000   # 桌面版深链 q 参数上限 14336 字符，留
 
 
 def open_desktop(url):
-    """用 macOS open 打开 claude:// 深链，交给桌面版 Claude 处理"""
-    return subprocess.run(["open", url], capture_output=True).returncode == 0
+    """跨平台打开 claude:// 等深链（交给系统默认协议处理器）。"""
+    try:
+        if platform_compat.is_windows():
+            os.startfile(url)
+            return True
+        if platform_compat.is_macos():
+            return subprocess.run(["open", url], capture_output=True).returncode == 0
+        return bool(webbrowser.open(url))
+    except Exception:
+        return False
 
 
 def open_in_terminal(mid):
@@ -237,12 +251,12 @@ def build_handle_prompt(lead, thread, project, cwd, me):
                     for t in thread)
     with runs_lock:
         analysis = (runs.get(lead.get("message_id")) or {}).get("result") or ""
-    return f"""我是{me or '我'}（Unity 手游项目的程序负责人）。下面是钉钉群里提给我的需求，请在当前代码目录里直接动手处理。
+    return f"""我是{me or '我'}。下面是钉钉群里提给我的任务，请在当前项目目录里协助分析或直接动手处理。
 先简要说明你的理解和计划，涉及删除资源、推送、出包、发消息等不可逆操作前先问我。
 
 会话：{lead.get('chat')}
 项目：{project or '未识别'}
-代码目录：{cwd}
+工作目录：{cwd}
 提需求的人：{lead.get('sender') or ''}（{lead.get('when') or ''}）
 
 AI 提炼：{a.get('title') or ''}

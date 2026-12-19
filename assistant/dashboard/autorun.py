@@ -33,12 +33,16 @@ import jenkins
 import resrelay
 import rules
 import compilecheck
+import platform_compat
+import repo_policy
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-STATE_FILE = os.path.join(HERE, "autorun.json")
-LEDGER = os.path.join(HERE, "autorun_ledger.jsonl")
-DIFF_DIR = os.path.join(HERE, "autorun_diffs")
-WT_ROOT = "/Volumes/Work/.claude-auto"     # worktree 放在同一块盘上
+DATA_DIR = platform_compat.default_data_dir()
+os.makedirs(DATA_DIR, exist_ok=True)
+STATE_FILE = os.path.join(DATA_DIR, "autorun.json")
+LEDGER = os.path.join(DATA_DIR, "autorun_ledger.jsonl")
+DIFF_DIR = os.path.join(DATA_DIR, "autorun_diffs")
+WT_ROOT = os.environ.get("CSM_WORKTREE_ROOT") or os.path.join(DATA_DIR, "worktrees")
 BRANCH_PREFIX = "claude/auto-"
 
 ACTIONS = ["merge", "push", "jira", "reply", "rebuild"]
@@ -457,10 +461,12 @@ def start_task(tid):
             if not (ok and ok2):
                 raise RuntimeError("读取基线分支失败：" + base)
             br = BRANCH_PREFIX + tid
-            wt = os.path.join(WT_ROOT, os.path.basename(t["repo"].rstrip("/")), tid)
+            repo_meta = repo_policy.normalize_repo(t.get("repo_meta") or {"path": t["repo"], "type": t.get("repo_type") or "code"})
+            wt_base = S["settings"].get("worktree_root") or WT_ROOT
+            wt = os.path.join(wt_base, os.path.basename(t["repo"].rstrip("/\\")), tid)
             os.makedirs(os.path.dirname(wt), exist_ok=True)
             ok, out = git(["worktree", "add", "-b", br, wt, sha], t["repo"], timeout=900,
-                          env={"GIT_LFS_SKIP_SMUDGE": "1"})
+                          env=repo_policy.effective_lfs_env(repo_meta))
             if not ok:
                 raise RuntimeError("创建 worktree 失败：" + out[-500:])
             with lock:
@@ -490,13 +496,14 @@ def run_round(tid, prompt, resume, label):
     t = S["tasks"][tid]
     timeout = S["settings"]["timeout_min"] * 60
     p = subprocess.Popen(claude_cmd(t, prompt, resume), cwd=t["worktree"], stdout=subprocess.PIPE,
-                         stderr=subprocess.PIPE, text=True, env=agent.child_env(), stdin=subprocess.DEVNULL,
-                         start_new_session=True)
+                         stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                         env=platform_compat.build_utf8_env(agent.child_env()), stdin=subprocess.DEVNULL,
+                         **platform_compat.popen_kwargs_new_group())
     procs[tid] = p
     try:
         out, err = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        os.killpg(p.pid, signal.SIGTERM)
+        platform_compat.terminate_process_tree(p)
         out, err = p.communicate()
         raise RuntimeError(f"超时（{timeout // 60} 分钟），已终止；worktree 保留，可打回让它继续")
     finally:
@@ -538,8 +545,26 @@ def run_round(tid, prompt, resume, label):
     if t["status"] != "review":
         agent.notify("Claude - 自主执行失败", t["title"][:40], t.get("error") or "", None, "Basso")
         return
-    # 改完先编译：有新增编译错误 → 发回给 Claude 修（最多 compile_fix_rounds 轮）
-    if S["settings"].get("compile_check", True) and final.get("status") == "done":
+    repo_meta = repo_policy.normalize_repo(t.get("repo_meta") or {"path": t.get("repo") or "", "type": t.get("repo_type") or "code"})
+    ok_files, files_out = git(["diff", "--name-only", f"{t.get('base_sha') or 'HEAD'}..HEAD"], t["worktree"])
+    changed_files = [ln.strip() for ln in (files_out or "").splitlines() if ln.strip()] if ok_files else []
+    try:
+        change_summary = repo_policy.summarize_changes(t["worktree"], t.get("base_sha") or "", changed_files)
+    except Exception:
+        change_summary = {"text_files": [], "binary_files": [], "editor_files": [], "total_files": len(changed_files), "requires_manual_merge": False}
+    try:
+        repo_checks = repo_policy.run_repo_checks(repo_meta, t["worktree"], changed_files)
+    except Exception:
+        repo_checks = []
+    with lock:
+        t["repo_type"] = repo_meta["type"]
+        t["change_summary"] = change_summary
+        t["repo_checks"] = repo_checks
+        save()
+    for rc in repo_checks:
+        ledger(tid, f"check:{rc['check']}", rc["ok"], rc["detail"][:200])
+    # 改完先编译：仅针对 code 仓库且启用 compile_cs 时执行
+    if repo_policy.should_run_compile_check(repo_meta, S["settings"].get("compile_check", True)) and final.get("status") == "done":
         with lock:
             t["status"], t["note"] = "running", "改完先编译：正在编译改动涉及的程序集…"
             save()
@@ -579,14 +604,22 @@ def run_round(tid, prompt, resume, label):
         return
     has_commit = bool(commits.strip())
     cfail = (t.get("compile") or {}).get("status") == "fail"
+    check_fail = any(not c.get("ok") for c in (t.get("repo_checks") or []))
+    merge_ok, merge_block_reason = repo_policy.can_auto_merge(
+        repo_meta, changed_files, (S["settings"].get("levels") or {}).get("merge", "L2")
+    )
     say = {"done": "做完了，等你审核" + ("，但编译没过" if cfail else ""), "need_info": "需要你确认问题", "cannot": "处理不了"}.get(final.get("status"), "等你审核")
     agent.notify("Claude - 自主执行待审核", t["title"][:40],
                  f"{final.get('summary') or ''}（{len(commits.splitlines())} 个提交）",
                  f"Claude 请确认：{t.get('project') or ''}任务{say}")
-    # L1 自动动作（严格尊重前置依赖：有提交时，jira / reply / rebuild 必须等合并与推送完成后才能自动执行）
-    runnable, deferred = auto_eligible_actions(t, S["settings"], has_commit, cfail)
-    if cfail and (runnable or deferred):
-        ledger(tid, "auto_apply", False, "编译没通过，L1 自动动作不执行，等你审核")
+    # L1 自动动作（严格尊重前置依赖及仓库二进制安全守卫）
+    runnable, deferred = auto_eligible_actions(t, S["settings"], has_commit, cfail or check_fail)
+    if "merge" in runnable and not merge_ok:
+        runnable = [a for a in runnable if a != "merge"]
+        deferred = ["merge"] + [a for a in deferred if a != "merge"]
+        ledger(tid, "auto_merge_guard", False, merge_block_reason)
+    if (cfail or check_fail) and (runnable or deferred):
+        ledger(tid, "auto_apply", False, "校验或编译没通过，L1 自动动作不执行，等你审核")
     elif final.get("status") == "done" and has_commit:
         if deferred:
             ledger(tid, "auto_apply_wait", True,
@@ -1125,10 +1158,7 @@ def cancel(tid):
         save()
     p = procs.get(tid)
     if p:
-        try:
-            os.killpg(p.pid, signal.SIGTERM)
-        except Exception:
-            pass
+        platform_compat.terminate_process_tree(p)
     cleanup_worktree(t)
     ledger(tid, "cancel", True, f"从 {prev} 停止")
     return True, "已停止并清理"
