@@ -12,6 +12,10 @@ contextBridge.exposeInMainWorld('assistantBridge', {
   cancelDwsLogin: () => ipcRenderer.invoke('assistant:dws-cancel'),
   dwsLogout: () => ipcRenderer.invoke('assistant:dws-logout'),
   installDws: () => ipcRenderer.invoke('assistant:dws-install'),
+  installClaude: () => ipcRenderer.invoke('assistant:claude-install'),
+  runClaudeLogin: (opts) => ipcRenderer.invoke('assistant:claude-login', opts || {}),
+  cancelClaudeLogin: () => ipcRenderer.invoke('assistant:claude-cancel'),
+  claudeLogout: () => ipcRenderer.invoke('assistant:claude-logout'),
   saveJira: (payload) => ipcRenderer.invoke('assistant:jira-save', payload || {}),
   clearJira: () => ipcRenderer.invoke('assistant:jira-clear'),
   saveJenkins: (payload) => ipcRenderer.invoke('assistant:jenkins-save', payload || {}),
@@ -22,5 +26,10 @@ contextBridge.exposeInMainWorld('assistantBridge', {
     const listener = (_e, data) => callback(data);
     ipcRenderer.on('assistant:dws-login-output', listener);
     return () => ipcRenderer.removeListener('assistant:dws-login-output', listener);
+  },
+  onClaudeLoginOutput: (callback) => {
+    const listener = (_e, data) => callback(data);
+    ipcRenderer.on('assistant:claude-login-output', listener);
+    return () => ipcRenderer.removeListener('assistant:claude-login-output', listener);
   }
 });

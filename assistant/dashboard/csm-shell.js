@@ -37,10 +37,12 @@
   let envState = null;
   let lastScan = null;
   let dwsLogUnsub = null;
+  let claudeLogUnsub = null;
   let projectsCache = { jira_base: 'https://jira.dragonplus.vip', projects: [], ignored_paths: [] };
 
   function clearDwsLogSub() {
     if (dwsLogUnsub) { try { dwsLogUnsub(); } catch (_) {} dwsLogUnsub = null; }
+    if (claudeLogUnsub) { try { claudeLogUnsub(); } catch (_) {} claudeLogUnsub = null; }
   }
 
   async function api(url, opts = {}) {
@@ -169,6 +171,8 @@
     const cli = (hostSt && hostSt.cli) || (st && st.cli) || {};
     const dwsAuth = (st && st.dws_auth) || {};
     const jk = (st && st.jenkins) || { mode: 'readonly', reason: '未配置凭证' };
+    const claudeAuth = (hostSt && hostSt.claudeAuth) || { loggedIn: false };
+    const claudeExpire = claudeAuth.loginExpiresAt ? String(claudeAuth.loginExpiresAt).slice(0, 10) : '';
     const jiraBase = (st && st.jira_base) || 'https://jira.dragonplus.vip';
     const safeBase = safeHttpUrl(jiraBase);
     const patUrl = safeBase ? safeHttpUrl(`${safeBase.replace(/\/+$/, '')}/secure/ViewProfile.jspa?selectedTab=com.atlassian.pats.pats-plugin:jira-user-personal-access-tokens`) : '';
@@ -229,6 +233,22 @@
           ${hostSt && hostSt.jenkinsConfigured ? '<button class="csm-btn danger" id="csm-jenkins-clear">清除授权</button>' : ''}
         </div>
         <div class="csm-muted" id="csm-jenkins-msg" style="margin-top:6px"></div>
+      </div>
+      <div class="csm-card">
+        <div class="csm-row">
+          <strong>5. Claude AI（claude CLI）与账号授权（可选）</strong>
+          <span class="csm-badge ${claudeAuth.loggedIn ? 'ok' : 'warn'}">${claudeAuth.loggedIn ? '已授权' + (claudeAuth.email ? ' · ' + esc(claudeAuth.email) : '') : (cli.claude && cli.claude.available ? '已安装 · 待授权' : '未安装')}</span>
+        </div>
+        <div class="csm-muted" style="margin-top:6px">${claudeAuth.loggedIn
+          ? `组织：${esc(claudeAuth.orgName || '-')} · 方式：${esc(claudeAuth.authMethod || '-')}${claudeExpire ? ` · 有效期至：${esc(claudeExpire)}` : ''}`
+          : '用于 AI 自主探索项目归类、需求整理与任务分析；不登录也可正常查看待办、日程和钉钉消息。'}</div>
+        <div class="csm-row" style="margin-top:10px;justify-content:flex-start">
+          ${!(cli.claude && cli.claude.available) ? '<button class="csm-btn primary" id="csm-claude-install">一键安装 claude</button>' : ''}
+          <button class="csm-btn primary" id="csm-claude-login">${claudeAuth.loggedIn ? '重新登录' : '登录 Claude 账号'}</button>
+          <button class="csm-btn" id="csm-claude-cancel" style="display:none">取消授权</button>
+          ${claudeAuth.loggedIn ? '<button class="csm-btn danger" id="csm-claude-logout">清除授权</button>' : ''}
+        </div>
+        <div class="csm-log" id="csm-claude-log" style="display:none;margin-top:8px"></div>
       </div>`;
 
     const logEl = bd.querySelector('#csm-dws-log');
@@ -382,6 +402,67 @@
         if (!confirm('确定清除 CSM 保存的 Jenkins 凭证？')) return;
         jkClrBtn.disabled = true;
         if (bridge && bridge.clearJenkins) await bridge.clearJenkins();
+        clearDwsLogSub();
+        await renderSetup(bd);
+      };
+    }
+
+    const claudeLogEl = bd.querySelector('#csm-claude-log');
+    const appendClaudeLog = txt => { claudeLogEl.style.display = 'block'; claudeLogEl.textContent += txt; claudeLogEl.scrollTop = claudeLogEl.scrollHeight; };
+    if (bridge && bridge.onClaudeLoginOutput) claudeLogUnsub = bridge.onClaudeLoginOutput(d => appendClaudeLog(d.text || ''));
+    const claudeInstBtn = bd.querySelector('#csm-claude-install');
+    if (claudeInstBtn) {
+      claudeInstBtn.onclick = async () => {
+        if (!bridge || !bridge.installClaude) return appendClaudeLog('请在终端执行: npm i -g @anthropic-ai/claude-code\n');
+        claudeInstBtn.disabled = true;
+        appendClaudeLog('正在安装 @anthropic-ai/claude-code…\n');
+        const r = await bridge.installClaude();
+        appendClaudeLog((r.output || '') + '\n' + (r.ok ? '安装完成' : '安装失败') + '\n');
+        claudeInstBtn.disabled = false;
+        if (r.ok) { clearDwsLogSub(); await renderSetup(bd); }
+      };
+    }
+    const claudeLoginBtn = bd.querySelector('#csm-claude-login');
+    const claudeCancelBtn = bd.querySelector('#csm-claude-cancel');
+    if (claudeCancelBtn) {
+      claudeCancelBtn.onclick = async () => {
+        if (bridge && bridge.cancelClaudeLogin) await bridge.cancelClaudeLogin();
+        appendClaudeLog('\n已取消当前 Claude 登录流程。\n');
+        claudeCancelBtn.style.display = 'none';
+        claudeLoginBtn.disabled = false;
+      };
+    }
+    if (claudeLoginBtn) {
+      claudeLoginBtn.onclick = async () => {
+        if (!bridge || !bridge.runClaudeLogin) return appendClaudeLog('请在终端执行: claude auth login\n');
+        claudeLoginBtn.disabled = true;
+        if (claudeCancelBtn) claudeCancelBtn.style.display = '';
+        appendClaudeLog('启动 Claude 账号登录（请在打开的浏览器中完成授权）…\n');
+        const r = await bridge.runClaudeLogin();
+        if (claudeCancelBtn) claudeCancelBtn.style.display = 'none';
+        claudeLoginBtn.disabled = false;
+        if (r && r.ok) {
+          appendClaudeLog('\n✅ Claude 登录成功\n');
+          clearDwsLogSub();
+          await renderSetup(bd);
+          return;
+        }
+        appendClaudeLog(`\n❌ 登录未完成：${(r && (r.error || r.output)) || ''}\n`);
+      };
+    }
+    const claudeLogoutBtn = bd.querySelector('#csm-claude-logout');
+    if (claudeLogoutBtn) {
+      claudeLogoutBtn.onclick = async () => {
+        if (!confirm('确定清除本机 Claude AI 账号授权？')) return;
+        claudeLogoutBtn.disabled = true;
+        if (bridge && bridge.claudeLogout) {
+          const r = await bridge.claudeLogout();
+          if (!r || !r.ok) {
+            appendClaudeLog(`\n❌ 清除 Claude 授权失败：${(r && (r.error || r.output)) || ''}\n`);
+            claudeLogoutBtn.disabled = false;
+            return;
+          }
+        }
         clearDwsLogSub();
         await renderSetup(bd);
       };

@@ -534,3 +534,32 @@ test('assistant-host: verifyAndSaveJenkinsToken 使用 Basic Auth 校验并加�
     await new Promise(r => jkServer.close(r));
   }
 });
+
+test('assistant-host: runClaudeLogin / logoutClaude 调用 claude auth 子命令', async () => {
+  const cmds = [];
+  const { MockBrowserWindow } = createMockWindowFactory();
+  const host = createAssistantHost({
+    BrowserWindow: MockBrowserWindow,
+    safeStorage: createMockSafeStorage(true),
+    dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'csm-ah-claude-')),
+    assistantDir: path.join(__dirname, '..', 'assistant'),
+    shell: { openExternal: () => {} },
+    dialog: { showOpenDialog: async () => ({ canceled: true }) },
+    Notification: { isSupported: () => false },
+    spawnImpl: (bin, args) => {
+      cmds.push({ bin, args });
+      const proc = createMockChild();
+      setImmediate(() => proc.emit('close', 0));
+      return proc;
+    },
+    killTreeImpl: proc => proc.kill(),
+    log: () => {}
+  });
+  const login = await host.runClaudeLogin();
+  assert.strictEqual(login.ok, true);
+  assert.deepStrictEqual(cmds[0].args, ['auth', 'login']);
+
+  const logout = await host.logoutClaude();
+  assert.strictEqual(logout.ok, true);
+  assert.deepStrictEqual(cmds[1].args, ['auth', 'logout']);
+});

@@ -195,6 +195,7 @@ function createAssistantHost({
   let activePort = 0;
   let externalDetected = false;
   let dwsLoginProc = null;
+  let claudeLoginProc = null;
   let openingPromise = null;
   let secretsCorrupt = false;
   let userStoppedMonitor = false;
@@ -773,6 +774,130 @@ function createAssistantHost({
     });
   }
 
+  function parseClaudeAuthJson(raw) {
+    const text = String(raw || '');
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    if (start < 0 || end <= start) return { loggedIn: false };
+    try {
+      const d = JSON.parse(text.slice(start, end + 1));
+      return {
+        loggedIn: Boolean(d && d.loggedIn),
+        authMethod: (d && d.authMethod) || '',
+        email: (d && d.email) || '',
+        orgName: (d && d.orgName) || '',
+        subscriptionType: (d && d.subscriptionType) || '',
+        loginExpiresAt: (d && d.loginExpiresAt) || ''
+      };
+    } catch (_) {
+      return { loggedIn: false };
+    }
+  }
+
+  function getClaudeAuthStatus() {
+    try {
+      const wrapped = wrapWinCmd(process.platform === 'win32' ? 'claude.cmd' : 'claude', ['auth', 'status']);
+      const out = execFileSync(wrapped.bin, wrapped.args, {
+        encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true
+      });
+      return parseClaudeAuthJson(out);
+    } catch (err) {
+      if (err && err.stdout) return parseClaudeAuthJson(err.stdout);
+      return { loggedIn: false };
+    }
+  }
+
+  function cancelClaudeLogin() {
+    if (!claudeLoginProc) return { ok: true, cancelled: false };
+    killTreeImpl(claudeLoginProc);
+    claudeLoginProc = null;
+    return { ok: true, cancelled: true };
+  }
+
+  async function runClaudeLogin({ timeoutMs = 180000 } = {}) {
+    if (claudeLoginProc) return { ok: false, error: '已有正在进行的 Claude 登录流程，可点击「取消」后重试' };
+    const wrapped = wrapWinCmd(process.platform === 'win32' ? 'claude.cmd' : 'claude', ['auth', 'login']);
+    return new Promise(resolve => {
+      let output = '';
+      let settled = false;
+      let timer = null;
+      const done = payload => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        claudeLoginProc = null;
+        resolve(payload);
+      };
+      let proc;
+      try {
+        proc = spawnImpl(wrapped.bin, wrapped.args, {
+          env: { ...process.env, PYTHONUTF8: '1' },
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true
+        });
+      } catch (err) {
+        return done({ ok: false, error: err && err.message || '无法启动 claude CLI' });
+      }
+      claudeLoginProc = proc;
+      timer = setTimeout(() => {
+        killTreeImpl(proc);
+        done({ ok: false, timeout: true, error: 'Claude 登录等待超时，请重试', output });
+      }, timeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
+      const onData = chunk => {
+        const text = String(chunk);
+        output += text;
+        sendProgress('assistant:claude-login-output', { text });
+      };
+      proc.stdout && proc.stdout.on('data', onData);
+      proc.stderr && proc.stderr.on('data', onData);
+      proc.on('error', err => done({ ok: false, error: err && err.message || '启动 claude 失败', output }));
+      proc.on('close', code => done({ ok: code === 0, code, error: code === 0 ? '' : `claude 登录退出（code=${code}）`, output }));
+    });
+  }
+
+  async function logoutClaude() {
+    cancelClaudeLogin();
+    const wrapped = wrapWinCmd(process.platform === 'win32' ? 'claude.cmd' : 'claude', ['auth', 'logout']);
+    return new Promise(resolve => {
+      let output = '';
+      let proc;
+      try {
+        proc = spawnImpl(wrapped.bin, wrapped.args, {
+          env: { ...process.env, PYTHONUTF8: '1' },
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true
+        });
+      } catch (err) {
+        return resolve({ ok: false, error: err && err.message || '无法执行 claude auth logout' });
+      }
+      proc.stdout && proc.stdout.on('data', d => { output += String(d); });
+      proc.stderr && proc.stderr.on('data', d => { output += String(d); });
+      proc.on('error', err => resolve({ ok: false, error: err && err.message || 'claude 退出登录失败', output }));
+      proc.on('close', code => resolve({ ok: code === 0, code, output }));
+    });
+  }
+
+  async function installClaude() {
+    return new Promise(resolve => {
+      const wrapped = wrapWinCmd(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['i', '-g', '@anthropic-ai/claude-code']);
+      let output = '';
+      let proc;
+      try {
+        proc = spawnImpl(wrapped.bin, wrapped.args, {
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true
+        });
+      } catch (err) {
+        return resolve({ ok: false, output: err && err.message || '无法执行 npm，请先安装 Node.js' });
+      }
+      proc.stdout && proc.stdout.on('data', d => { output += String(d); });
+      proc.stderr && proc.stderr.on('data', d => { output += String(d); });
+      proc.on('error', err => resolve({ ok: false, output: err && err.message || 'npm 执行失败' }));
+      proc.on('close', code => resolve({ ok: code === 0, code, output }));
+    });
+  }
+
   async function verifyAndSaveJiraToken({ jiraBase, token }) {
     const cleanBase = String(jiraBase || '').trim().replace(/\/+$/, '');
     const cleanTok = String(token || '').trim();
@@ -861,6 +986,7 @@ function createAssistantHost({
       secretsCorrupt,
       jiraConfigured: Boolean(getSecret('jira_token')),
       jenkinsConfigured: Boolean(getSecret('jenkins_token')),
+      claudeAuth: getClaudeAuthStatus(),
       cli: {
         python: detectPython(),
         dws: findCommand(process.platform === 'win32' ? ['dws.cmd', 'dws'] : ['dws']),
@@ -873,6 +999,7 @@ function createAssistantHost({
 
   function dispose() {
     if (dwsLoginProc) { killTreeImpl(dwsLoginProc); dwsLoginProc = null; }
+    if (claudeLoginProc) { killTreeImpl(claudeLoginProc); claudeLoginProc = null; }
     if (monitorProc) { killTreeImpl(monitorProc); monitorProc = null; }
     if (serverProc) { killTreeImpl(serverProc); serverProc = null; }
     if (notifyServer) {
@@ -921,6 +1048,11 @@ function createAssistantHost({
     clearJiraAuth,
     clearJenkinsAuth,
     installDws,
+    installClaude,
+    runClaudeLogin,
+    cancelClaudeLogin,
+    logoutClaude,
+    getClaudeAuthStatus,
     saveSecret,
     getSecret,
     clearSecret,
