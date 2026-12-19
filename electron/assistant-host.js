@@ -183,10 +183,14 @@ function createAssistantHost({
   const secretsFile = path.join(assistantDataDir, 'secrets.json');
   const profileFile = path.join(assistantDataDir, 'profile.json');
   const boundsFile = path.join(assistantDataDir, 'window-bounds.json');
+  const widgetSettingsFile = path.join(assistantDataDir, 'widget-settings.json');
   const serverScript = path.join(assistantDir, 'dashboard', 'server.py');
   const monitorScript = path.join(assistantDir, 'monitor_dws.py');
 
   let childWindow = null;
+  let widgetWindow = null;
+  let widgetPollTimer = null;
+  let widgetBoundsTimer = null;
   let serverProc = null;
   let monitorProc = null;
   let notifyServer = null;
@@ -539,6 +543,9 @@ function createAssistantHost({
 
       if (!backend.externalDetected && !userStoppedMonitor && !monitorProc && isDwsAuthenticated()) {
         startMonitor().catch(() => {});
+      }
+      if (getWidgetSettings().enabled && (!widgetWindow || widgetWindow.isDestroyed())) {
+        setWidgetVisible(true);
       }
 
       if (childWindow && !childWindow.isDestroyed()) {
@@ -997,7 +1004,168 @@ function createAssistantHost({
     };
   }
 
+  function loadWidgetSettingsRaw() {
+    const def = { enabled: false, alwaysOnTop: true, opacity: 0.92, bounds: null };
+    try {
+      if (!fs.existsSync(widgetSettingsFile)) return def;
+      const parsed = JSON.parse(fs.readFileSync(widgetSettingsFile, 'utf8'));
+      if (!parsed || typeof parsed !== 'object') return def;
+      const opacity = Number(parsed.opacity);
+      return {
+        enabled: Boolean(parsed.enabled),
+        alwaysOnTop: parsed.alwaysOnTop !== false,
+        opacity: Number.isFinite(opacity) ? Math.max(0.5, Math.min(1, opacity)) : 0.92,
+        bounds: (parsed.bounds && Number.isFinite(parsed.bounds.x) && Number.isFinite(parsed.bounds.y))
+          ? { x: Math.round(parsed.bounds.x), y: Math.round(parsed.bounds.y), width: 260, height: 126 }
+          : null
+      };
+    } catch (_) {
+      return def;
+    }
+  }
+
+  function saveWidgetSettingsRaw(settings) {
+    ensureDataDir();
+    const tmp = `${widgetSettingsFile}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(settings, null, 2) + '\n', 'utf8');
+    fs.renameSync(tmp, widgetSettingsFile);
+  }
+
+  function getWidgetSettings() {
+    const s = loadWidgetSettingsRaw();
+    return {
+      ...s,
+      visible: Boolean(widgetWindow && !widgetWindow.isDestroyed())
+    };
+  }
+
+  function saveWidgetBounds(win, immediate = false) {
+    if (!win || win.isDestroyed()) return;
+    const write = () => {
+      try {
+        if (win.isDestroyed()) return;
+        const cur = loadWidgetSettingsRaw();
+        const b = win.getBounds();
+        cur.bounds = { x: Math.round(b.x), y: Math.round(b.y), width: 260, height: 126 };
+        saveWidgetSettingsRaw(cur);
+      } catch (_) { /* ignore */ }
+    };
+    if (widgetBoundsTimer) { clearTimeout(widgetBoundsTimer); widgetBoundsTimer = null; }
+    if (immediate) return write();
+    widgetBoundsTimer = setTimeout(() => { widgetBoundsTimer = null; write(); }, 250);
+    if (typeof widgetBoundsTimer.unref === 'function') widgetBoundsTimer.unref();
+  }
+
+  async function refreshWidgetNow() {
+    const summary = await getPendingSummary();
+    if (widgetWindow && !widgetWindow.isDestroyed() && widgetWindow.webContents && typeof widgetWindow.webContents.send === 'function') {
+      widgetWindow.webContents.send('assistant-widget:data', summary);
+    }
+    return summary;
+  }
+
+  function stopWidgetPoll() {
+    if (widgetPollTimer) { clearInterval(widgetPollTimer); widgetPollTimer = null; }
+  }
+
+  function startWidgetPoll() {
+    stopWidgetPoll();
+    refreshWidgetNow().catch(() => {});
+    widgetPollTimer = setInterval(() => {
+      refreshWidgetNow().catch(() => {});
+    }, 15000);
+    if (typeof widgetPollTimer.unref === 'function') widgetPollTimer.unref();
+  }
+
+  function setWidgetVisible(show) {
+    if (!show) {
+      stopWidgetPoll();
+      if (widgetWindow && !widgetWindow.isDestroyed()) {
+        saveWidgetBounds(widgetWindow, true);
+        try { widgetWindow.destroy(); } catch (_) { /* ignore */ }
+      }
+      widgetWindow = null;
+      return;
+    }
+    const s = loadWidgetSettingsRaw();
+    if (widgetWindow && !widgetWindow.isDestroyed()) {
+      if (typeof widgetWindow.setAlwaysOnTop === 'function') widgetWindow.setAlwaysOnTop(s.alwaysOnTop);
+      if (typeof widgetWindow.setOpacity === 'function') widgetWindow.setOpacity(s.opacity);
+      if (typeof widgetWindow.show === 'function') widgetWindow.show();
+      refreshWidgetNow().catch(() => {});
+      return;
+    }
+    let workArea = null;
+    if (screen && typeof screen.getPrimaryDisplay === 'function') {
+      try { workArea = screen.getPrimaryDisplay().workArea; } catch (_) { /* ignore */ }
+    }
+    const width = 260;
+    const height = 126;
+    let initBounds = s.bounds
+      ? clampBoundsToWorkArea({ ...s.bounds, width, height }, workArea, width, height)
+      : (workArea
+        ? { x: workArea.x + workArea.width - width - 20, y: workArea.y + 40, width, height }
+        : { width, height });
+    const win = new BrowserWindow({
+      ...initBounds,
+      frame: false,
+      transparent: true,
+      backgroundColor: '#00000000',
+      resizable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      skipTaskbar: true,
+      alwaysOnTop: s.alwaysOnTop,
+      opacity: s.opacity,
+      show: true,
+      title: '钉钉助手小部件',
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: false,
+        preload: path.join(__dirname, 'assistant-widget-preload.js')
+      }
+    });
+    widgetWindow = win;
+    win.on('move', () => saveWidgetBounds(win));
+    win.on('close', () => saveWidgetBounds(win, true));
+    win.on('closed', () => {
+      stopWidgetPoll();
+      if (widgetBoundsTimer) { clearTimeout(widgetBoundsTimer); widgetBoundsTimer = null; }
+      widgetWindow = null;
+    });
+    const widgetHtml = path.join(__dirname, 'assistant-widget.html');
+    if (typeof win.loadFile === 'function') {
+      win.loadFile(widgetHtml).catch(() => {});
+    }
+    startWidgetPoll();
+  }
+
+  function updateWidgetSettings(patch = {}) {
+    const cur = loadWidgetSettingsRaw();
+    if (typeof patch.enabled === 'boolean') cur.enabled = patch.enabled;
+    if (typeof patch.alwaysOnTop === 'boolean') cur.alwaysOnTop = patch.alwaysOnTop;
+    if (patch.opacity !== undefined) {
+      const op = Number(patch.opacity);
+      if (Number.isFinite(op)) cur.opacity = Math.max(0.5, Math.min(1, op));
+    }
+    saveWidgetSettingsRaw(cur);
+    if (cur.enabled) {
+      setWidgetVisible(true);
+    } else {
+      setWidgetVisible(false);
+    }
+    return getWidgetSettings();
+  }
+
   function dispose() {
+    stopWidgetPoll();
+    if (widgetBoundsTimer) { clearTimeout(widgetBoundsTimer); widgetBoundsTimer = null; }
+    if (widgetWindow && !widgetWindow.isDestroyed()) {
+      try { widgetWindow.destroy(); } catch (_) { /* ignore */ }
+      widgetWindow = null;
+    }
     if (dwsLoginProc) { killTreeImpl(dwsLoginProc); dwsLoginProc = null; }
     if (claudeLoginProc) { killTreeImpl(claudeLoginProc); claudeLoginProc = null; }
     if (monitorProc) { killTreeImpl(monitorProc); monitorProc = null; }
@@ -1040,6 +1208,9 @@ function createAssistantHost({
     openWindow,
     getStatus,
     getPendingSummary,
+    getWidgetSettings,
+    updateWidgetSettings,
+    refreshWidgetNow,
     startMonitor,
     stopMonitor,
     runDwsLogin,

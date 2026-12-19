@@ -20,6 +20,8 @@ contextBridge.exposeInMainWorld('assistantBridge', {
   clearJira: () => ipcRenderer.invoke('assistant:jira-clear'),
   saveJenkins: (payload) => ipcRenderer.invoke('assistant:jenkins-save', payload || {}),
   clearJenkins: () => ipcRenderer.invoke('assistant:jenkins-clear'),
+  getWidgetSettings: () => ipcRenderer.invoke('assistant:widget-get'),
+  setWidgetSettings: (patch) => ipcRenderer.invoke('assistant:widget-set', patch || {}),
   pickFolder: (startDir) => ipcRenderer.invoke('assistant:pick-folder', startDir),
   getCsmProjects: () => ipcRenderer.invoke('assistant:csm-projects'),
   onDwsLoginOutput: (callback) => {

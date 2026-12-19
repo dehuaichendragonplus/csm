@@ -212,6 +212,10 @@ ipcMain.handle('assistant:jira-save', (_e, payload) => assistantHost ? assistant
 ipcMain.handle('assistant:jira-clear', () => assistantHost ? assistantHost.clearJiraAuth() : { ok: false });
 ipcMain.handle('assistant:jenkins-save', (_e, payload) => assistantHost ? assistantHost.verifyAndSaveJenkinsToken(payload || {}) : { ok: false });
 ipcMain.handle('assistant:jenkins-clear', () => assistantHost ? assistantHost.clearJenkinsAuth() : { ok: false });
+ipcMain.handle('assistant:widget-get', () => assistantHost ? assistantHost.getWidgetSettings() : { enabled: false, alwaysOnTop: true, opacity: 0.92, visible: false });
+ipcMain.handle('assistant:widget-set', (_e, patch) => assistantHost ? assistantHost.updateWidgetSettings(patch || {}) : { enabled: false, visible: false });
+ipcMain.handle('assistant:widget-open-console', () => assistantHost ? assistantHost.openWindow() : { ok: false });
+ipcMain.handle('assistant:widget-refresh', () => assistantHost ? assistantHost.refreshWidgetNow() : { online: false, total: 0 });
 ipcMain.handle('assistant:pick-folder', (_e, startDir) => assistantHost ? assistantHost.pickFolder(startDir) : { cancelled: true });
 ipcMain.handle('assistant:csm-projects', () => getCsmProjectList());
 

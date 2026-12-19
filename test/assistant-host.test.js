@@ -563,3 +563,37 @@ test('assistant-host: runClaudeLogin / logoutClaude 调用 claude auth 子命令
   assert.strictEqual(logout.ok, true);
   assert.deepStrictEqual(cmds[1].args, ['auth', 'logout']);
 });
+
+test('assistant-host: widget 设置持久化、透明度钳制与开关控制', () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'csm-ah-wid-'));
+  const { MockBrowserWindow, created } = createMockWindowFactory();
+  const host = createAssistantHost({
+    BrowserWindow: MockBrowserWindow,
+    safeStorage: createMockSafeStorage(true),
+    dataDir,
+    assistantDir: path.join(__dirname, '..', 'assistant'),
+    preferredPort: 59991,
+    shell: { openExternal: () => {} },
+    dialog: { showOpenDialog: async () => ({ canceled: true }) },
+    Notification: { isSupported: () => false },
+    log: () => {}
+  });
+  try {
+    const def = host.getWidgetSettings();
+    assert.strictEqual(def.enabled, false);
+    assert.strictEqual(def.alwaysOnTop, true);
+
+    const on = host.updateWidgetSettings({ enabled: true, alwaysOnTop: false, opacity: 0.2 });
+    assert.strictEqual(on.enabled, true);
+    assert.strictEqual(on.alwaysOnTop, false);
+    assert.strictEqual(on.opacity, 0.5);
+    assert.strictEqual(on.visible, true);
+    assert.strictEqual(created.length, 1);
+
+    const off = host.updateWidgetSettings({ enabled: false });
+    assert.strictEqual(off.enabled, false);
+    assert.strictEqual(off.visible, false);
+  } finally {
+    host.dispose();
+  }
+});

@@ -283,6 +283,7 @@
     const jk = (st && st.jenkins) || { mode: 'readonly', reason: '未配置凭证' };
     const claudeAuth = (hostSt && hostSt.claudeAuth) || { loggedIn: false };
     const claudeExpire = claudeAuth.loginExpiresAt ? String(claudeAuth.loginExpiresAt).slice(0, 10) : '';
+    const widgetCfg = bridge && bridge.getWidgetSettings ? await bridge.getWidgetSettings().catch(() => null) : null;
     const jiraBase = (st && st.jira_base) || 'https://jira.dragonplus.vip';
     const safeBase = safeHttpUrl(jiraBase);
     const patUrl = safeBase ? safeHttpUrl(`${safeBase.replace(/\/+$/, '')}/secure/ViewProfile.jspa?selectedTab=com.atlassian.pats.pats-plugin:jira-user-personal-access-tokens`) : '';
@@ -359,6 +360,21 @@
           ${claudeAuth.loggedIn ? '<button class="csm-btn danger" id="csm-claude-logout">清除授权</button>' : ''}
         </div>
         <div class="csm-log" id="csm-claude-log" style="display:none;margin-top:8px"></div>
+      </div>
+      <div class="csm-card" id="csm-card-widget">
+        <div class="csm-row">
+          <strong>6. 桌面悬浮小部件（Windows / Mac 通用）</strong>
+          <span class="csm-badge ${widgetCfg && widgetCfg.enabled ? 'ok' : ''}">${widgetCfg && widgetCfg.enabled ? '已启用' : '未启用'}</span>
+        </div>
+        <div class="csm-muted" style="margin-top:6px">在桌面常驻显示待决定、新需求与构建失败数量，支持拖动位置、点击直达控制台。</div>
+        <div class="csm-row" style="margin-top:10px;justify-content:flex-start;gap:14px">
+          <label class="csm-muted"><input type="checkbox" id="csm-widget-enabled" ${widgetCfg && widgetCfg.enabled ? 'checked' : ''} ${widgetCfg ? '' : 'disabled'}> 启用桌面小部件</label>
+          <label class="csm-muted"><input type="checkbox" id="csm-widget-top" ${!widgetCfg || widgetCfg.alwaysOnTop !== false ? 'checked' : ''} ${widgetCfg ? '' : 'disabled'}> 窗口置顶</label>
+          <label class="csm-muted" style="display:flex;align-items:center;gap:6px">透明度
+            <input type="range" id="csm-widget-opacity" min="50" max="100" step="5" value="${widgetCfg ? Math.round((widgetCfg.opacity || 0.92) * 100) : 92}" ${widgetCfg ? '' : 'disabled'}>
+            <span id="csm-widget-op-val">${widgetCfg ? Math.round((widgetCfg.opacity || 0.92) * 100) : 92}%</span>
+          </label>
+        </div>
       </div>`;
 
     const logEl = bd.querySelector('#csm-dws-log');
@@ -576,6 +592,29 @@
         clearDwsLogSub();
         await renderSetup(bd);
       };
+    }
+
+    const wEn = bd.querySelector('#csm-widget-enabled');
+    const wTop = bd.querySelector('#csm-widget-top');
+    const wOp = bd.querySelector('#csm-widget-opacity');
+    const wOpVal = bd.querySelector('#csm-widget-op-val');
+    if (wEn && bridge && bridge.setWidgetSettings) {
+      const saveW = async patch => {
+        const res = await bridge.setWidgetSettings(patch).catch(() => null);
+        if (res) {
+          const badge = bd.querySelector('#csm-card-widget .csm-badge');
+          if (badge) {
+            badge.textContent = res.enabled ? '已启用' : '未启用';
+            badge.className = `csm-badge${res.enabled ? ' ok' : ''}`;
+          }
+        }
+      };
+      wEn.onchange = () => saveW({ enabled: wEn.checked });
+      if (wTop) wTop.onchange = () => saveW({ alwaysOnTop: wTop.checked });
+      if (wOp) {
+        wOp.oninput = () => { if (wOpVal) wOpVal.textContent = `${wOp.value}%`; };
+        wOp.onchange = () => saveW({ opacity: Number(wOp.value) / 100 });
+      }
     }
   }
 
