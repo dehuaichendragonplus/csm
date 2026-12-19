@@ -509,6 +509,7 @@ function minePanel(w) {
       <span style="flex:1"></span>
       <button class="act-btn ${hasDraft ? "" : "ai-btn"}" id="mine-draft" data-id="${w.id}" ${busy ? "disabled" : ""} type="button">${hasDraft ? "AI 重新起草" : "AI 起草我的本周周报"}</button>
     </div>
+    ${M.assistant_review ? `<div class="ai-meta" style="padding:6px 0">钉钉助手研判复盘 · ${esc(M.assistant_review)}</div>` : ""}
     ${d.status === "drafting" ? `<div class="mine-body"><div class="ai-meta" style="padding:12px 0">⏳ 正在汇总你本周的提交、Jira、构建和钉钉需求，交给 Claude 起草（${esc(d.started || "")} 开始，约 1~2 分钟）</div></div>` : ""}
     ${d.status === "submitting" && d.progress ? `<div class="mine-body">${progressBox(d.progress)}</div>` : ""}
     ${d.error ? `<div class="mine-body"><div class="ai-box err" style="margin:12px 0">${esc(d.error)}</div></div>` : ""}

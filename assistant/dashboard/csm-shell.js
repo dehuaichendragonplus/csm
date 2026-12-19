@@ -785,6 +785,7 @@
   async function renderProjectsHub(bd, opts = {}) {
     bd.innerHTML = `
       <div class="csm-stack" id="csm-hub-profile"></div>
+      <div class="csm-stack" id="csm-hub-learning"></div>
       <div class="csm-stack" id="csm-hub-identity"></div>
       <div class="csm-card">
         <div class="csm-row">
@@ -799,6 +800,7 @@
     const discBox = bd.querySelector('#csm-hub-discover');
     const togBtn = bd.querySelector('#csm-hub-toggle-disc');
     await renderWorkProfile(bd.querySelector('#csm-hub-profile'));
+    await renderLearning(bd.querySelector('#csm-hub-learning'));
     await renderIdentity(idBox);
     await renderProjects(projBox);
     const onApplied = async () => {
@@ -891,6 +893,40 @@
       watch();
       if (opts.onChange) opts.onChange();
     };
+  }
+
+  // 越用越聪明：本地学习情况（复盘、学到的规则、人物、模块索引）
+  async function renderLearning(box) {
+    const L = await api('/api/learning').catch(() => null);
+    if (!L) { box.innerHTML = ''; return; }
+    const rv = L.review || {};
+    const mods = Object.values(L.modules || {});
+    const rules = L.rules || [];
+    const ruleSig = sig => { const p = String(sig).split('|'); return `${esc(p[0])} · ${esc(p[1] || '')}：「${esc(p.slice(2).join('|'))}」`; };
+    box.innerHTML = `
+      <div class="csm-card">
+        <div class="csm-row"><strong>越用越聪明</strong><span class="csm-muted">${L.updated_at ? '更新于 ' + esc(L.updated_at) : '尚未学习'}</span></div>
+        <div class="csm-muted" style="margin-top:6px">全部在本机计算、不消耗 token：从你的回复、认领/否决、自动执行、处理结果里学习，研判时逐条附上「模块线索」和「相似先例」。</div>
+        <div class="csm-grid" style="margin-top:10px">
+          <div><div class="csm-muted">研判复盘</div><div style="font-size:12px">${esc(rv.text || '数据积累中')}</div></div>
+          <div><div class="csm-muted">已学到的判定先例</div><div>${L.labels || 0} 条（其中自动发现 ${L.implicit || 0} 条）</div></div>
+          <div><div class="csm-muted">处理结果回流</div><div>${L.outcomes || 0} 条需求已关联到提交</div></div>
+          <div><div class="csm-muted">模块归属索引</div><div>${mods.length} 个仓库 · ${mods.reduce((a, m) => a + (m.terms || 0), 0)} 个模块词</div></div>
+        </div>
+        ${L.people_line ? `<div class="csm-muted" style="margin-top:8px">人物：${esc(L.people_line)}</div>` : ''}
+        <div style="margin-top:10px"><strong style="font-size:12px">学到的跳过规则（${rules.filter(r => !r.disabled && !r.stale).length} 条生效）</strong>
+          <div class="csm-muted" style="margin:2px 0 6px">同群同人同模板的消息连续 ${6} 次以上都不是你的，就直接判掉、不再花 token。你认领过一次就自动失效，也可以手动撤销。</div>
+          ${rules.length ? rules.slice(0, 20).map(r => `<div class="csm-repo-line"><span class="csm-muted" style="flex:1">${ruleSig(r.sig)} · ${r.n} 次${r.stale ? ' · 已失效' : ''}</span>
+            ${r.stale ? '' : `<button class="csm-btn${r.disabled ? '' : ' danger'}" data-sig="${esc(r.sig)}" data-act="${r.disabled ? 'enable_rule' : 'disable_rule'}">${r.disabled ? '恢复' : '撤销'}</button>`}</div>`).join('') : '<div class="csm-muted">暂无</div>'}
+        </div>
+      </div>`;
+    box.querySelectorAll('[data-sig]').forEach(b => {
+      b.onclick = async () => {
+        b.disabled = true;
+        await api('/api/learning', { method: 'POST', body: { action: b.dataset.act, sig: b.dataset.sig } }).catch(() => null);
+        await renderLearning(box);
+      };
+    });
   }
 
   // 首次引导第 2 步：安装并登录 claude CLI

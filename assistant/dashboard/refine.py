@@ -17,6 +17,7 @@ import time
 from datetime import datetime, timedelta
 
 import agent
+import learning
 import workprofile
 import platform_compat
 
@@ -65,6 +66,7 @@ def set_me(names):
 PROJECTS = lambda: []
 PROJECT_OF = lambda *t: ""
 OVERRIDES = lambda: {}  # message_id -> True(认领为我的)/False(不是我的)
+CONTEXT = lambda: {}    # 由 server 注入：{"state": state.json, "tasks": [自动执行任务]}
 UI_RE = re.compile(r"psd|psb|figma|效果图|设计稿|换皮|换界面|界面替换|替换界面|ui\s*替换|替换\s*ui|切图|还原.{0,6}界面|界面.{0,6}还原|新界面|改版界面", re.I)
 
 
@@ -176,12 +178,58 @@ def corrections():
     return out
 
 
+def repos_by_project():
+    out = {}
+    for d in workprofile.local_repos():
+        name = os.path.basename(d)
+        if not workprofile.is_work(name, workprofile._path_key(d), PROJECT_OF):
+            continue
+        p = PROJECT_OF(name)
+        if p:
+            out.setdefault(p, []).append(d)
+    return out
+
+
+def my_ids():
+    prof = workprofile.identity.load_profile(workprofile.PROFILE_FILE)
+    return [x.lower() for x in dict.fromkeys([prof.get("git_email"), prof.get("git_name"), *(my_aliases() or _me)]) if x]
+
+
+def learn(force=False):
+    """刷新本地学习结果（隐式反馈、人物、模块、先例、规则、复盘、结果回流），不调用 AI"""
+    try:
+        c = CONTEXT() or {}
+        st = c.get("state") or {}
+        u = workprofile.load_user()
+        mc = workprofile.load_memory_cache()
+        prof = workprofile.identity.load_profile(workprofile.PROFILE_FILE)
+        return learning.refresh({
+            "events": recent_events(days=learning.LOOKBACK_DAYS), "verdicts": dict(verdicts),
+            "overrides": st.get("override") or {}, "handled": st.get("handled") or {},
+            "replies": st.get("replies") or {}, "tasks": c.get("tasks") or [],
+            "me": my_aliases() or _me, "my_ids": my_ids(), "project_of": PROJECT_OF,
+            "repos_by_project": repos_by_project(),
+            "authors": [a for a in (prof.get("git_email"), prof.get("git_name")) if a],
+            "notes": u.get("notes") or "", "distilled_at": str(mc.get("at") or "")}, force=force)
+    except Exception as ex:
+        status["learn_error"] = str(ex)[:200]
+        return learning.snapshot()
+
+
 def profile_text(force=False):
     try:
         return workprofile.get(my_aliases() or _me, PROJECT_OF, PROJECTS(), dict(verdicts), EVENTS,
                                corrections=corrections(), force=force)
     except Exception as ex:
         return f"（工作画像生成失败：{ex}）"
+
+
+def hint_lines(e):
+    try:
+        hs = learning.hints(e, PROJECT_OF(e.get("chat") or "", e.get("content") or ""))
+    except Exception:
+        hs = []
+    return "".join(f"  {h}\n" for h in hs)
 
 
 def build_prompt(batch, context, open_reqs=None, profile=None):
@@ -195,7 +243,7 @@ def build_prompt(batch, context, open_reqs=None, profile=None):
   发送者: {e.get('sender')}
   时间: {e.get('create_time')}
   是否@我: {'是' if e.get('mentioned') else '否'}
-  同会话上文:
+{hint_lines(e)}  同会话上文:
 {ctx or '    （无）'}
   消息原文:
     {clean(e.get('content')).replace(chr(10), chr(10) + '    ')}""")
@@ -205,7 +253,7 @@ def build_prompt(batch, context, open_reqs=None, profile=None):
 {profile if profile is not None else profile_text()}
 
 判定：
-- 先看消息属于哪个项目、要哪个工种做，再对照画像。在{me}负责的项目里、属于{me}工种的判 true，不论是否 @{me}（含机器人播报、玩家反馈）；策划/美术的事、点名别人做的、画像外的项目判 false；拿不准判 false 并给低 confidence。
+- 先看消息属于哪个项目、要哪个工种做，再对照画像；「模块线索」显示这块代码主要是谁写的，「相似先例」是{me}确认过的同类判定，两者优先参考。在{me}负责的项目里、属于{me}工种的判 true，不论是否 @{me}（含机器人播报、玩家反馈）；策划/美术的事、点名别人做的、画像外的项目判 false；拿不准判 false 并给低 confidence。
 - 是需求：要{me}做某事、改某处、出包/提审、修 bug、给东西、确认方案、评估工时，或决策直接落到{me}的工作上。
 - 不是需求：闲聊、纯通知、别人之间的对话、{me}自己发的、无需动作的信息同步、测试通过类反馈、无上下文的纯图片、泛泛提醒、只是抄送{me}。
 - 结合上文理解指代；同一件事的后续消息（含对「已有待处理需求」的补充、追问、范围调整）用 merge_into 指向最早那条 id。
@@ -367,8 +415,21 @@ def loop():
     backoff_until = 0
     while True:
         try:
+            learn()
             cands, context = candidates()
             todo = [e for e in cands if e["message_id"] not in verdicts]
+            skipped = []
+            for e in todo:  # 本地学到的「稳定不是我的」模板直接判，不调 AI
+                sig = learning.rule_for(e)
+                if sig and workprofile.confirmed():
+                    verdicts[e["message_id"]] = {"is_req": False, "confidence": 0.9, "why": "本地学习规则",
+                                                 "auto_rule": sig, "ts": time.time(),
+                                                 "at": datetime.now().strftime("%m-%d %H:%M")}
+                    skipped.append(e["message_id"])
+            if skipped:
+                with lock:
+                    save()
+                todo = [e for e in todo if e["message_id"] not in skipped]
             with lock:
                 status["pending"] = len(todo)
             if first:  # 启动时历史候选只研判、不通知
@@ -398,6 +459,7 @@ def loop():
                         v = res.get(e["message_id"]) or {"is_req": e["rule_req"], "fallback": True,
                                                           "why": "AI 未返回，沿用规则"}
                         v["at"] = now
+                        v["ts"] = time.time()
                         verdicts[e["message_id"]] = v
                     save()
                     status.update(state="ok", msg="", at=now, pending=max(0, len(todo) - len(batch)))

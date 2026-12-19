@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 import agent
 import discovery
 import identity
+import learning
 import platform_compat
 
 DATA_DIR = platform_compat.default_data_dir()
@@ -37,7 +38,7 @@ MEMORY_BUDGET = 22000  # 交给 AI 提炼的记忆原文上限（Windows 命令�
 MEMORY_PER_PROJECT = 2500
 _SKIP_MEM_DIR = ("scratch", "private-tmp", "-tmp-", "spare")
 
-PROMPT_VERSION = "4"  # 提炼提示词变化时改这里，让旧缓存失效
+PROMPT_VERSION = "5"  # 提炼提示词变化时改这里，让旧缓存失效
 PROJECTS_FILE = os.path.join(DATA_DIR, "projects.json")
 
 # 我的分工原则（用户明确给出的，固定写进画像，优先于 AI 从记忆里归纳的说法）
@@ -254,7 +255,7 @@ def memory_source(mems):
     return "\n\n".join(parts)
 
 
-def distill_prompt(me, source, git_stats=""):
+def distill_prompt(me, source, git_stats="", people=""):
     principles = "\n".join(f"- {p}" for p in WORK_PRINCIPLES)
     return f"""根据「{me}」本机 Claude Code 在各工作项目的长期记忆索引和长期 Git 提交统计，提炼{me}的工作职责画像。
 画像会附在每次钉钉消息研判的提示词里，用来判断消息该不该{me}处理，所以必须**精准、极简**：只写工作内容和工作性质，不写过程、经验、坑点、形容词和解释。
@@ -269,20 +270,24 @@ def distill_prompt(me, source, git_stats=""):
 参与：<项目>｜<≤20 字>（每个项目一行）
 偶尔：<项目、项目…>（一行）
 常规：<跨项目职责，顿号分隔，一行>
+人物：<姓名>｜<角色：策划/美术/QA/程序/运营/机器人…>｜<主要项目>（每行一人，只写下面「群聊人物」材料能看出角色的，最多 10 人；没有材料就省略此行）
 
 投入程度综合记忆数量与长期 Git 提交量判断；记忆少但提交多的项目不能放进「偶尔」；对项目的投入是长期的，近期没动不降级。只根据材料写，不编造。
 
 {source}
 
 ## 长期 Git 提交统计（近 2 年）
-{git_stats or "（无）"}"""
+{git_stats or "（无）"}
+
+## 群聊人物（发送者｜常在的群｜消息数/判给我的/我回复的｜消息样例）
+{people or "（暂无）"}"""
 
 
 def _git_projects(git_stats):
     return sorted({l.split("：", 1)[0] for l in (git_stats or "").splitlines() if "：" in l})
 
 
-def redistill_reason(cache, mems, git_projects, now=None):
+def redistill_reason(cache, mems, git_projects, now=None, quality=""):
     """判断是否值得让 AI 重新提炼职责；返回原因（空串表示沿用上次结果）"""
     now = now or time.time()
     if not cache.get("text"):
@@ -296,6 +301,8 @@ def redistill_reason(cache, mems, git_projects, now=None):
     if new_mem or new_git:
         return "出现新的工作项目：" + "、".join(dict.fromkeys(new_mem + new_git))
     changed = sum(1 for m in mems for t in m.get("_mtimes", []) if t > last)
+    if quality and age >= 86400:  # 研判准确率下降：说明画像跟不上实际分工，冷却 1 天即可重提炼
+        return quality
     if age < REDISTILL_MIN_GAP:
         return ""
     if changed >= REDISTILL_MIN_CHANGES:
@@ -313,7 +320,7 @@ def load_memory_cache():
         return {}
 
 
-def memory_digest(me, project_of=None, force=False, git_stats=""):
+def memory_digest(me, project_of=None, force=False, git_stats="", people="", quality=""):
     """从 Claude 记忆提炼的长期职责摘要。只在合适的时机让 AI 重新提炼（见 redistill_reason），其余时候沿用缓存；
     失败时沿用上次结果，再不行退回记忆索引摘录"""
     mems = collect_memories(project_of)
@@ -321,11 +328,11 @@ def memory_digest(me, project_of=None, force=False, git_stats=""):
         return ""
     cache = load_memory_cache()
     gp = _git_projects(git_stats)
-    reason = "手动重新生成" if force else redistill_reason(cache, mems, gp)
+    reason = "手动重新生成" if force else redistill_reason(cache, mems, gp, quality=quality)
     if not reason:
         return cache["text"]
     fp = _fingerprint(mems)
-    ok, text, _, _ = agent.call_claude(distill_prompt("、".join(me or []) or "我", memory_source(mems), git_stats),
+    ok, text, _, _ = agent.call_claude(distill_prompt("、".join(me or []) or "我", memory_source(mems), git_stats, people),
                                        DATA_DIR, tools=False, timeout=240, model="sonnet")
     text = (text or "").strip()
     if ok and text:
@@ -376,7 +383,10 @@ def build(me, project_of, my_projects, verdicts=None, events_file=None, extra_re
         + (f'；例：{"；".join((r.get("long_subjects") or [])[:4])}' if r.get("long_subjects") else "")
         for r in repos if r.get("total"))
     try:
-        mem = memory_digest(me, project_of, force=force_memory, git_stats=git_stats)
+        ls = learning.snapshot()
+        mem = memory_digest(me, project_of, force=force_memory, git_stats=git_stats,
+                            people=learning.people_source(ls.get("people") or []),
+                            quality=learning.quality_drop(ls.get("review")))
     except Exception as ex:
         mem = f"（读取 Claude 记忆失败：{ex}）"
     data = {"memory": mem, "me": me, "inferred_profile": prof.get("inferred_profile") or "", "repos": repos,
@@ -407,8 +417,10 @@ def render(d):
         lines.append("本机有仓库但无我提交：" + "、".join(dict.fromkeys(idle[:12])))
     if d.get("req_by_project"):
         lines.append("已确认需求数：" + "、".join(f"{p} {n}" for p, n in d["req_by_project"][:8]))
-    if d.get("corrections"):
-        lines.append("我的纠正：" + "；".join(c[:50] for c in d["corrections"][-8:]))
+    pl = learning.people_line(learning.snapshot().get("people") or [])
+    if pl:
+        lines.append(pl)
+    # 手动纠正与隐式反馈不再整表列出，研判时按相似度逐条附「相似先例」，省 token 且更贴题
     return "\n".join(lines)
 
 

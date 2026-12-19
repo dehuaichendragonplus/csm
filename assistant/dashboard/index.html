@@ -1075,10 +1075,19 @@ function renderOverview() {
   const showNon = $("#showNonMine").checked;
   const reqs = groupReqs().filter(g => showNon || g.items.some(i => mineSet.has(i.message_id)));
   $("#reqCount").textContent = reqs.length;
+  // AI 拿不准（判为不是我的、但置信度居中）的消息：一键确认，确认结果进先例库，越用越准
+  const asks = (D.requirements || []).filter(r => r.ask && !r.show && r.override == null && !r.handled && isMyProj(r.project) && matchProj(r.project || ""));
+  const askHtml = asks.length ? `<div class="row" style="background:rgba(245,158,11,.06)"><div class="row-main">
+      <div class="row-title"><span class="tag amber">AI 拿不准 · 请你确认 ${asks.length}</span><span class="row-desc" style="margin:0">你的每次确认都会成为以后同类消息的判断先例</span></div>
+      ${asks.slice(0, 5).map(r => `<div class="row-desc" style="display:flex;gap:6px;align-items:center;margin-top:6px">
+        <span style="flex:1;min-width:0">${r.project ? `<span class="tag">${esc(r.project)}</span>` : ''}${esc(r.chat)} · ${esc(r.sender)}：${esc((r.clean_content || '').slice(0, 70))}${(r.ai || {}).why ? ` <span class="mono" style="opacity:.7">（${esc(r.ai.why)}）</span>` : ''}</span>
+        <button class="btn sm ok" onclick="overrideReq('${esc(r.message_id)}',true)">是我的</button>
+        <button class="btn sm ghost" onclick="overrideReq('${esc(r.message_id)}',false)">不是</button></div>`).join("")}
+    </div></div>` : "";
   if (!reqs.length) {
-    $("#reqList").innerHTML = `<div class="empty">暂无待处理的指派需求</div>`;
+    $("#reqList").innerHTML = askHtml + `<div class="empty">暂无待处理的指派需求</div>`;
   } else {
-    $("#reqList").innerHTML = reqs.slice(0, 20).map(g => {
+    $("#reqList").innerHTML = askHtml + reqs.slice(0, 20).map(g => {
       const l = g.lead;
       const ai = l.ai || {};
       const ids = g.items.map(x => x.message_id);
@@ -1092,6 +1101,7 @@ function renderOverview() {
           ${l.project ? `<span class="tag accent">${esc(l.project)}</span>` : ''}
           ${!isMine ? '<span class="tag">非指派</span>' : ''}
           ${ai.priority === 'high' ? '<span class="tag red">高优</span>' : ''}
+          ${g.items.some(i => i.ask && i.override == null) ? '<span class="tag amber" title="AI 置信度不高，请确认是不是你的">待确认</span>' : ''}
           <span>${esc(ai.title || (l.clean_content || '').slice(0, 52))}</span>
         </div>
         <div class="row-desc">${esc(ai.action || ai.summary || (l.clean_content || '').slice(0, 120))}</div>
@@ -1102,6 +1112,7 @@ function renderOverview() {
         <button class="btn sm" onclick='handleReq(${JSON.stringify(ids)})'>桌面</button>
         <button class="btn sm ok" onclick='openReply(${JSON.stringify(ids)})'>回复</button>
         <button class="btn sm ghost" title="标记已处理" onclick='markHandled(${JSON.stringify(ids)},true)'>✓</button>
+        ${g.items.some(i => i.ask && i.override == null) ? `<button class="btn sm ok" title="确认是我的" onclick="overrideReq('${l.message_id}',true)">是我的</button>` : ''}
         <button class="btn sm ghost" title="不是需求" onclick="overrideReq('${l.message_id}',false)">×</button>
       </div></div>`;
     }).join("");

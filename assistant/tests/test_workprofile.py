@@ -103,7 +103,7 @@ class TestProfile(unittest.TestCase):
         self.assertLess(len(txt), 600)
         self.assertIn("MergeX11｜长期主力", txt)
         self.assertIn("不接：策划", txt)
-        self.assertIn("我的纠正：认领为我的", txt)
+        self.assertNotIn("认领为我的", txt)  # 纠正改为按相似度逐条附先例，不再整表进画像
 
     def test_collect_memories(self):
         home = tempfile.mkdtemp()

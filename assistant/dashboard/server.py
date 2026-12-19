@@ -24,6 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import agent
 import refine
+import learning
 import weekly
 import myweekly
 import reply
@@ -298,14 +299,17 @@ def collect_messages():
                 show = bool(v.get("is_req"))
             else:
                 show = rule_ok
-            if not show and not (ai_ok and rule_ok) and mid not in overrides:
+            conf = (v or {}).get("confidence")
+            ask = bool(ai_ok and mid not in overrides and isinstance(conf, (int, float))
+                       and learning.ASK_LOW <= conf <= learning.ASK_HIGH and not (v or {}).get("merge_into"))
+            if not show and not (ai_ok and rule_ok) and mid not in overrides and not ask:
                 continue  # 规则和 AI 都不认为是需求的候选不进列表；规则命中但被 AI 否决的进「AI 判定非需求」
             ai_proj = known.get(((v or {}).get("project") or "").lower(), "")
             e.update(project=ai_proj or project_of(e.get("chat"), e.get("content")),
                      handled=state["handled"].get(mid), when=when, clean_content=clean_req_content(e.get("content", "")),
                      attachments=media.extract_media(e.get("content", "")),
                      reason=rule_reason, rule_req=rule_ok, ai=v if ai_ok else None, show=show,
-                     override=overrides.get(mid),
+                     override=overrides.get(mid), ask=ask,
                      req_root=refine.root_of(mid, verdicts) if ai_ok and v.get("is_req") else mid)
             reqs.append(e)
     reqs.sort(key=lambda r: r["when"], reverse=True)
@@ -865,6 +869,8 @@ class Handler(BaseHTTPRequestHandler):
             }, ensure_ascii=False))
         if path_only == "/api/workprofile":
             return self.send(200, json.dumps(workprofile_payload(), ensure_ascii=False))
+        if path_only == "/api/learning":
+            return self.send(200, json.dumps(learning.payload(), ensure_ascii=False))
         if path_only == "/api/identity":
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             if qs.get("refresh") == ["1"]:
@@ -897,6 +903,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/api/weekly"):
             pl = weekly.payload(WEEKLY_ST, my_projects())
             pl["mine"] = myweekly.payload(WEEKLY_ST, me_name())
+            pl["mine"]["assistant_review"] = (learning.payload().get("review") or {}).get("text") or ""
             pl["readonly_shared"] = True
             return self.send(200, json.dumps(pl, ensure_ascii=False))
         if self.path.startswith("/api/auto/diff"):
@@ -1088,6 +1095,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         body = self._read_json_body()
         path_only = urllib.parse.urlparse(self.path).path
+        if path_only == "/api/learning":
+            act = body.get("action")
+            if act in ("disable_rule", "enable_rule"):
+                ok = learning.set_rule(str(body.get("sig") or ""), act == "disable_rule")
+                return self.send(200 if ok else 400, json.dumps({"ok": ok, **learning.payload()}, ensure_ascii=False))
+            if act == "refresh":
+                refine.learn(force=True)
+                return self.send(200, json.dumps({"ok": True, **learning.payload()}, ensure_ascii=False))
+            return self.send(400, '{"ok":false,"msg":"未知操作"}')
         if path_only == "/api/workprofile":
             ok, msg = workprofile_action(body)
             return self.send(200 if ok else 400, json.dumps({"ok": ok, "msg": msg, **workprofile_payload()},
@@ -1266,7 +1282,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 ov[body.get("id")] = bool(body.get("value"))
             save_json(STATE, st)
-            refine.workprofile.invalidate()  # 纠正记录进画像，后续研判立即参考
+            refine.workprofile.invalidate()
+            threading.Thread(target=refine.learn, args=(True,), daemon=True).start()  # 纠正立即进先例库与规则
             collect_messages()
             return self.send(200, '{"ok":true}')
         if self.path in ("/api/reply/prepare", "/api/reply/draft", "/api/reply/send"):
@@ -1687,9 +1704,8 @@ def reply_api(action, body):
 
 # 归属校验：自主执行只处理明确指派给我的事（手动点按钮也一样），别人的需求一律不碰
 def req_assigned(items):
-    """钉钉需求：AI 判定执行人是我，且至少一条消息明确指向我（单聊 / @我 / 点名 / 引用我）。"""
-    ai_ok = any((i.get("ai") or {}).get("is_req") or i.get("override") is True for i in items)
-    return ai_ok and any(refine.addressed_to_me(i) for i in items)
+    """钉钉需求：AI 按工作画像判定执行人是我，或我手动认领过（不再要求消息必须 @我）。"""
+    return any((i.get("ai") or {}).get("is_req") or i.get("override") is True for i in items)
 
 
 def jira_assigned(key):
@@ -1981,6 +1997,7 @@ def main():
     refine.PROJECTS = my_projects
     refine.PROJECT_OF = project_of
     refine.OVERRIDES = lambda: load_json(STATE, {}).get("override") or {}
+    refine.CONTEXT = lambda: {"state": load_json(STATE, {}), "tasks": list((autorun.S.get("tasks") or {}).values())}
     threading.Thread(target=refine.loop, daemon=True).start()
     threading.Thread(target=weekly.sync_loop, args=(WEEKLY_CFG,), daemon=True).start()
     threading.Thread(target=agent.notify_loop, args=(snapshot, monitor_alive, data_ready), daemon=True).start()
