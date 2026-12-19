@@ -36,6 +36,8 @@
 
   let envState = null;
   let hostState = null;
+  let wpState = null; // 工作画像与首次引导状态（/api/workprofile）
+  let wpPoll = null;
   let lastScan = null;
   let dwsLogUnsub = null;
   let claudeLogUnsub = null;
@@ -45,7 +47,8 @@
     dws: { title: '钉钉账号 (dws)', desc: '需要钉钉本人授权才能读取消息、待办和日程。', btn: '去授权钉钉' },
     jira: { title: 'Jira 账号', desc: '连接 Jira 后可自动同步与跟进分配给你的个人工单。', btn: '去连接 Jira' },
     jenkins: { title: 'Jenkins 个人账号', desc: '当前为只读构建信息模式，如需查看完整日志或触发构建，请配置个人 API Token。', btn: '去授权 Jenkins' },
-    claude: { title: 'Claude AI (claude CLI)', desc: '需要登录 Claude AI 才能启用 AI 任务分析与项目智能归类。', btn: '去授权 Claude AI' }
+    claude: { title: 'Claude AI (claude CLI)', desc: '需要登录 Claude AI 才能启用 AI 任务分析与项目智能归类。', btn: '去授权 Claude AI' },
+    profile: { title: '工作画像', desc: 'AI 研判未开启：先授权 Claude 并确认你的工作画像，助手才会按你的职责自动把消息分给你。', btn: '去完成首次引导' }
   };
 
   function isDismissed(scopeKey) {
@@ -120,6 +123,12 @@
       .csm-auth-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 9px 12px; border-radius: 9px; margin-bottom: 12px; font-size: 12px; border: 1px solid rgba(245,158,11,.35); background: rgba(245,158,11,.10); color: #fde68a; }
       .csm-auth-bar.info { border-color: rgba(56,189,248,.30); background: rgba(14,165,233,.09); color: #bae6fd; }
       .csm-auth-bar-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+      .csm-step { display: flex; gap: 12px; align-items: flex-start; }
+      .csm-step-no { flex: 0 0 26px; height: 26px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; background: rgba(148,163,184,.18); color: var(--ink-2, #cbd5e1); }
+      .csm-step-no.ok { background: rgba(16,185,129,.2); color: #34d399; }
+      .csm-step-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+      .csm-wp-text { background: #05080d; color: #cbd5e1; font-size: 12px; line-height: 1.6; padding: 10px 12px; border-radius: 8px; max-height: 300px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+      .csm-textarea { width: 100%; min-height: 64px; resize: vertical; box-sizing: border-box; background: var(--bg, #0a0d12); color: var(--ink, #eef2f6); border: 1px solid var(--border-strong, rgba(255,255,255,.16)); border-radius: 6px; padding: 6px 8px; font-size: 12px; font-family: inherit; }
       .csm-card-pulse { border-color: var(--accent, #38bdf8) !important; box-shadow: 0 0 0 2px rgba(56,189,248,.35); transition: box-shadow .3s ease, border-color .3s ease; }
       .csm-auth-prompt-ov { position: fixed; inset: 0; background: rgba(6,10,18,.68); display: flex; align-items: center; justify-content: center; z-index: 10020; backdrop-filter: blur(3px); }
       .csm-auth-prompt-box { width: min(440px, calc(100vw - 28px)); background: var(--surface, #11161f); color: var(--ink, #eef2f6); border: 1px solid var(--border-strong, rgba(255,255,255,.16)); border-radius: 12px; padding: 16px 18px; box-shadow: 0 18px 48px rgba(0,0,0,.5); display: flex; flex-direction: column; gap: 10px; }
@@ -154,7 +163,7 @@
         <div class="csm-shell-bd" id="csm-shell-body"></div>
       </div>`;
     document.body.appendChild(ov);
-    ov.querySelector('#csm-shell-close').onclick = () => { clearDwsLogSub(); ov.classList.add('hidden'); };
+    ov.querySelector('#csm-shell-close').onclick = () => { clearDwsLogSub(); stopWpPoll(); ov.classList.add('hidden'); };
     ov.onclick = e => { if (e.target === ov) { clearDwsLogSub(); ov.classList.add('hidden'); } };
     ov.querySelectorAll('.csm-shell-tab').forEach(btn => {
       btn.onclick = () => openTab(btn.dataset.tab);
@@ -183,7 +192,8 @@
       dws: !dwsAuth.authenticated,
       jira: !(envState && envState.jira_configured),
       jenkins: jk.mode !== 'full',
-      claude: !claudeAuth.loggedIn
+      claude: !(claudeAuth.loggedIn || (wpState && wpState.claude && wpState.claude.loggedIn)),
+      profile: !!(wpState && !wpState.confirmed_at)
     };
   }
 
@@ -217,7 +227,7 @@
     if (!envState) return;
     const missing = getMissingAuth();
     const specs = [
-      { viewId: 'view-overview', keys: missing.dws ? [{ key: 'dws', level: 'warn' }] : (missing.jira ? [{ key: 'jira', level: 'info', dismiss: 'overview_jira' }] : []) },
+      { viewId: 'view-overview', keys: missing.dws ? [{ key: 'dws', level: 'warn' }] : missing.profile ? [{ key: 'profile', level: 'warn' }] : (missing.jira ? [{ key: 'jira', level: 'info', dismiss: 'overview_jira' }] : []) },
       { viewId: 'view-engine', keys: missing.claude ? [{ key: 'claude', level: 'warn' }] : [] },
       { viewId: 'view-daily', keys: missing.dws ? [{ key: 'dws', level: 'warn' }] : (missing.jira ? [{ key: 'jira', level: 'info', dismiss: 'daily_jira' }] : []) },
       { viewId: 'view-release', keys: missing.jenkins ? [{ key: 'jenkins', level: 'info', dismiss: 'release_jenkins' }] : [] }
@@ -237,7 +247,7 @@
             <button class="csm-btn primary" data-go-auth="${esc(item.key)}">${esc(meta.btn)}</button>
             ${item.dismiss ? `<button class="csm-btn" data-dismiss="${esc(item.dismiss)}" title="本次会话不再提醒">×</button>` : ''}
           </span>`;
-        bar.querySelector('[data-go-auth]').onclick = () => openTab('auth', { focusCard: item.key });
+        bar.querySelector('[data-go-auth]').onclick = () => item.key === 'profile' ? openOnboarding() : openTab('auth', { focusCard: item.key });
         const dis = bar.querySelector('[data-dismiss]');
         if (dis) dis.onclick = () => { setDismissed(item.dismiss); bar.remove(); };
         view.insertBefore(bar, view.firstChild);
@@ -250,6 +260,7 @@
     if (bridge && bridge.getStatus) {
       hostState = await bridge.getStatus().catch(() => hostState);
     }
+    wpState = await api('/api/workprofile').catch(() => wpState);
     if (envState && envState.jenkins) applyJenkinsMode(envState.jenkins);
     renderViewAuthBanners();
     return envState;
@@ -265,6 +276,8 @@
 
     const ov = ensureShellOverlay();
     ov.classList.remove('hidden');
+    ov.querySelector('.csm-shell-hd h3').textContent = '设置';
+    ov.querySelector('.csm-shell-tabs').style.display = '';
     ov.querySelectorAll('.csm-shell-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === targetTab));
     const bd = ov.querySelector('#csm-shell-body');
     bd.innerHTML = '<div class="csm-muted">正在加载…</div>';
@@ -771,6 +784,7 @@
 
   async function renderProjectsHub(bd, opts = {}) {
     bd.innerHTML = `
+      <div class="csm-stack" id="csm-hub-profile"></div>
       <div class="csm-stack" id="csm-hub-identity"></div>
       <div class="csm-card">
         <div class="csm-row">
@@ -784,6 +798,7 @@
     const projBox = bd.querySelector('#csm-hub-projects');
     const discBox = bd.querySelector('#csm-hub-discover');
     const togBtn = bd.querySelector('#csm-hub-toggle-disc');
+    await renderWorkProfile(bd.querySelector('#csm-hub-profile'));
     await renderIdentity(idBox);
     await renderProjects(projBox);
     const onApplied = async () => {
@@ -806,6 +821,151 @@
         await renderDiscover(discBox, onApplied, true);
       }
     };
+  }
+
+  function stopWpPoll() { if (wpPoll) { clearInterval(wpPoll); wpPoll = null; } }
+
+  async function wpAction(body) {
+    const r = await api('/api/workprofile', { method: 'POST', body }).catch(e => ({ ok: false, msg: String(e && e.message || e) }));
+    if (r && r.claude) wpState = r;
+    return r || { ok: false };
+  }
+
+  // 工作画像卡片：生成 / 查看 / 补充纠正 / 确认（首次引导第 3 步与「项目与身份」页共用）
+  async function renderWorkProfile(box, opts = {}) {
+    stopWpPoll();
+    wpState = await api('/api/workprofile').catch(() => wpState) || {};
+    const st = wpState;
+    const claudeOk = st.claude && st.claude.loggedIn;
+    const hasText = !!st.text;
+    box.innerHTML = `
+      <div class="csm-card">
+        <div class="csm-row">
+          <strong>${opts.onboarding ? '' : '我的工作画像'}</strong>
+          <span class="csm-badge ${st.confirmed_at ? 'ok' : 'warn'}">${st.confirmed_at ? '已确认 · AI 研判已开启' : '未确认 · AI 研判未开启'}</span>
+        </div>
+        <div class="csm-muted" style="margin-top:6px">AI 读取本机 Claude 记忆与各仓库的长期提交，提炼出你负责的项目、工种和分工，用来判断钉钉消息该不该你处理。画像会随工作持续积累：提交统计和你的纠正随时在本地更新；职责只在出现新项目或记忆积累较多时（至少间隔 3 天）才由 AI 重新提炼，以节省 token。个人项目不会纳入；所有数据只在本机读取，提炼时交给你本人的 Claude 账号处理。</div>
+        ${!claudeOk ? '<div class="csm-auth-bar" style="margin:10px 0 0">⚠️ 需要先安装并登录 Claude（claude CLI）才能生成画像。</div>' : ''}
+        <div class="csm-row" style="margin-top:10px;justify-content:flex-start">
+          <button class="csm-btn ${hasText ? '' : 'primary'}" id="csm-wp-gen" ${claudeOk && !st.building ? '' : 'disabled'}>${st.building ? '生成中…' : (hasText ? '重新生成' : '生成工作画像')}</button>
+          <span class="csm-muted" id="csm-wp-meta">${st.building ? '正在读取记忆与仓库并由 AI 提炼，约 1 分钟…' : (st.generated_at ? '生成于 ' + esc(st.generated_at) : '')}${st.confirmed_at ? ' · 确认于 ' + esc(st.confirmed_at) : ''}${st.distilled_at ? ` · 职责由 AI 提炼于 ${esc(st.distilled_at)}${st.distill_reason ? '（' + esc(st.distill_reason) + '）' : ''}` : ''}</span>
+        </div>
+        ${hasText ? `<div class="csm-wp-text" style="margin-top:10px">${esc(st.text)}</div>` : ''}
+        ${st.error ? `<div class="csm-muted" style="color:#f87171;margin-top:6px">${esc(st.error)}</div>` : ''}
+        <div style="margin-top:10px">
+          <div class="csm-muted" style="margin-bottom:4px">补充或纠正（最高优先，一行一条），例如：MergeTM2 也归我负责；JigsawPuzzle1 已不归我</div>
+          <textarea class="csm-textarea" id="csm-wp-notes">${esc(st.notes || '')}</textarea>
+        </div>
+        <div class="csm-row" style="margin-top:8px;justify-content:flex-end">
+          <button class="csm-btn" id="csm-wp-save" ${hasText ? '' : 'disabled'}>保存补充并刷新画像</button>
+          <button class="csm-btn primary" id="csm-wp-confirm" ${hasText && !st.building ? '' : 'disabled'}>${st.confirmed_at ? '重新确认' : '确认画像，开启 AI 研判'}</button>
+        </div>
+        <div class="csm-muted" id="csm-wp-msg" style="margin-top:6px"></div>
+      </div>`;
+    const msg = t => { box.querySelector('#csm-wp-msg').textContent = t || ''; };
+    const notes = () => box.querySelector('#csm-wp-notes').value;
+    const watch = () => {
+      stopWpPoll();
+      wpPoll = setInterval(async () => {
+        if (!document.body.contains(box)) return stopWpPoll();
+        const s2 = await api('/api/workprofile').catch(() => null);
+        if (s2 && !s2.building) { stopWpPoll(); await renderWorkProfile(box, opts); if (opts.onChange) opts.onChange(); }
+      }, 3000);
+    };
+    if (st.building) watch();
+    box.querySelector('#csm-wp-gen').onclick = async () => {
+      const r = await wpAction({ action: 'generate' });
+      if (!r.ok) return msg(r.msg || '生成失败');
+      await renderWorkProfile(box, opts); watch();
+    };
+    box.querySelector('#csm-wp-save').onclick = async () => {
+      await wpAction({ action: 'save', notes: notes() });
+      await renderWorkProfile(box, opts); watch();
+    };
+    box.querySelector('#csm-wp-confirm').onclick = async () => {
+      const r = await wpAction({ action: 'confirm', notes: notes() });
+      if (!r.ok) return msg(r.msg || '确认失败');
+      await refreshEnv();
+      await renderWorkProfile(box, opts);
+      msg(r.msg);
+      watch();
+      if (opts.onChange) opts.onChange();
+    };
+  }
+
+  // 首次引导第 2 步：安装并登录 claude CLI
+  function renderClaudeStep(box, onDone) {
+    const c = (wpState && wpState.claude) || {};
+    box.innerHTML = `
+      <div class="csm-muted">${c.loggedIn ? `已登录${c.email ? '：' + esc(c.email) : ''}${c.orgName ? ' · ' + esc(c.orgName) : ''}` : (c.installed ? '已安装，尚未登录。登录会打开浏览器完成授权。' : '未检测到 claude CLI，需要先安装（依赖 Node.js / npm）。')}</div>
+      <div class="csm-row" style="justify-content:flex-start">
+        ${!c.installed ? '<button class="csm-btn primary" data-cl="install">一键安装 claude</button>' : ''}
+        ${c.installed && !c.loggedIn ? '<button class="csm-btn primary" data-cl="login">登录 Claude 账号</button>' : ''}
+        <button class="csm-btn" data-cl="recheck">重新检测</button>
+      </div>
+      <div class="csm-log" style="display:none"></div>`;
+    const logEl = box.querySelector('.csm-log');
+    const log = t => { logEl.style.display = 'block'; logEl.textContent += t; logEl.scrollTop = logEl.scrollHeight; };
+    const inst = box.querySelector('[data-cl="install"]');
+    if (inst) inst.onclick = async () => {
+      if (!bridge || !bridge.installClaude) return log('请在终端执行：npm i -g @anthropic-ai/claude-code\n然后点「重新检测」。\n');
+      inst.disabled = true; log('正在安装 @anthropic-ai/claude-code…\n');
+      const r = await bridge.installClaude();
+      log((r.output || '') + '\n' + (r.ok ? '安装完成\n' : '安装失败\n'));
+      if (r.ok) onDone();
+      else inst.disabled = false;
+    };
+    const login = box.querySelector('[data-cl="login"]');
+    if (login) login.onclick = async () => {
+      if (!bridge || !bridge.runClaudeLogin) return log('请在终端执行：claude auth login\n完成后点「重新检测」。\n');
+      login.disabled = true; log('启动 Claude 登录，请在浏览器中完成授权…\n');
+      if (claudeLogUnsub) { try { claudeLogUnsub(); } catch (_) {} }
+      if (bridge.onClaudeLoginOutput) claudeLogUnsub = bridge.onClaudeLoginOutput(d => log(d.text || ''));
+      const r = await bridge.runClaudeLogin();
+      if (r && r.ok) { log('\n✅ 登录成功\n'); onDone(); }
+      else { log(`\n❌ 登录未完成：${(r && (r.error || r.output)) || ''}\n`); login.disabled = false; }
+    };
+    box.querySelector('[data-cl="recheck"]').onclick = onDone;
+  }
+
+  // 首次使用引导：钉钉授权 → Claude 授权 → 生成并确认工作画像
+  async function openOnboarding() {
+    clearDwsLogSub();
+    stopWpPoll();
+    const ov = ensureShellOverlay();
+    ov.classList.remove('hidden');
+    ov.querySelector('.csm-shell-hd h3').textContent = '首次使用引导';
+    ov.querySelector('.csm-shell-tabs').style.display = 'none';
+    const bd = ov.querySelector('#csm-shell-body');
+    await refreshEnv();
+    const dwsOk = !!(envState && envState.dws_auth && envState.dws_auth.authenticated);
+    const claudeOk = !!(wpState && wpState.claude && wpState.claude.loggedIn);
+    const done = !!(wpState && wpState.confirmed_at);
+    const step = (no, ok, title, desc, id) => `
+      <div class="csm-card"><div class="csm-step">
+        <div class="csm-step-no ${ok ? 'ok' : ''}">${ok ? '✓' : no}</div>
+        <div class="csm-step-body"><div class="csm-row"><strong>${title}</strong><span class="csm-badge ${ok ? 'ok' : 'warn'}">${ok ? '已完成' : '待完成'}</span></div>
+          <div class="csm-muted">${desc}</div><div id="${id}"></div></div>
+      </div></div>`;
+    bd.innerHTML = `
+      <div class="csm-muted">完成下面三步后，助手会按你的工作职责自动判断哪些钉钉消息该你处理。</div>
+      ${step(1, dwsOk, '授权钉钉账号', '读取你所在群和单聊的消息。', 'csm-ob-dws')}
+      ${step(2, claudeOk, '安装并登录 Claude（claude CLI）', 'AI 研判与画像提炼都由你本人的 Claude 账号完成。', 'csm-ob-claude')}
+      ${step(3, done, '生成并确认工作画像', '确认后才开启 AI 研判；之后可在「设置 › 项目与身份」随时修订。', 'csm-ob-profile')}
+      <div class="csm-row" style="justify-content:flex-end">
+        <button class="csm-btn" id="csm-ob-later">${done ? '完成' : '稍后再说'}</button>
+      </div>`;
+    const dwsBox = bd.querySelector('#csm-ob-dws');
+    if (!dwsOk) {
+      dwsBox.innerHTML = '<button class="csm-btn primary">去授权钉钉</button>';
+      dwsBox.querySelector('button').onclick = () => openTab('auth', { focusCard: 'dws' });
+    }
+    const clBox = bd.querySelector('#csm-ob-claude');
+    if (!claudeOk) renderClaudeStep(clBox, () => openOnboarding());
+    const pfBox = bd.querySelector('#csm-ob-profile');
+    if (claudeOk) await renderWorkProfile(pfBox, { onboarding: true, onChange: () => { if (wpState && wpState.confirmed_at) openOnboarding(); } });
+    else pfBox.innerHTML = '<div class="csm-muted">完成第 2 步后可生成。</div>';
+    bd.querySelector('#csm-ob-later').onclick = () => { stopWpPoll(); clearDwsLogSub(); ov.classList.add('hidden'); };
   }
 
   async function renderIdentity(bd) {
@@ -1112,16 +1272,16 @@
     mountNavButtons();
     const st = await refreshEnv();
     setInterval(refreshEnv, 60000);
-    // 首次未授权 dws 时自动弹出引导；已就绪则保持安静
-    if (st && (!st.cli || !st.cli.python || !st.cli.python.available || !st.dws_auth || !st.dws_auth.authenticated)) {
-      if (!sessionStorage.getItem('csm_onboarding_shown')) {
-        sessionStorage.setItem('csm_onboarding_shown', '1');
-        openTab('setup');
-      }
+    // 首次使用：钉钉未授权、Claude 未登录或工作画像未确认时弹出引导；都已就绪则保持安静
+    const needOnboarding = st && (!st.dws_auth || !st.dws_auth.authenticated || (wpState && !wpState.confirmed_at));
+    if (needOnboarding && !sessionStorage.getItem('csm_onboarding_shown')) {
+      sessionStorage.setItem('csm_onboarding_shown', '1');
+      if (st.cli && st.cli.python && st.cli.python.available === false) openTab('setup', { focusCard: 'python' });
+      else openOnboarding();
     }
   }
 
-  window.CSM_ASSISTANT_SHELL = { openTab, refreshEnv, promptAuth, getMissingAuth, openWeeklyOverlay };
+  window.CSM_ASSISTANT_SHELL = { openTab, refreshEnv, promptAuth, getMissingAuth, openWeeklyOverlay, openOnboarding };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 })();

@@ -863,6 +863,8 @@ class Handler(BaseHTTPRequestHandler):
                 "jenkins": jenkins.probe_permissions(),
                 "data_dir": DATA_DIR,
             }, ensure_ascii=False))
+        if path_only == "/api/workprofile":
+            return self.send(200, json.dumps(workprofile_payload(), ensure_ascii=False))
         if path_only == "/api/identity":
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             if qs.get("refresh") == ["1"]:
@@ -1086,6 +1088,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         body = self._read_json_body()
         path_only = urllib.parse.urlparse(self.path).path
+        if path_only == "/api/workprofile":
+            ok, msg = workprofile_action(body)
+            return self.send(200 if ok else 400, json.dumps({"ok": ok, "msg": msg, **workprofile_payload()},
+                                                            ensure_ascii=False))
         if path_only == "/api/identity":
             prof = identity.load_profile(PROFILE)
             if body.get("clear") == "dws":
@@ -1465,6 +1471,73 @@ def my_projects():
 
 WEEKLY_CFG = {**weekly.DEFAULT_CFG, **CFG.get("weekly", {})}
 WEEKLY_ST = weekly.load_state([])
+
+
+_wp_job = {"building": False, "error": "", "started_at": ""}
+
+
+def workprofile_payload():
+    u = refine.workprofile.load_user()
+    snap = refine.workprofile.snapshot()
+    mc = refine.workprofile.load_memory_cache()
+    return {"claude": agent.claude_status(), "confirmed_at": u.get("confirmed_at") or "",
+            "notes": u.get("notes") or "", "text": snap.get("text") or "",
+            "generated_at": datetime.fromtimestamp(snap["at"]).strftime("%Y-%m-%d %H:%M") if snap.get("at") else "",
+            "building": _wp_job["building"], "error": _wp_job["error"], "ai_status": refine.snapshot()[1],
+            "distilled_at": datetime.fromtimestamp(mc["at"]).strftime("%Y-%m-%d %H:%M") if mc.get("at") else "",
+            "distill_reason": mc.get("reason") or ""}
+
+
+def _build_workprofile(deep=True):
+    try:
+        if deep:
+            refine.profile_text(force=True)  # 重新读记忆并让 AI 提炼
+        else:
+            refine.workprofile.invalidate()
+            refine.profile_text()  # 只重算仓库统计、补充说明等，沿用已提炼的记忆
+        _wp_job["error"] = ""
+    except Exception as ex:
+        _wp_job["error"] = str(ex)[:300]
+    finally:
+        _wp_job["building"] = False
+
+
+def _kick_refresh():
+    """本地重算画像（仓库统计、补充说明、纠正记录），沿用已提炼的记忆，不调用 AI"""
+    if not _wp_job["building"]:
+        _wp_job.update(building=True, error="")
+        threading.Thread(target=_build_workprofile, args=(False,), daemon=True).start()
+
+
+def workprofile_action(body):
+    act = body.get("action")
+    wp = refine.workprofile
+    if act == "refresh":
+        _kick_refresh()
+        return True, "正在刷新画像"
+    if act == "generate":
+        st = agent.claude_status()
+        if not st.get("loggedIn"):
+            return False, "请先安装并登录 Claude（claude CLI），画像需要 AI 读取本机记忆与仓库后提炼"
+        if not _wp_job["building"]:
+            _wp_job.update(building=True, error="", started_at=datetime.now().strftime("%H:%M:%S"))
+            threading.Thread(target=_build_workprofile, daemon=True).start()
+        return True, "正在生成工作画像（读取本机 Claude 记忆与仓库提交，约 1 分钟）"
+    if act == "save":
+        wp.save_user(notes=str(body.get("notes") or "")[:4000])
+        _kick_refresh()
+        return True, "已保存补充说明"
+    if act == "confirm":
+        if not wp.snapshot().get("text"):
+            return False, "请先生成工作画像"
+        wp.save_user(notes=str(body.get("notes", wp.load_user().get("notes") or ""))[:4000],
+                     confirmed_at=datetime.now().strftime("%Y-%m-%d %H:%M"))
+        _kick_refresh()
+        return True, "已确认工作画像，AI 研判已开启"
+    if act == "reset":
+        wp.save_user(confirmed_at="")
+        return True, "已重置，将重新走首次引导"
+    return False, "未知操作"
 
 
 def start_agent(ids):

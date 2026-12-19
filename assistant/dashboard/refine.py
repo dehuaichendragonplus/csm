@@ -176,9 +176,10 @@ def corrections():
     return out
 
 
-def profile_text():
+def profile_text(force=False):
     try:
-        return workprofile.get(my_aliases() or _me, PROJECT_OF, PROJECTS(), dict(verdicts), EVENTS, corrections=corrections())
+        return workprofile.get(my_aliases() or _me, PROJECT_OF, PROJECTS(), dict(verdicts), EVENTS,
+                               corrections=corrections(), force=force)
     except Exception as ex:
         return f"（工作画像生成失败：{ex}）"
 
@@ -194,31 +195,20 @@ def build_prompt(batch, context, open_reqs=None, profile=None):
   发送者: {e.get('sender')}
   时间: {e.get('create_time')}
   是否@我: {'是' if e.get('mentioned') else '否'}
-  规则提示: {e.get('rule_reason') or ''}
   同会话上文:
 {ctx or '    （无）'}
   消息原文:
     {clean(e.get('content')).replace(chr(10), chr(10) + '    ')}""")
-    return f"""你在帮「{me}」筛选钉钉消息。{me}正在跟进多个项目的日常协作任务（需求、问题修复、配置、资源、出包、排期等）。
-判断下面每条消息是否是**需要{me}本人去处理/跟进/回复确认的工作需求**，并把真正的需求提炼出来。
+    return f"""判断下面每条钉钉消息是否是需要「{me}」本人处理/跟进/回复确认的工作，并提炼需求。
 
-{me}的工作画像（从{me}本机 Claude 记忆里的长期工作内容、本机仓库与近期提交、近期确认过的需求、常参与的会话自动汇总）：
+{me}的工作画像：
 {profile if profile is not None else profile_text()}
 
-判定归属的方法：
-- 不要只看有没有 @{me}。先判断这件事要哪类工作来做（程序改代码/排查 bug、配表、美术资源、出包、运营、策划、QA…），再看它属于哪个项目，最后对照上面的工作画像：记忆显示{me}长期负责这个项目/这类工作，或{me}近期在这个项目提交、处理过同类需求，就是{me}的。{me}对项目的工作是长期持续的：以长期投入（记忆积累、长期提交、累计处理过的需求）为主要依据，近期提交只作补充；近期没提交不代表不归{me}。
-- 群里没 @人的消息、机器人播报（玩家反馈的故障、线上报错、构建/导表失败等）也按此判断：落在{me}正在开发的项目和{me}的工作类型里、需要有人动手排查处理的，判 is_req=true，并在 why 里写明依据（如「MergeX11 近期在提交代码，玩家报的是程序问题」）。
-- 按画像里「我的分工原则」：项目内属于{me}工种的事主动接；策划、美术负责的事不接（除非点名要{me}做程序侧配合）；个人项目不相关。
-- 明确 @ 或点名了别人去做、或属于{me}画像之外的工种/项目的，判 false。与画像只沾边、拿不准时判 false，confidence 给低值。
-- 「规则提示」只是关键词规则的粗判，仅供参考，不要被它左右。
-
-判定标准：
-- 是需求：有人要{me}做某事、改某处、出包/提审/部署、修 bug、给东西、确认方案、评估工时；或项目决策直接落到{me}的工作上（如「去掉 SDK 重新提审」）。
-- 不是需求：闲聊、通知/播报、别人之间的对话（没让{me}做事）、{me}自己发出的请求、仅是信息同步且无需{me}动作、测试通过之类的结果反馈、纯图片无上下文。
-- 结合同会话上文理解指代（如「那就这个吧」）。同一件事的多条消息，后面的用 merge_into 指向最早那条的 id。
-- {me}负责这些项目的 UI 换皮：{"、".join(PROJECTS() or []) or "（无）"}。这些项目里凡是「按 PSD/PSB/效果图/设计稿 换界面、替换 UI、还原新界面、美术给了切图要上」的消息，即使没 @{me}、没点名，也算{me}的需求（is_req=true），todo 写清是哪个界面、素材在哪。单纯讨论美术风格、美术之间对稿不算。
-- 如果某条消息是下面「已有的待处理需求」中某一条的补充、追问、范围调整或决策，**且仍然是要{me}去做的**，is_req 设为 true，merge_into 填那条需求的 id。
-- 动作的执行人必须是{me}：群里的泛泛提醒（「记得…」「大家注意…」）、明显是让别人做的事、{me}只是被抄送知会的，一律 is_req=false。
+判定：
+- 先看消息属于哪个项目、要哪个工种做，再对照画像。在{me}负责的项目里、属于{me}工种的判 true，不论是否 @{me}（含机器人播报、玩家反馈）；策划/美术的事、点名别人做的、画像外的项目判 false；拿不准判 false 并给低 confidence。
+- 是需求：要{me}做某事、改某处、出包/提审、修 bug、给东西、确认方案、评估工时，或决策直接落到{me}的工作上。
+- 不是需求：闲聊、纯通知、别人之间的对话、{me}自己发的、无需动作的信息同步、测试通过类反馈、无上下文的纯图片、泛泛提醒、只是抄送{me}。
+- 结合上文理解指代；同一件事的后续消息（含对「已有待处理需求」的补充、追问、范围调整）用 merge_into 指向最早那条 id。
 
 只输出一个 JSON 数组，不要任何其他文字。每条消息一个对象：
 {{"id": "...", "is_req": true/false, "confidence": 0~1,
@@ -230,7 +220,7 @@ def build_prompt(batch, context, open_reqs=None, profile=None):
   "due": "截止时间（原文有才填，否则空）",
   "merge_into": "同一件事中更早那条的 id，没有就空",
   "owner": "这件事该谁去做（人名）",
-  "why": "≤15 字判定理由"}}
+  "why": "≤15 字判定依据"}}
 is_req 为 false 时 title/summary/todo 可留空。
 
 已有的待处理需求（近 3 天，可作为 merge_into 目标）：
@@ -384,6 +374,15 @@ def loop():
             if first:  # 启动时历史候选只研判、不通知
                 notified |= {e["message_id"] for e in cands}
                 first = False
+            if not workprofile.confirmed():  # 首次引导未完成：不做 AI 研判，只按规则兜底提醒
+                with lock:
+                    status.update(state="need_profile", msg="请先完成首次引导：授权 Claude 并确认工作画像")
+                for e in cands:
+                    if e["rule_req"] and e["message_id"] not in notified:
+                        notify_req(e)
+                        notified.add(e["message_id"])
+                time.sleep(20)
+                continue
             if todo and time.time() >= backoff_until:
                 batch = sorted(todo, key=lambda e: e.get("create_time") or "")[:BATCH]
                 with lock:

@@ -148,6 +148,20 @@ def friendly_error(msg):
     return msg
 
 
+def claude_status(timeout=15):
+    """本机 claude CLI 安装与登录状态：{installed, loggedIn, email, orgName, error}"""
+    claude_bin = platform_compat.find_executable("claude")
+    if not claude_bin:
+        return {"installed": False, "loggedIn": False, "error": "未检测到本机 claude CLI"}
+    try:
+        p = platform_compat.run_utf8([claude_bin, "auth", "status"], timeout=timeout, env=child_env())
+        d = json.loads(p.stdout or "{}")
+    except Exception as ex:
+        return {"installed": True, "loggedIn": False, "error": str(ex)[:200]}
+    return {"installed": True, "loggedIn": bool(d.get("loggedIn")), "email": d.get("email") or "",
+            "orgName": d.get("orgName") or "", "error": ""}
+
+
 def call_claude(prompt, cwd, tools=True, timeout=900, model=None):
     """返回 (ok, text, session_id, cost)"""
     claude_bin = platform_compat.find_executable("claude")

@@ -38,7 +38,54 @@ class TestCandidates(unittest.TestCase):
         self.assertFalse(refine.rule_eval(_ev("https://example.com/a"))[2])
 
 
+class TestRedistill(unittest.TestCase):
+    """AI 重新提炼只在合适时机触发，避免频繁消耗 token"""
+    NOW = 1_800_000_000
+    DAY = 86400
+
+    def _cache(self, days_ago, **kw):
+        return {"text": "x", "version": workprofile.PROMPT_VERSION, "at": self.NOW - days_ago * self.DAY,
+                "mem_projects": ["MergeX11"], "git_projects": ["MergeX11"], **kw}
+
+    def _mems(self, changed_days_ago):
+        return [{"name": "MergeX11", "_mtimes": [self.NOW - d * self.DAY for d in changed_days_ago]}]
+
+    def r(self, cache, mems, git=("MergeX11",)):
+        return workprofile.redistill_reason(cache, mems, list(git), now=self.NOW)
+
+    def test_first_time(self):
+        self.assertEqual(self.r({}, self._mems([])), "首次生成")
+
+    def test_no_change_never_redistills(self):
+        self.assertEqual(self.r(self._cache(60), self._mems([90])), "")
+
+    def test_cooldown_blocks_many_changes(self):
+        self.assertEqual(self.r(self._cache(1), self._mems([0.5] * 30)), "")
+
+    def test_new_project_bypasses_cooldown(self):
+        self.assertIn("RoomMatch2", self.r(self._cache(0.1), self._mems([]), git=("MergeX11", "RoomMatch2")))
+
+    def test_enough_changes_after_cooldown(self):
+        self.assertIn("12 条", self.r(self._cache(4), self._mems([1] * 12)))
+
+    def test_few_changes_wait_until_max_age(self):
+        self.assertEqual(self.r(self._cache(5), self._mems([1, 2])), "")
+        self.assertIn("超过 14 天", self.r(self._cache(15), self._mems([1, 2])))
+
+    def test_prompt_upgrade(self):
+        self.assertEqual(self.r(self._cache(1, version="old"), self._mems([])), "提炼规则升级")
+
+
 class TestProfile(unittest.TestCase):
+    def test_notes_and_confirm(self):
+        workprofile.save_user(notes="MergeTM2 也归我", confirmed_at="")
+        self.assertFalse(workprofile.confirmed())
+        txt = workprofile.render({"me": [], "repos": [], "memory": ""})
+        self.assertIn("本人补充（最高优先）：MergeTM2 也归我", txt)
+        workprofile.save_user(confirmed_at="2026-12-20 10:00")
+        self.assertTrue(workprofile.confirmed())
+        workprofile.save_user(notes="", confirmed_at="")
+
     def test_render(self):
         txt = workprofile.render({
             "me": ["陈德怀"], "inferred_profile": "偏代码开发", "my_projects": ["MergeX11"],
@@ -50,13 +97,13 @@ class TestProfile(unittest.TestCase):
                        "topics": [], "long_subjects": [], "mine": 0, "subjects": [], "last_any": "2026-05-08"}],
             "recent_reqs": ["RoomMatch2：去 SDK 提审"], "my_chats": [("RoomMatch2", 5)],
             "corrections": ["认领为我的：[MergeX11] 工具人小龙：玩家反馈 · 游戏故障"]})
-        self.assertIn("RoomMatch2（项目 RoomMatch2）：共 120 次提交，2025-06 至 2026-12，活跃 14 个月", txt)
-        self.assertIn("常做模块：ios_check", txt)
-        self.assertIn("没有我的提交：NewDragonSDK(2026-05-08)", txt)
+        self.assertIn("近2年提交：RoomMatch2 120次/14月", txt)
+        self.assertIn("无我提交：NewDragonSDK", txt)
+        self.assertNotIn("fix: 修复", txt)  # 提交说明只用于提炼，不进研判画像
+        self.assertLess(len(txt), 600)
         self.assertIn("MergeX11｜长期主力", txt)
-        self.assertIn("手动纠正", txt)
-        self.assertIn("策划负责的部分", txt)  # 分工原则固定写进画像
-        self.assertIn("认领为我的", txt)
+        self.assertIn("不接：策划", txt)
+        self.assertIn("我的纠正：认领为我的", txt)
 
     def test_collect_memories(self):
         home = tempfile.mkdtemp()
@@ -82,7 +129,7 @@ class TestProfile(unittest.TestCase):
         p = refine.build_prompt([_ev(FAULT, message_id="m1", create_time="2026-12-20 02:22:01")],
                                 {"m1": []}, [], profile="- 画像占位XYZ")
         self.assertIn("画像占位XYZ", p)
-        self.assertIn("不要只看有没有 @陈德怀", p)
+        self.assertIn("不论是否 @陈德怀", p)
 
 
 if __name__ == "__main__":

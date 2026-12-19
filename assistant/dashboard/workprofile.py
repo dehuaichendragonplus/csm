@@ -29,23 +29,27 @@ MAX_REPOS = 30
 MAX_SUBJECTS = 6
 
 MEMORY_CACHE = os.path.join(DATA_DIR, "memory_digest.json")
-MEMORY_MAX_AGE = 24 * 3600
+# AI 重新提炼职责的时机（提炼要花 token，不频繁做；本地统计每 30 分钟重算，不花 token）
+REDISTILL_MIN_GAP = 3 * 86400     # 两次自动提炼至少间隔 3 天（出现新工作项目除外）
+REDISTILL_MIN_CHANGES = 10        # 自上次提炼后新增/修改的记忆达到这么多条才值得重提炼
+REDISTILL_MAX_AGE = 14 * 86400    # 超过两周且有任何变化，兜底重提炼一次
 MEMORY_BUDGET = 22000  # 交给 AI 提炼的记忆原文上限（Windows 命令行长度有限）
 MEMORY_PER_PROJECT = 2500
 _SKIP_MEM_DIR = ("scratch", "private-tmp", "-tmp-", "spare")
 
-PROMPT_VERSION = "3"  # 提炼提示词变化时改这里，让旧缓存失效
+PROMPT_VERSION = "4"  # 提炼提示词变化时改这里，让旧缓存失效
 PROJECTS_FILE = os.path.join(DATA_DIR, "projects.json")
 
 # 我的分工原则（用户明确给出的，固定写进画像，优先于 AI 从记忆里归纳的说法）
 WORK_PRINCIPLES = [
-    "项目内属于我负责的部分（程序/工程/工具链/打包发版/技术排查等），即使群里没 @我、是机器人播报或玩家反馈，也要主动接。",
-    "策划负责的部分（数值、玩法与关卡设计、活动排期与配置决策）和美术负责的部分（出图、动效、美术资源制作）不需要我主动接，除非明确点名要我做程序侧的配合。",
-    "只考虑工作项目，个人项目与工作无关。",
+    "主动接：我负责项目内的程序/工程/工具链/打包发版/技术排查，含未@我的群消息、机器人播报、玩家反馈",
+    "不接：策划（数值、玩法关卡设计、活动排期配置）与美术（出图、动效、资源制作）的事，除非点名要我做程序配合",
 ]
 
+USER_FILE = os.path.join(DATA_DIR, "workprofile.json")  # 本人确认状态与手动补充说明
+
 _lock = threading.Lock()
-_cache = {"at": 0.0, "text": "", "data": None}
+_cache = {"at": 0.0, "text": "", "data": None, "stale": False}
 
 
 def _git(args, cwd, timeout=20):
@@ -91,6 +95,31 @@ def is_work(name, path_key, project_of=None):
     if project_of and (project_of(name or "") or project_of(path_key or "")):
         return True
     return any(path_key and path_key.lower().startswith(_path_key(r).lower() + "-") for r in work_roots())
+
+
+def load_user():
+    try:
+        with open(USER_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_user(**kw):
+    d = load_user()
+    d.update(kw)
+    tmp = USER_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, USER_FILE)
+    invalidate()
+    return d
+
+
+def confirmed():
+    """首次引导是否完成：本人确认过工作画像"""
+    return bool(load_user().get("confirmed_at"))
 
 
 def local_repos(extra=None):
@@ -195,7 +224,8 @@ def collect_memories(project_of=None):
         out.append({"key": key, "name": proj or name, "project": proj, "files": len(files),
                     "last": datetime.fromtimestamp(max(mtimes.values())).strftime("%Y-%m-%d"),
                     "recent30": sum(1 for v in mtimes.values() if time.time() - v < 30 * 86400),
-                    "index": index.strip(), "user": users, "_mt": max(mtimes.values())})
+                    "index": index.strip(), "user": users, "_mt": max(mtimes.values()),
+                    "_mtimes": sorted(mtimes.values())})
     out.sort(key=lambda m: m["_mt"], reverse=True)
     return out
 
@@ -226,19 +256,21 @@ def memory_source(mems):
 
 def distill_prompt(me, source, git_stats=""):
     principles = "\n".join(f"- {p}" for p in WORK_PRINCIPLES)
-    return f"""下面是「{me}」本机 Claude Code 在各个工作项目里积累的长期记忆索引（每行一条：标题 — 要点），以及每个项目记忆的数量和最近更新时间；后面附{me}在各仓库的长期 Git 提交统计。
-请据此提炼出{me}的**工作职责画像**，供另一个 AI 判断钉钉群消息是不是该{me}处理。
+    return f"""根据「{me}」本机 Claude Code 在各工作项目的长期记忆索引和长期 Git 提交统计，提炼{me}的工作职责画像。
+画像会附在每次钉钉消息研判的提示词里，用来判断消息该不该{me}处理，所以必须**精准、极简**：只写工作内容和工作性质，不写过程、经验、坑点、形容词和解释。
 
-{me}本人明确的分工原则（以此为准，画像里不要写出与之矛盾的说法，例如「只处理明确指派的」）：
+{me}的分工原则（以此为准，不得写出矛盾的说法）：
 {principles}
 
-输出纯文本，不超过 1200 字，格式：
-- 角色与工种：{me}主要做什么（程序/客户端/工具/出包发版/配表/美术接入…），不做什么
-- 按项目列出：项目名｜{me}在该项目长期负责的方向和模块｜投入程度（综合记忆积累与长期 Git 提交量：长期主力/参与较多/偶尔；记忆少但提交多的项目不能判成「偶尔」）
-  注意：{me}对一个项目的工作是长期持续的，记忆多但最近没更新的项目依然算{me}负责，不要因为近期没动就降级为「曾经」
-- 跨项目的常规职责（如发版出包、去 SDK 提审、工具链、自动化测试…）
+严格按下面格式输出纯文本（不要标题、不要 markdown 粗体、不要前后说明），总长不超过 350 字：
+工种：<一句话，如「Unity 客户端程序，兼打包发版与工具链」>
+不做：<一句话>
+主力：<项目>｜<负责的模块/方向，≤20 字>（每个项目一行）
+参与：<项目>｜<≤20 字>（每个项目一行）
+偶尔：<项目、项目…>（一行）
+常规：<跨项目职责，顿号分隔，一行>
 
-只根据下面的材料写，不要编造；只写工作项目。
+投入程度综合记忆数量与长期 Git 提交量判断；记忆少但提交多的项目不能放进「偶尔」；对项目的投入是长期的，近期没动不降级。只根据材料写，不编造。
 
 {source}
 
@@ -246,19 +278,53 @@ def distill_prompt(me, source, git_stats=""):
 {git_stats or "（无）"}"""
 
 
+def _git_projects(git_stats):
+    return sorted({l.split("：", 1)[0] for l in (git_stats or "").splitlines() if "：" in l})
+
+
+def redistill_reason(cache, mems, git_projects, now=None):
+    """判断是否值得让 AI 重新提炼职责；返回原因（空串表示沿用上次结果）"""
+    now = now or time.time()
+    if not cache.get("text"):
+        return "首次生成"
+    if cache.get("version") != PROMPT_VERSION:
+        return "提炼规则升级"
+    last = cache.get("at", 0)
+    age = now - last
+    new_mem = sorted({m["name"] for m in mems} - set(cache.get("mem_projects") or []))
+    new_git = sorted(set(git_projects) - set(cache.get("git_projects") or []))
+    if new_mem or new_git:
+        return "出现新的工作项目：" + "、".join(dict.fromkeys(new_mem + new_git))
+    changed = sum(1 for m in mems for t in m.get("_mtimes", []) if t > last)
+    if age < REDISTILL_MIN_GAP:
+        return ""
+    if changed >= REDISTILL_MIN_CHANGES:
+        return f"记忆累计新增/更新 {changed} 条"
+    if age >= REDISTILL_MAX_AGE and changed:
+        return f"距上次提炼已超过 {REDISTILL_MAX_AGE // 86400} 天（期间记忆更新 {changed} 条）"
+    return ""
+
+
+def load_memory_cache():
+    try:
+        with open(MEMORY_CACHE, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
 def memory_digest(me, project_of=None, force=False, git_stats=""):
-    """从 Claude 记忆提炼的长期职责摘要；记忆有变化或超过一天才重新提炼，失败时退回记忆索引摘录"""
+    """从 Claude 记忆提炼的长期职责摘要。只在合适的时机让 AI 重新提炼（见 redistill_reason），其余时候沿用缓存；
+    失败时沿用上次结果，再不行退回记忆索引摘录"""
     mems = collect_memories(project_of)
     if not mems:
         return ""
-    fp = _fingerprint(mems)  # Git 统计只影响提炼内容，不单独触发重算（每天也会刷新一次）
-    try:
-        with open(MEMORY_CACHE, encoding="utf-8") as f:
-            cache = json.load(f)
-    except Exception:
-        cache = {}
-    if not force and cache.get("fp") == fp and time.time() - cache.get("at", 0) < MEMORY_MAX_AGE and cache.get("text"):
+    cache = load_memory_cache()
+    gp = _git_projects(git_stats)
+    reason = "手动重新生成" if force else redistill_reason(cache, mems, gp)
+    if not reason:
         return cache["text"]
+    fp = _fingerprint(mems)
     ok, text, _, _ = agent.call_claude(distill_prompt("、".join(me or []) or "我", memory_source(mems), git_stats),
                                        DATA_DIR, tools=False, timeout=240, model="sonnet")
     text = (text or "").strip()
@@ -266,7 +332,9 @@ def memory_digest(me, project_of=None, force=False, git_stats=""):
         try:
             tmp = MEMORY_CACHE + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"fp": fp, "at": time.time(), "text": text}, f, ensure_ascii=False)
+                json.dump({"fp": fp, "at": time.time(), "text": text, "version": PROMPT_VERSION, "reason": reason,
+                           "mem_projects": sorted({m["name"] for m in mems}), "git_projects": gp},
+                          f, ensure_ascii=False)
             os.replace(tmp, MEMORY_CACHE)
         except OSError:
             pass
@@ -276,7 +344,8 @@ def memory_digest(me, project_of=None, force=False, git_stats=""):
     return "\n".join(f'{m["name"]}：{m["files"]} 条记忆，最近 {m["last"]}' for m in mems[:15])
 
 
-def build(me, project_of, my_projects, verdicts=None, events_file=None, extra_repos=None, corrections=None):
+def build(me, project_of, my_projects, verdicts=None, events_file=None, extra_repos=None, corrections=None,
+          force_memory=False):
     """返回 (画像文本, 结构化数据)"""
     prof = identity.load_profile(PROFILE_FILE)
     authors = [a for a in dict.fromkeys([prof.get("git_email"), prof.get("git_name"), *(me or [])]) if a]
@@ -301,10 +370,13 @@ def build(me, project_of, my_projects, verdicts=None, events_file=None, extra_re
         if e.get("sender") and e.get("sender") in (me or []) and e.get("chat"):
             chats[e["chat"]] += 1
 
-    git_stats = "\n".join(f'{r["name"]}：{r["total"]} 次，{r["first"][:7]}~{r["my_last"][:7]}，活跃 {r["months"]} 个月'
-                          for r in repos if r.get("total"))
+    git_stats = "\n".join(
+        f'{r["name"]}：{r["total"]} 次，{r["first"][:7]}~{r["my_last"][:7]}，活跃 {r["months"]} 个月'
+        + (f'；模块：{"、".join(r["topics"])}' if r.get("topics") else "")
+        + (f'；例：{"；".join((r.get("long_subjects") or [])[:4])}' if r.get("long_subjects") else "")
+        for r in repos if r.get("total"))
     try:
-        mem = memory_digest(me, project_of, git_stats=git_stats)
+        mem = memory_digest(me, project_of, force=force_memory, git_stats=git_stats)
     except Exception as ex:
         mem = f"（读取 Claude 记忆失败：{ex}）"
     data = {"memory": mem, "me": me, "inferred_profile": prof.get("inferred_profile") or "", "repos": repos,
@@ -314,60 +386,61 @@ def build(me, project_of, my_projects, verdicts=None, events_file=None, extra_re
 
 
 def render(d):
-    lines = ["- 我的分工原则（本人明确给出，优先于下面归纳的内容）："] + [f"  · {p}" for p in WORK_PRINCIPLES]
-    lines += [f'- 我：{"、".join(d["me"] or []) or "（未知）"}' +
-             (f'；自评/推断的工作类型：{d["inferred_profile"]}' if d.get("inferred_profile") else "")]
+    """研判用的精简画像：原则 + 本人补充 + 提炼出的职责 + 量化投入 + 纠正记录。细节只在提炼阶段使用。"""
+    lines = [f"分工原则：{p}" for p in WORK_PRINCIPLES]
+    notes = (load_user().get("notes") or "").strip()
+    if notes:
+        lines.append("本人补充（最高优先）：" + "；".join(l.strip() for l in notes.splitlines() if l.strip()))
     if d.get("memory"):
-        lines.append("- 从我本机 Claude 记忆提炼的长期职责（反映我平时一直在做什么，和近期提交同等重要）：")
-        lines += ["  " + l for l in d["memory"].splitlines() if l.strip()]
-    if d.get("my_projects"):
-        lines.append(f'- 助手里关注的项目：{"、".join(d["my_projects"])}（仅表示关注，不代表都由我负责）')
-    active = [r for r in d["repos"] if r.get("total")]
-    idle = [r for r in d["repos"] if not r.get("total")]
-    if active:
-        lines.append(f"- 我在本机仓库的长期投入（近 {LONG_DAYS // 365} 年，按投入量排序；长期投入多的项目即使最近没提交也仍是我的）：")
-        for r in active:
-            line = (f'  · {r["name"]}' + (f'（项目 {r["project"]}）' if r["project"] else "") +
-                    f'：共 {r["total"]} 次提交，{r["first"][:7]} 至 {r["my_last"][:7]}，活跃 {r["months"]} 个月')
-            if r.get("topics"):
-                line += f'；常做模块：{"、".join(r["topics"])}'
-            line += f'；近 {DAYS} 天 {r["mine"]} 次'
-            subj = "；".join(r["subjects"][:3] or r.get("long_subjects", [])[:4])
-            if subj:
-                line += f"。例：{subj}"
-            lines.append(line)
+        lines += [l.strip() for l in d["memory"].splitlines() if l.strip()]
+    agg = {}
+    for r in d["repos"]:  # 同一项目的多个仓库合并统计
+        if r.get("total"):
+            k = r["project"] or r["name"]
+            t, m = agg.get(k, (0, 0))
+            agg[k] = (t + r["total"], max(m, r["months"]))
+    if agg:
+        lines.append(f"近{LONG_DAYS // 365}年提交：" + "、".join(
+            f"{k} {t}次/{m}月" for k, (t, m) in sorted(agg.items(), key=lambda kv: -kv[1][0])[:10]))
+    idle = [r["project"] or r["name"] for r in d["repos"] if not r.get("total")]
     if idle:
-        lines.append(f"- 本机还有这些仓库，近 {LONG_DAYS // 365} 年没有我的提交：" +
-                     "、".join(f'{r["name"]}({r["last_any"] or "?"})' for r in idle[:20]))
-    if not d["repos"]:
-        lines.append("- 本机没有发现 git 仓库")
+        lines.append("本机有仓库但无我提交：" + "、".join(dict.fromkeys(idle[:12])))
     if d.get("req_by_project"):
-        lines.append("- 助手累计确认为我的需求（按项目）：" + "、".join(f"{p}({n})" for p, n in d["req_by_project"]))
-    if d.get("recent_reqs"):
-        lines.append("- 其中最近几条：" + "；".join(d["recent_reqs"]))
-    if d.get("my_chats"):
-        lines.append(f"- 近 {HIST_DAYS} 天我常发言的会话：" + "、".join(f"{c}({n})" for c, n in d["my_chats"]))
+        lines.append("已确认需求数：" + "、".join(f"{p} {n}" for p, n in d["req_by_project"][:8]))
     if d.get("corrections"):
-        lines.append("- 我手动纠正过的研判（最能代表我的真实分工，遇到同类消息照此判断）：")
-        lines += [f"  · {c}" for c in d["corrections"]]
+        lines.append("我的纠正：" + "；".join(c[:50] for c in d["corrections"][-8:]))
     return "\n".join(lines)
 
 
 def get(me, project_of, my_projects, verdicts=None, events_file=None, extra_repos=None, corrections=None, force=False):
     with _lock:
-        if not force and _cache["text"] and time.time() - _cache["at"] < CACHE_SEC:
+        if not force and _cache["text"] and not _cache["stale"] and time.time() - _cache["at"] < CACHE_SEC:
             return _cache["text"]
-    text, data = build(me, project_of, my_projects, verdicts, events_file, extra_repos, corrections)
+    text, data = build(me, project_of, my_projects, verdicts, events_file, extra_repos, corrections, force_memory=force)
+    now = time.time()
     with _lock:
-        _cache.update(at=time.time(), text=text, data=data)
+        _cache.update(at=now, text=text, data=data, stale=False)
+    try:  # 落盘，重启后面板仍能展示上次生成的画像
+        d = load_user()
+        d.update(last_text=text, last_at=now)
+        tmp = USER_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, USER_FILE)
+    except OSError:
+        pass
     return text
 
 
 def invalidate():
+    """标记需要重算（下次取画像时本地重算，不清掉已展示的内容）"""
     with _lock:
-        _cache["at"] = 0.0
+        _cache["stale"] = True
 
 
 def snapshot():
     with _lock:
-        return {"at": _cache["at"], "text": _cache["text"], "data": _cache["data"]}
+        if _cache["text"]:
+            return {"at": _cache["at"], "text": _cache["text"], "data": _cache["data"]}
+    u = load_user()
+    return {"at": u.get("last_at") or 0, "text": u.get("last_text") or "", "data": None}
