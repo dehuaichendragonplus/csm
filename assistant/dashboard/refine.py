@@ -75,6 +75,15 @@ def ui_reskin(e):
     return p if p and p in (PROJECTS() or []) else ""
 
 
+def player_fault(e):
+    """我负责项目里机器人推送的玩家反馈故障卡片：返回 (项目名, 反馈类型)，否则 None"""
+    f = base.player_fault(e.get("content") or "")
+    if not f:
+        return None
+    p = PROJECT_OF(f[0], e.get("chat") or "")
+    return (p, f[1]) if p and p in (PROJECTS() or []) else None
+
+
 def my_aliases():
     """我的名字及去掉姓的叫法（未配置身份时返回空列表，绝不硬编码他人）"""
     out = []
@@ -107,6 +116,10 @@ def rule_eval(e):
     kind, sender, text, chat = e.get("kind"), e.get("sender") or "", e.get("content") or "", e.get("chat") or ""
     is_direct = kind == "all-direct"
     me = list(_me or [])
+    fault = player_fault(e)
+    if fault:
+        # 玩家反馈的游戏故障不会 @ 任何人，但属于我负责项目的线上问题，需要排查跟进
+        return True, f"玩家反馈·{fault[1]}（{fault[0]}）", True
     if not is_direct and not addressed_to_me(e):
         # 群里没 @我、没点名、没引用我：不是我要处理的（我负责项目的换界面需求除外）
         if sender not in me and ui_reskin(e):
@@ -175,6 +188,7 @@ def build_prompt(batch, context, open_reqs=None):
 - 不是需求：闲聊、通知/播报、别人之间的对话（没让{me}做事）、{me}自己发出的请求、仅是信息同步且无需{me}动作、测试通过之类的结果反馈、纯图片无上下文。
 - 结合同会话上文理解指代（如「那就这个吧」）。同一件事的多条消息，后面的用 merge_into 指向最早那条的 id。
 - {me}负责这些项目的 UI 换皮：{"、".join(PROJECTS() or []) or "（无）"}。这些项目里凡是「按 PSD/PSB/效果图/设计稿 换界面、替换 UI、还原新界面、美术给了切图要上」的消息，即使没 @{me}、没点名，也算{me}的需求（is_req=true），todo 写清是哪个界面、素材在哪。单纯讨论美术风格、美术之间对稿不算。
+- 机器人推送的「玩家反馈 · 服务名 · 游戏故障」类卡片（玩家报 bug/故障/充值异常），只要属于上面这些项目，即使没 @{me}，也算{me}需要排查跟进的问题（is_req=true），title 写「项目 + 玩家反馈的现象」，todo 写清玩家ID、设备/地区和需要排查的点。
 - 如果某条消息是下面「已有的待处理需求」中某一条的补充、追问、范围调整或决策，**且仍然是要{me}去做的**，is_req 设为 true，merge_into 填那条需求的 id。
 - 动作的执行人必须是{me}：群里的泛泛提醒（「记得…」「大家注意…」）、明显是让别人做的事、{me}只是被抄送知会的，一律 is_req=false。拿不准执行人是不是{me}时判 false。
 
