@@ -34,6 +34,16 @@ MEMORY_BUDGET = 22000  # 交给 AI 提炼的记忆原文上限（Windows 命令�
 MEMORY_PER_PROJECT = 2500
 _SKIP_MEM_DIR = ("scratch", "private-tmp", "-tmp-", "spare")
 
+PROMPT_VERSION = "3"  # 提炼提示词变化时改这里，让旧缓存失效
+PROJECTS_FILE = os.path.join(DATA_DIR, "projects.json")
+
+# 我的分工原则（用户明确给出的，固定写进画像，优先于 AI 从记忆里归纳的说法）
+WORK_PRINCIPLES = [
+    "项目内属于我负责的部分（程序/工程/工具链/打包发版/技术排查等），即使群里没 @我、是机器人播报或玩家反馈，也要主动接。",
+    "策划负责的部分（数值、玩法与关卡设计、活动排期与配置决策）和美术负责的部分（出图、动效、美术资源制作）不需要我主动接，除非明确点名要我做程序侧的配合。",
+    "只考虑工作项目，个人项目与工作无关。",
+]
+
 _lock = threading.Lock()
 _cache = {"at": 0.0, "text": "", "data": None}
 
@@ -46,6 +56,41 @@ def _git(args, cwd, timeout=20):
         return p.stdout if p.returncode == 0 else ""
     except Exception:
         return ""
+
+
+def _scope_cfg():
+    try:
+        with open(PROJECTS_FILE, encoding="utf-8") as f:
+            c = json.load(f)
+    except Exception:
+        c = {}
+    low = lambda xs: [str(x).lower() for x in xs or [] if str(x).strip()]
+    return low(c.get("profile_include")), low(c.get("profile_exclude"))
+
+
+def _path_key(path):
+    """与 Claude Code 记忆目录名相同的路径编码：非字母数字一律换成 -"""
+    return re.sub(r"[^A-Za-z0-9]", "-", path)
+
+
+def work_roots():
+    """工作目录根：候选扫描根中去掉用户主目录和「文稿」这类混放个人文件的目录"""
+    home = os.path.expanduser("~")
+    personal = {platform_compat.normalize_path(p) for p in (home, os.path.join(home, "Documents"))}
+    return [r["path"] for r in discovery.candidate_roots() if platform_compat.normalize_path(r["path"]) not in personal]
+
+
+def is_work(name, path_key, project_of=None):
+    """是否工作项目：属于助手里登记的项目，或位于工作目录下；配置 profile_include / profile_exclude 可手动覆盖"""
+    inc, exc = _scope_cfg()
+    low = (name or "").lower() + " " + (path_key or "").lower()
+    if any(x in low for x in exc):
+        return False
+    if any(x in low for x in inc):
+        return True
+    if project_of and (project_of(name or "") or project_of(path_key or "")):
+        return True
+    return any(path_key and path_key.lower().startswith(_path_key(r).lower() + "-") for r in work_roots())
 
 
 def local_repos(extra=None):
@@ -127,8 +172,8 @@ def collect_memories(project_of=None):
         if any(x in key.lower() for x in _SKIP_MEM_DIR):
             continue
         files = glob.glob(os.path.join(d, "*.md"))
-        if not files:
-            continue
+        if not files or not is_work(key, key, project_of):
+            continue  # 个人项目不进画像
         mtimes = {f: os.path.getmtime(f) for f in files}
         idx_path = os.path.join(d, "MEMORY.md")
         try:
@@ -155,8 +200,8 @@ def collect_memories(project_of=None):
     return out
 
 
-def _fingerprint(mems):
-    h = hashlib.sha1()
+def _fingerprint(mems, extra=""):
+    h = hashlib.sha1((PROMPT_VERSION + extra).encode())
     for m in mems:
         h.update(f'{m["key"]}|{m["files"]}|{m["_mt"]:.0f}'.encode())
     return h.hexdigest()
@@ -179,27 +224,34 @@ def memory_source(mems):
     return "\n\n".join(parts)
 
 
-def distill_prompt(me, source):
-    return f"""下面是「{me}」本机 Claude Code 在各个项目里积累的长期记忆索引（每行一条：标题 — 要点），以及每个项目记忆的数量和最近更新时间。
-请据此提炼出{me}的**工作职责画像**，供另一个 AI 判断钉钉群消息是不是该{me}处理。只写工作相关的，个人兴趣类项目（小说、自媒体等）一句带过或忽略。
+def distill_prompt(me, source, git_stats=""):
+    principles = "\n".join(f"- {p}" for p in WORK_PRINCIPLES)
+    return f"""下面是「{me}」本机 Claude Code 在各个工作项目里积累的长期记忆索引（每行一条：标题 — 要点），以及每个项目记忆的数量和最近更新时间；后面附{me}在各仓库的长期 Git 提交统计。
+请据此提炼出{me}的**工作职责画像**，供另一个 AI 判断钉钉群消息是不是该{me}处理。
+
+{me}本人明确的分工原则（以此为准，画像里不要写出与之矛盾的说法，例如「只处理明确指派的」）：
+{principles}
 
 输出纯文本，不超过 1200 字，格式：
 - 角色与工种：{me}主要做什么（程序/客户端/工具/出包发版/配表/美术接入…），不做什么
-- 按项目列出：项目名｜{me}在该项目长期负责的方向和模块｜投入程度（看记忆积累多少：长期主力/参与较多/偶尔）
+- 按项目列出：项目名｜{me}在该项目长期负责的方向和模块｜投入程度（综合记忆积累与长期 Git 提交量：长期主力/参与较多/偶尔；记忆少但提交多的项目不能判成「偶尔」）
   注意：{me}对一个项目的工作是长期持续的，记忆多但最近没更新的项目依然算{me}负责，不要因为近期没动就降级为「曾经」
 - 跨项目的常规职责（如发版出包、去 SDK 提审、工具链、自动化测试…）
 
-只根据记忆内容写，不要编造。
+只根据下面的材料写，不要编造；只写工作项目。
 
-{source}"""
+{source}
+
+## 长期 Git 提交统计（近 2 年）
+{git_stats or "（无）"}"""
 
 
-def memory_digest(me, project_of=None, force=False):
+def memory_digest(me, project_of=None, force=False, git_stats=""):
     """从 Claude 记忆提炼的长期职责摘要；记忆有变化或超过一天才重新提炼，失败时退回记忆索引摘录"""
     mems = collect_memories(project_of)
     if not mems:
         return ""
-    fp = _fingerprint(mems)
+    fp = _fingerprint(mems)  # Git 统计只影响提炼内容，不单独触发重算（每天也会刷新一次）
     try:
         with open(MEMORY_CACHE, encoding="utf-8") as f:
             cache = json.load(f)
@@ -207,7 +259,7 @@ def memory_digest(me, project_of=None, force=False):
         cache = {}
     if not force and cache.get("fp") == fp and time.time() - cache.get("at", 0) < MEMORY_MAX_AGE and cache.get("text"):
         return cache["text"]
-    ok, text, _, _ = agent.call_claude(distill_prompt("、".join(me or []) or "我", memory_source(mems)),
+    ok, text, _, _ = agent.call_claude(distill_prompt("、".join(me or []) or "我", memory_source(mems), git_stats),
                                        DATA_DIR, tools=False, timeout=240, model="sonnet")
     text = (text or "").strip()
     if ok and text:
@@ -229,7 +281,7 @@ def build(me, project_of, my_projects, verdicts=None, events_file=None, extra_re
     prof = identity.load_profile(PROFILE_FILE)
     authors = [a for a in dict.fromkeys([prof.get("git_email"), prof.get("git_name"), *(me or [])]) if a]
     repos = []
-    for d in local_repos(extra_repos)[:MAX_REPOS * 2]:
+    for d in [d for d in local_repos(extra_repos) if is_work(os.path.basename(d), _path_key(d), project_of)][:MAX_REPOS * 2]:
         act = repo_activity(d, authors) if authors else {"total": 0, "first": "", "months": 0, "topics": [],
                                                           "long_subjects": [], "mine": 0, "my_last": "",
                                                           "subjects": [], "last_any": ""}
@@ -249,8 +301,10 @@ def build(me, project_of, my_projects, verdicts=None, events_file=None, extra_re
         if e.get("sender") and e.get("sender") in (me or []) and e.get("chat"):
             chats[e["chat"]] += 1
 
+    git_stats = "\n".join(f'{r["name"]}：{r["total"]} 次，{r["first"][:7]}~{r["my_last"][:7]}，活跃 {r["months"]} 个月'
+                          for r in repos if r.get("total"))
     try:
-        mem = memory_digest(me, project_of)
+        mem = memory_digest(me, project_of, git_stats=git_stats)
     except Exception as ex:
         mem = f"（读取 Claude 记忆失败：{ex}）"
     data = {"memory": mem, "me": me, "inferred_profile": prof.get("inferred_profile") or "", "repos": repos,
@@ -260,7 +314,8 @@ def build(me, project_of, my_projects, verdicts=None, events_file=None, extra_re
 
 
 def render(d):
-    lines = [f'- 我：{"、".join(d["me"] or []) or "（未知）"}' +
+    lines = ["- 我的分工原则（本人明确给出，优先于下面归纳的内容）："] + [f"  · {p}" for p in WORK_PRINCIPLES]
+    lines += [f'- 我：{"、".join(d["me"] or []) or "（未知）"}' +
              (f'；自评/推断的工作类型：{d["inferred_profile"]}' if d.get("inferred_profile") else "")]
     if d.get("memory"):
         lines.append("- 从我本机 Claude 记忆提炼的长期职责（反映我平时一直在做什么，和近期提交同等重要）：")

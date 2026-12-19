@@ -55,6 +55,7 @@ class TestProfile(unittest.TestCase):
         self.assertIn("没有我的提交：NewDragonSDK(2026-05-08)", txt)
         self.assertIn("MergeX11｜长期主力", txt)
         self.assertIn("手动纠正", txt)
+        self.assertIn("策划负责的部分", txt)  # 分工原则固定写进画像
         self.assertIn("认领为我的", txt)
 
     def test_collect_memories(self):
@@ -62,13 +63,14 @@ class TestProfile(unittest.TestCase):
         os.environ["CLAUDE_CONFIG_DIR"] = home
         try:
             for key, body in (("-Volumes-Work-MergeX11", "- [发版](a.md) — 发版流程"),
-                              ("-private-tmp-claude-scratchpad", "- 临时")):
+                              ("-private-tmp-claude-scratchpad", "- 临时"),
+                              ("-Users-x-Documents-dragonplus-xiaoshuo", "- 小说大纲")):
                 d = os.path.join(home, "projects", key, "memory")
                 os.makedirs(d)
                 open(os.path.join(d, "MEMORY.md"), "w", encoding="utf-8").write(body)
                 open(os.path.join(d, "a.md"), "w", encoding="utf-8").write("---\nmetadata:\n  type: user\n---\n我是客户端")
             mems = workprofile.collect_memories(lambda t: "MergeX11" if "mergex11" in t.lower() else "")
-            self.assertEqual([m["project"] for m in mems], ["MergeX11"])  # 临时目录被跳过
+            self.assertEqual([m["project"] for m in mems], ["MergeX11"])  # 临时目录、个人项目被跳过
             self.assertIn("我是客户端", mems[0]["user"][0])
             src = workprofile.memory_source(mems)
             self.assertIn("发版流程", src)
