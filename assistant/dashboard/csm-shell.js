@@ -175,6 +175,7 @@
     const jenkinsUrl = (jk && jk.url) || 'https://jenkins.dragonplus.vip';
     const safeJkBase = safeHttpUrl(jenkinsUrl);
     const jkTokenUrl = safeJkBase ? safeHttpUrl(`${safeJkBase.replace(/\/+$/, '')}/me/security`) : '';
+    const jkUserUrl = safeJkBase ? safeHttpUrl(`${safeJkBase.replace(/\/+$/, '')}/me/api/json`) : '';
 
     bd.innerHTML = `
       ${hostSt && hostSt.externalDetected ? `<div class="csm-card" style="border-color:rgba(245,158,11,.4)"><div class="csm-row"><span>检测到外部已在运行旧版钉钉私人助手（${esc(hostSt.url || '')}）</span><button class="csm-btn primary" id="csm-switch-isolated">切换独立端口托管</button></div></div>` : ''}
@@ -215,13 +216,14 @@
       </div>
       <div class="csm-card">
         <div class="csm-row"><strong>4. Jenkins 权限探测与个人授权（可选）</strong><span class="csm-badge ${jk.mode === 'full' ? 'ok' : 'ro'}">${jk.mode === 'full' ? '完整权限' : '只读构建信息'}</span></div>
-        <div class="csm-muted" style="margin-top:6px">${esc(jk.reason || '')}${jk.mode === 'full' && !(hostSt && hostSt.jenkinsConfigured) ? '（来自外部 Jenkins MCP / 环境变量）' : ''}。无 Jenkins 权限的成员可跳过；如需访问个人 Jenkins 数据或日志，请在默认浏览器打开个人安全页（或点右上角用户名 → Security → API Token → Add new Token）生成后回填。</div>
+        <div class="csm-muted" style="margin-top:6px">${esc(jk.reason || '')}${jk.mode === 'full' && !(hostSt && hostSt.jenkinsConfigured) ? '（来自外部 Jenkins MCP / 环境变量）' : ''}。无 Jenkins 权限的成员可跳过；用户名请填 <b>登录账号（User ID，不是中文昵称）</b>，可在「查看用户名」页面直接复制 <code>"id"</code> 字段的值；API Token 在令牌页点 Add new Token 生成后粘贴。</div>
         <div class="csm-row" style="margin-top:10px;justify-content:flex-start">
-          <input class="csm-input" id="csm-jenkins-url" value="${esc(jenkinsUrl)}" placeholder="Jenkins 地址" style="flex:1 1 220px;min-width:160px">
+          <input class="csm-input" id="csm-jenkins-url" value="${esc(jenkinsUrl)}" placeholder="Jenkins 地址" style="flex:1 1 200px;min-width:150px">
+          ${jkUserUrl ? `<a class="csm-btn" href="${esc(jkUserUrl)}" target="_blank" rel="noopener">查看用户名 (id) ↗</a>` : ''}
           ${jkTokenUrl ? `<a class="csm-btn" href="${esc(jkTokenUrl)}" target="_blank" rel="noopener">1. 打开 Jenkins 令牌页 ↗</a>` : ''}
         </div>
         <div class="csm-row" style="margin-top:8px;justify-content:flex-start">
-          <input class="csm-input" id="csm-jenkins-user" placeholder="2. Jenkins 用户名" style="flex:1 1 140px;min-width:120px">
+          <input class="csm-input" id="csm-jenkins-user" placeholder="2. 登录账号（User ID，非昵称）" style="flex:1 1 160px;min-width:140px">
           <input class="csm-input" id="csm-jenkins-tok" type="password" placeholder="3. 粘贴 API Token" style="flex:2 1 180px;min-width:160px">
           <button class="csm-btn primary" id="csm-jenkins-save">校验并加密保存</button>
           ${hostSt && hostSt.jenkinsConfigured ? '<button class="csm-btn danger" id="csm-jenkins-clear">清除授权</button>' : ''}
