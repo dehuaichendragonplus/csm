@@ -8,8 +8,10 @@ import re
 import subprocess
 from datetime import datetime
 
+import platform_compat
+
 HERE = os.path.dirname(os.path.abspath(__file__))
-REPORT_DIR = os.path.join(HERE, "release_reports")
+REPORT_DIR = os.path.join(platform_compat.default_data_dir(), "release_reports")
 
 APP_STORE_NOTES_LIMIT = 4000
 SUSPICIOUS_PATTERNS = [

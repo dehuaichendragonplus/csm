@@ -14,9 +14,10 @@ import uuid
 from datetime import datetime, timedelta
 
 import agent
+import platform_compat
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-STATE_FILE = os.path.join(HERE, "promises.json")
+STATE_FILE = os.path.join(platform_compat.default_data_dir(), "promises.json")
 CATALOG = "https://dingtalk.com/card/a2ui/catalogs/public/catalog.json"
 REMIND_BEFORE = 30          # 分钟
 OVERDUE_EVERY = 120         # 逾期后每隔多少分钟再提醒

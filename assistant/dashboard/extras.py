@@ -10,9 +10,12 @@ import uuid
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
+import platform_compat
+
 HERE = os.path.dirname(os.path.abspath(__file__))
-STATE_FILE = os.path.join(HERE, "extras_state.json")
-LEDGER_FILE = os.path.join(HERE, "autorun_ledger.jsonl")
+DATA_DIR = platform_compat.default_data_dir()
+STATE_FILE = os.path.join(DATA_DIR, "extras_state.json")
+LEDGER_FILE = os.path.join(DATA_DIR, "autorun_ledger.jsonl")
 
 lock = threading.RLock()
 _state = {

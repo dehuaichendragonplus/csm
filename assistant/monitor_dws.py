@@ -186,10 +186,9 @@ def chat_name(cid, kind, sender):
 
 def dashboard_alive():
     try:
-        with open(os.path.join(DATA_DIR, "server.pid"), encoding="utf-8") as f:
+        with open(os.path.join(LOG_DIR, "server.pid"), encoding="utf-8") as f:
             pid = int(f.read().strip())
-        os.kill(pid, 0)
-        return True
+        return platform_compat.is_process_alive(pid)
     except Exception:
         return False
 
@@ -208,7 +207,7 @@ def listener(kind):
         log(f"启动订阅 {kind}")
         try:
             proc = subprocess.Popen(
-                [dws_exe(), "event", "+listen-im", "--kind", kind, "-f", "ndjson"],
+                platform_compat.wrap_cmd_for_windows([dws_exe(), "event", "+listen-im", "--kind", kind, "-f", "ndjson"]),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -277,6 +276,11 @@ def main():
     if hasattr(signal, "SIGINT"):
         signal.signal(signal.SIGINT, shutdown)
     os.makedirs(LOG_DIR, exist_ok=True)
+    try:
+        with open(os.path.join(LOG_DIR, "monitor.pid"), "w", encoding="utf-8") as f:
+            f.write(str(os.getpid()))
+    except OSError:
+        pass
     cfg = load_config()
     me_name = get_me()
     my_names = [n for n in [me_name] + list(cfg.get("my_names") or []) if n]

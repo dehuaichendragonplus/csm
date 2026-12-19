@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('assistantBridge', {
   isElectron: true,
   platform: process.platform,
   getStatus: () => ipcRenderer.invoke('assistant:get-status'),
+  openIsolated: () => ipcRenderer.invoke('assistant:open-window', { forceIsolated: true }),
   startMonitor: () => ipcRenderer.invoke('assistant:start'),
   stopMonitor: () => ipcRenderer.invoke('assistant:stop'),
   runDwsLogin: (opts) => ipcRenderer.invoke('assistant:dws-login', opts || {}),

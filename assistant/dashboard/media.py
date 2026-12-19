@@ -11,8 +11,10 @@ import subprocess
 import threading
 import time
 
+import platform_compat
+
 HERE = os.path.dirname(os.path.abspath(__file__))
-CACHE_DIR = os.path.join(HERE, "media_cache")
+CACHE_DIR = os.path.join(platform_compat.default_data_dir(), "media_cache")
 MAX_FILE_BYTES = 10 * 1024 * 1024
 
 MEDIA_RE = re.compile(r"\[([^\]]+)\]\(mediaId=([^)\s]+)\)")

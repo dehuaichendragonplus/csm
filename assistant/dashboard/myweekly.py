@@ -14,10 +14,13 @@ import subprocess
 import threading
 from datetime import datetime, timedelta
 
+import re
 import agent
+import identity
+import platform_compat
 import weekly
 
-AUTHOR_RE = "dehuaichen|Dehuai|陈德怀"
+PROFILE_PATH = os.path.join(platform_compat.default_data_dir(), "profile.json")
 FIELDS = ("content", "output", "plan", "issues")
 FIELD_NAMES = {"content": "工作具体内容", "output": "产出成果", "plan": "下周计划", "issues": "问题&思考"}
 
@@ -41,17 +44,38 @@ def _mine(week, me):
     return next((e for e in week["entries"] if e["person"] == me), None)
 
 
-def git_commits(repo_paths, since, until):
+def _author_names(me=""):
+    prof = identity.load_profile(PROFILE_PATH)
+    names = identity.my_names(prof)
+    if me and me not in names:
+        names.insert(0, me)
+    for k in ("git_email", "jira_email"):
+        em = (prof.get(k) or "").strip()
+        if em and em not in names:
+            names.append(em)
+    return names
+
+
+def git_commits(repo_paths, since, until, me=""):
+    names = _author_names(me)
+    if not names:
+        return {}
+    author_re = "|".join(re.escape(n) for n in names)
     out = {}
+    git_bin = platform_compat.find_executable("git")
+    if not git_bin:
+        return out
     for d in repo_paths:
         try:
-            p = subprocess.run(["git", "log", "--all", "--no-merges", "-i", f"--author={AUTHOR_RE}", "--extended-regexp",
-                                f"--since={since} 00:00", f"--until={until} 23:59", "--date=format:%m-%d",
-                                "--format=%ad %s"], capture_output=True, text=True, timeout=60, cwd=d,
-                               env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+            p = platform_compat.run_utf8(
+                [git_bin, "log", "--all", "--no-merges", "-i", f"--author={author_re}", "--extended-regexp",
+                 f"--since={since} 00:00", f"--until={until} 23:59", "--date=format:%m-%d",
+                 "--format=%ad %s"],
+                timeout=60, cwd=d, env={"GIT_TERMINAL_PROMPT": "0"},
+            )
         except Exception:
             continue
-        lines = list(dict.fromkeys(l.strip() for l in p.stdout.splitlines() if l.strip()))
+        lines = list(dict.fromkeys(l.strip() for l in (p.stdout or "").splitlines() if l.strip()))
         if lines:
             out[os.path.basename(d)] = lines
     return out
@@ -62,7 +86,8 @@ def gather(data, jira_search, week, me, repo_paths=None, projects=None, proj_of=
     repos = [r["path"] for r in data.get("repos", [])] or list(repo_paths or [])
     keep = (lambda name: proj_of(name) in projects) if (projects and proj_of) else (lambda name: True)
     repos = [d for d in repos if keep(os.path.basename(d))]  # 只看顶部项目列表里的项目
-    commits = git_commits(repos, since, until)
+    commits = git_commits(repos, since, until, me=me)
+    prof = identity.load_profile(PROFILE_PATH)
     jira = []
     try:
         res, _ = jira_search(f'(assignee = currentUser() OR reporter = currentUser()) AND updated >= "{since}" '
@@ -76,7 +101,7 @@ def gather(data, jira_search, week, me, repo_paths=None, projects=None, proj_of=
             continue
         for j in g.get("jobs", []):
             for h in [j] + (j.get("history") or []):
-                if "Dehuai" in (j.get("by") or "") and since <= (h.get("time") or "")[:10] <= until:
+                if identity.is_me_author(j.get("by") or "", prof) and since <= (h.get("time") or "")[:10] <= until:
                     builds.setdefault(f'{g.get("project")}/{j.get("job")}', set()).add(h.get("number"))
     builds = {k: len(v) for k, v in builds.items()}
     reqs = [f'{(r.get("when") or "")[5:16]} {r["ai"].get("title")}（{r.get("chat")}）'

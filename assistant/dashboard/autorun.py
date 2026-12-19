@@ -300,6 +300,8 @@ def update_settings(patch):
                 st[k] = max(5, min(180, int(v)))
             elif k == "model":
                 st[k] = str(v or "")
+            elif k == "worktree_root":
+                st[k] = str(v or "").strip()
         save()
     ledger("-", "settings", True, json.dumps(patch, ensure_ascii=False))
     return S["settings"]
@@ -330,11 +332,12 @@ def cleanup_worktree(t):
 
 # ---------- 派活 ----------
 
-def create_task(source, ref, title, project, repo, context, meta=None, auto=False):
+def create_task(source, ref, title, project, repo, context, meta=None, auto=False, repo_meta=None):
     """source: req / jira / manual；ref: 需求根消息 id / Jira key / 自定义；context: 交给 Claude 的需求上下文"""
     root = HOOKS.get("root")
-    if not is_git_repo(repo) or (root and os.path.abspath(repo) == os.path.abspath(root)):
+    if not repo or not is_git_repo(repo) or (root and os.path.abspath(repo) == os.path.abspath(root)):
         return False, f"项目「{project or '未识别'}」没有找到本地代码仓，不能自主执行", None
+    norm_meta = repo_policy.normalize_repo(repo_meta or {"path": repo, "type": "code"})
     with lock:
         for t in S["tasks"].values():
             if t["source"] == source and t["ref"] == ref and t["status"] in ACTIVE:
@@ -342,12 +345,13 @@ def create_task(source, ref, title, project, repo, context, meta=None, auto=Fals
         tid = datetime.now().strftime("%m%d%H%M%S") + f"{abs(hash(ref)) % 100:02d}"
         S["tasks"][tid] = {
             "id": tid, "source": source, "ref": ref, "title": title[:120], "project": project, "repo": repo,
+            "repo_meta": norm_meta, "repo_type": norm_meta["type"],
             "context": context, "meta": meta or {}, "auto": auto, "status": "queued",
             "created": now(), "created_ts": time.time(), "rounds": [], "costs": [], "tokens": [], "token_totals": empty_tokens(), "log": [],
         }
         enqueue(S["tasks"][tid])
         save()
-    ledger(tid, "create", True, f"{source} {ref} {title[:60]}" + ("（自动派活）" if auto else ""))
+    ledger(tid, "create", True, f"{source} {ref} [{norm_meta['type']}] {title[:60]}" + ("（自动派活）" if auto else ""))
     return True, "已加入自主执行队列", tid
 
 
@@ -404,8 +408,10 @@ def learn_from(t, kind, text):
 
 def claude_cmd(t, prompt, resume=None):
     wt = t["worktree"]
+    wt_posix = wt.replace("\\", "/").lstrip("/")
+    claude_bin = platform_compat.find_executable("claude") or "claude"
     allowed = ["Read", "Grep", "Glob", "LS", "TodoWrite",
-               f"Edit(//{wt.lstrip('/')}/**)", f"Write(//{wt.lstrip('/')}/**)", f"MultiEdit(//{wt.lstrip('/')}/**)",
+               f"Edit(//{wt_posix}/**)", f"Write(//{wt_posix}/**)", f"MultiEdit(//{wt_posix}/**)",
                "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git add:*)",
                "Bash(git commit:*)", "Bash(git rm:*)", "Bash(git mv:*)", "Bash(git grep:*)", "Bash(git blame:*)",
                "Bash(ls:*)", "Bash(find:*)", "Bash(grep:*)", "Bash(rg:*)", "Bash(cat:*)", "Bash(head:*)",
@@ -416,9 +422,9 @@ def claude_cmd(t, prompt, resume=None):
     denied = ["Bash(git commit --no-verify:*)", "Bash(git commit -n:*)", "Bash(git push:*)", "Bash(git reset --hard:*)", "Bash(git checkout:*)", "Bash(git switch:*)",
               "Bash(git worktree:*)", "Bash(rm -rf:*)", "Bash(dws:*)", "Bash(curl:*)",
               "mcp__jira__jira_add_comment", "mcp__jira__jira_transition_issue", "mcp__jira__jira_update_issue"]
-    cmd = ["claude", "-p", prompt, "--output-format", "json", "--permission-mode", "default",
+    cmd = [claude_bin, "-p", prompt, "--output-format", "json", "--permission-mode", "default",
            "--add-dir", t["repo"]]
-    media_dir = os.path.join(HERE, "media_cache")
+    media_dir = os.path.join(DATA_DIR, "media_cache")
     if os.path.isdir(media_dir):
         cmd += ["--add-dir", media_dir]
     cmd += ["--allowedTools", *allowed, "--disallowedTools", *denied]
@@ -612,11 +618,21 @@ def run_round(tid, prompt, resume, label):
     agent.notify("Claude - 自主执行待审核", t["title"][:40],
                  f"{final.get('summary') or ''}（{len(commits.splitlines())} 个提交）",
                  f"Claude 请确认：{t.get('project') or ''}任务{say}")
-    # L1 自动动作（严格尊重前置依赖及仓库二进制安全守卫）
+    # L1 自动动作（严格尊重前置依赖及仓库二进制安全守卫：merge 被拦截时级联暂缓所有依赖它的动作）
     runnable, deferred = auto_eligible_actions(t, S["settings"], has_commit, cfail or check_fail)
     if "merge" in runnable and not merge_ok:
-        runnable = [a for a in runnable if a != "merge"]
-        deferred = ["merge"] + [a for a in deferred if a != "merge"]
+        blocked = {"merge"}
+        changed = True
+        while changed:
+            changed = False
+            for a in list(runnable):
+                if a in blocked:
+                    continue
+                if any(d in blocked for d in required_deps(t, a, has_commit=has_commit)):
+                    blocked.add(a)
+                    changed = True
+        runnable = [a for a in runnable if a not in blocked]
+        deferred = [a for a in ACTIONS if a in blocked] + [a for a in deferred if a not in blocked]
         ledger(tid, "auto_merge_guard", False, merge_block_reason)
     if (cfail or check_fail) and (runnable or deferred):
         ledger(tid, "auto_apply", False, "校验或编译没通过，L1 自动动作不执行，等你审核")
@@ -1185,8 +1201,15 @@ def takeover(tid):
 
 
 def diff_text(tid):
+    tid_s = str(tid or "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", tid_s):
+        return ""
     try:
-        with open(os.path.join(DIFF_DIR, tid + ".patch"), encoding="utf-8") as f:
+        base = os.path.realpath(DIFF_DIR)
+        full = os.path.realpath(os.path.join(base, tid_s + ".patch"))
+        if os.path.commonpath([base, full]) != base:
+            return ""
+        with open(full, encoding="utf-8") as f:
             return f.read()[:400_000]
     except Exception:
         return ""

@@ -194,7 +194,7 @@ function setupAssistantHost() {
   });
 }
 
-ipcMain.handle('assistant:open-window', () => assistantHost ? assistantHost.openWindow() : { ok: false, error: '助手宿主未初始化' });
+ipcMain.handle('assistant:open-window', (_e, opts) => assistantHost ? assistantHost.openWindow(opts || {}) : { ok: false, error: '助手宿主未初始化' });
 ipcMain.handle('assistant:get-status', () => assistantHost ? assistantHost.getStatus() : { running: false });
 ipcMain.handle('assistant:start', () => assistantHost ? assistantHost.startMonitor() : { ok: false });
 ipcMain.handle('assistant:stop', () => assistantHost ? assistantHost.stopMonitor() : { ok: false });

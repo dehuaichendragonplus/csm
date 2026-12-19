@@ -17,9 +17,10 @@ import time
 from datetime import datetime
 
 import agent
+import platform_compat
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-STATE_FILE = os.path.join(HERE, "weekly_state.json")
+STATE_FILE = os.path.join(platform_compat.default_data_dir(), "weekly_state.json")
 
 DEFAULT_CFG = {
     "base_id": "dQPGYqjpJYMzZZOqFZge59P9Jakx1Z5N",

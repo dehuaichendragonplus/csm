@@ -17,21 +17,32 @@ function killProcessTree(proc) {
       return;
     }
     try { process.kill(-proc.pid, 'SIGTERM'); } catch (_) { proc.kill('SIGTERM'); }
+    setTimeout(() => {
+      try { process.kill(-proc.pid, 0); process.kill(-proc.pid, 'SIGKILL'); } catch (_) { /* already exited */ }
+    }, 2500).unref();
   } catch (_) { /* ignore */ }
+}
+
+function wrapWinCmd(bin, args) {
+  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin)) {
+    return { bin: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', bin, ...args] };
+  }
+  return { bin, args };
 }
 
 function findCommand(candidates, extraArgs = ['--version']) {
   for (const cand of candidates) {
     try {
-      const args = Array.isArray(cand) ? cand.slice(1) : extraArgs;
-      const bin = Array.isArray(cand) ? cand[0] : cand;
+      const rawArgs = Array.isArray(cand) ? cand.slice(1) : extraArgs;
+      const rawBin = Array.isArray(cand) ? cand[0] : cand;
+      const { bin, args } = wrapWinCmd(rawBin, rawArgs);
       const out = execFileSync(bin, args, {
         encoding: 'utf8',
         timeout: 4000,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true
       });
-      return { available: true, bin, prefixArgs: Array.isArray(cand) ? cand.slice(1) : [], version: (out || '').trim().split(/\r?\n/)[0] || '' };
+      return { available: true, bin: rawBin, prefixArgs: Array.isArray(cand) ? cand.slice(1) : [], version: (out || '').trim().split(/\r?\n/)[0] || '' };
     } catch (_) { /* try next */ }
   }
   return { available: false, bin: '', prefixArgs: [], version: '' };
@@ -53,7 +64,7 @@ function detectPython() {
         windowsHide: true
       }).trim();
       const parts = ver.split('.').map(n => parseInt(n, 10));
-      if (parts[0] >= 3 && parts[1] >= 10) {
+      if (parts[0] > 3 || (parts[0] === 3 && parts[1] >= 10)) {
         return { available: true, bin, prefixArgs: prefix, version: `Python ${ver}` };
       }
     } catch (_) { /* continue */ }
@@ -90,6 +101,9 @@ function createAssistantHost({
   let activePort = 0;
   let externalDetected = false;
   let dwsLoginProc = null;
+  let openingPromise = null;
+  let secretsCorrupt = false;
+  let userStoppedMonitor = false;
 
   function ensureDataDir() {
     fs.mkdirSync(assistantDataDir, { recursive: true });
@@ -97,10 +111,16 @@ function createAssistantHost({
 
   function loadSecretsMap() {
     try {
-      if (!fs.existsSync(secretsFile)) return {};
+      if (!fs.existsSync(secretsFile)) {
+        secretsCorrupt = false;
+        return {};
+      }
       const parsed = JSON.parse(fs.readFileSync(secretsFile, 'utf8'));
+      secretsCorrupt = false;
       return parsed && typeof parsed === 'object' ? parsed : {};
     } catch (_) {
+      secretsCorrupt = true;
+      try { fs.copyFileSync(secretsFile, `${secretsFile}.bak`); } catch (__) { /* ignore */ }
       return {};
     }
   }
@@ -216,6 +236,8 @@ function createAssistantHost({
     };
     const jiraTok = getSecret('jira_token');
     if (jiraTok) env.JIRA_API_TOKEN = jiraTok;
+    const jiraBase = getSecret('jira_base');
+    if (jiraBase) env.JIRA_BASE = jiraBase;
     const jenkinsTok = getSecret('jenkins_token');
     if (jenkinsTok) env.JENKINS_TOKEN = jenkinsTok;
     const jenkinsUrl = getSecret('jenkins_url');
@@ -235,18 +257,20 @@ function createAssistantHost({
     return false;
   }
 
-  async function ensureBackend() {
-    if (activeUrl) {
+  async function ensureBackend({ forceIsolated = false } = {}) {
+    if (!forceIsolated && activeUrl) {
       const alive = await probeDingTalkAssistant({ url: activeUrl, timeoutMs: 500 });
       if (alive.online) return { ok: true, url: activeUrl, externalDetected };
     }
-    const existing = await probeDingTalkAssistant({ url: `http://127.0.0.1:${preferredPort}/`, timeoutMs: 600 });
-    if (existing.online) {
-      activeUrl = existing.url;
-      activePort = preferredPort;
-      externalDetected = true;
-      log(`[assistant] detected existing instance at ${activeUrl}`);
-      return { ok: true, url: activeUrl, externalDetected: true };
+    if (!forceIsolated) {
+      const existing = await probeDingTalkAssistant({ url: `http://127.0.0.1:${preferredPort}/`, timeoutMs: 600 });
+      if (existing.online) {
+        activeUrl = existing.url;
+        activePort = preferredPort;
+        externalDetected = true;
+        log(`[assistant] detected existing instance at ${activeUrl}`);
+        return { ok: true, url: activeUrl, externalDetected: true };
+      }
     }
     const py = detectPython();
     if (!py.available) {
@@ -254,7 +278,8 @@ function createAssistantHost({
     }
     ensureDataDir();
     await ensureNotifyServer();
-    const port = await findAvailablePort(preferredPort);
+    const startPort = forceIsolated ? preferredPort + 1 : preferredPort;
+    const port = await findAvailablePort(startPort);
     const url = `http://127.0.0.1:${port}/`;
     const proc = spawnImpl(py.bin, [...py.prefixArgs, serverScript], {
       cwd: path.dirname(serverScript),
@@ -272,12 +297,43 @@ function createAssistantHost({
     });
     const ready = await waitForServer(url);
     if (!ready) {
+      killTreeImpl(proc);
+      if (serverProc === proc) serverProc = null;
       return { ok: false, error: '钉钉私人助手后台启动超时，请查看日志。' };
     }
     activeUrl = url;
     activePort = port;
     externalDetected = false;
     return { ok: true, url, externalDetected: false };
+  }
+
+  function isDwsAuthenticated() {
+    try {
+      const wrapped = wrapWinCmd(process.platform === 'win32' ? 'dws.cmd' : 'dws', ['auth', 'status']);
+      const out = execFileSync(wrapped.bin, wrapped.args, {
+        encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true
+      });
+      const idx = out.indexOf('{');
+      if (idx < 0) return false;
+      return Boolean(JSON.parse(out.slice(idx)).authenticated);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function restartBackend() {
+    if (externalDetected) return { ok: true, externalDetected: true };
+    if (serverProc) {
+      killTreeImpl(serverProc);
+      serverProc = null;
+      activeUrl = '';
+      await new Promise(r => setTimeout(r, 400));
+    }
+    const res = await ensureBackend({ forceIsolated: true });
+    if (res.ok && childWindow && !childWindow.isDestroyed()) {
+      await childWindow.loadURL(res.url);
+    }
+    return res;
   }
 
   async function startMonitor() {
@@ -302,6 +358,7 @@ function createAssistantHost({
   }
 
   function stopMonitor() {
+    userStoppedMonitor = true;
     if (monitorProc) {
       killTreeImpl(monitorProc);
       monitorProc = null;
@@ -314,46 +371,65 @@ function createAssistantHost({
     try { return new URL(url).origin === new URL(activeUrl).origin; } catch (_) { return false; }
   }
 
-  async function openWindow() {
-    if (childWindow && !childWindow.isDestroyed()) {
-      if (childWindow.isMinimized()) childWindow.restore();
-      childWindow.show();
-      childWindow.focus();
-      return { ok: true, url: activeUrl, externalDetected };
-    }
-    const backend = await ensureBackend();
-    if (!backend.ok) return backend;
-
-    const bounds = loadBounds();
-    const win = new BrowserWindow({
-      ...bounds,
-      minWidth: 960,
-      minHeight: 640,
-      title: '钉钉私人助手',
-      show: true,
-      webPreferences: {
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: false,
-        preload: path.join(__dirname, 'assistant-preload.js')
+  async function openWindow(opts = {}) {
+    if (openingPromise) return openingPromise;
+    openingPromise = (async () => {
+      if (childWindow && !childWindow.isDestroyed() && !opts.forceIsolated) {
+        if (childWindow.isMinimized()) childWindow.restore();
+        childWindow.show();
+        childWindow.focus();
+        return { ok: true, url: activeUrl, externalDetected };
       }
-    });
-    childWindow = win;
-    win.on('resize', () => saveBounds(win));
-    win.on('move', () => saveBounds(win));
-    win.on('closed', () => { childWindow = null; });
-    win.webContents.on('will-navigate', (event, url) => {
-      if (isAppOrigin(url)) return;
-      event.preventDefault();
-      if (/^https?:\/\//i.test(url)) shell.openExternal(url);
-    });
-    win.webContents.setWindowOpenHandler(({ url }) => {
-      if (/^https?:\/\//i.test(url)) shell.openExternal(url);
-      return { action: 'deny' };
-    });
-    await win.loadURL(backend.url);
-    win.focus();
-    return { ok: true, url: backend.url, externalDetected: backend.externalDetected };
+      const backend = await ensureBackend({ forceIsolated: Boolean(opts.forceIsolated) });
+      if (!backend.ok) return backend;
+
+      if (!backend.externalDetected && !userStoppedMonitor && !monitorProc && isDwsAuthenticated()) {
+        startMonitor().catch(() => {});
+      }
+
+      if (childWindow && !childWindow.isDestroyed()) {
+        await childWindow.loadURL(backend.url);
+        childWindow.focus();
+        return { ok: true, url: backend.url, externalDetected: backend.externalDetected };
+      }
+
+      const bounds = loadBounds();
+      const win = new BrowserWindow({
+        ...bounds,
+        minWidth: 960,
+        minHeight: 640,
+        title: '钉钉私人助手',
+        show: true,
+        webPreferences: {
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: false,
+          preload: path.join(__dirname, 'assistant-preload.js')
+        }
+      });
+      childWindow = win;
+      win.on('resize', () => saveBounds(win));
+      win.on('move', () => saveBounds(win));
+      win.on('closed', () => { childWindow = null; });
+      win.webContents.on('will-navigate', (event, url) => {
+        if (isAppOrigin(url)) return;
+        event.preventDefault();
+        if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+      });
+      win.webContents.setWindowOpenHandler(({ url }) => {
+        if (isAppOrigin(url)) return { action: 'allow' };
+        if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+        return { action: 'deny' };
+      });
+      await win.loadURL(backend.url);
+      win.focus();
+      return { ok: true, url: backend.url, externalDetected: backend.externalDetected };
+    })();
+    try {
+      return await openingPromise;
+    } finally {
+      openingPromise = null;
+    }
   }
 
   function sendProgress(channel, payload) {
@@ -364,13 +440,13 @@ function createAssistantHost({
 
   async function runDwsLogin({ device = false } = {}) {
     if (dwsLoginProc) return { ok: false, error: '已有正在进行的授权流程' };
-    const args = device ? ['auth', 'login', '--device'] : ['auth', 'login', '--recommend'];
+    const rawArgs = device ? ['auth', 'login', '--device'] : ['auth', 'login', '--recommend'];
+    const wrapped = wrapWinCmd(process.platform === 'win32' ? 'dws.cmd' : 'dws', rawArgs);
     return new Promise(resolve => {
       let output = '';
-      const bin = process.platform === 'win32' ? 'dws.cmd' : 'dws';
       let proc;
       try {
-        proc = spawnImpl(bin, args, {
+        proc = spawnImpl(wrapped.bin, wrapped.args, {
           env: { ...process.env, PYTHONUTF8: '1' },
           stdio: ['ignore', 'pipe', 'pipe'],
           windowsHide: true
@@ -399,11 +475,11 @@ function createAssistantHost({
 
   async function installDws() {
     return new Promise(resolve => {
-      const bin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+      const wrapped = wrapWinCmd(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['i', '-g', 'dingtalk-workspace-cli']);
       let output = '';
       let proc;
       try {
-        proc = spawnImpl(bin, ['i', '-g', 'dingtalk-workspace-cli'], {
+        proc = spawnImpl(wrapped.bin, wrapped.args, {
           stdio: ['ignore', 'pipe', 'pipe'],
           windowsHide: true
         });
@@ -425,12 +501,15 @@ function createAssistantHost({
     }
     try {
       const resp = await fetch(`${cleanBase}/rest/api/2/myself`, {
-        headers: { Authorization: `Bearer ${cleanTok}`, Accept: 'application/json' }
+        headers: { Authorization: `Bearer ${cleanTok}`, Accept: 'application/json' },
+        signal: AbortSignal.timeout(10000)
       });
       if (!resp.ok) return { ok: false, error: `Jira 校验失败（HTTP ${resp.status}）` };
       const user = await resp.json();
       const saved = saveSecret('jira_token', cleanTok);
       if (!saved.ok) return saved;
+      saveSecret('jira_base', cleanBase);
+      if (serverProc) await restartBackend();
       return {
         ok: true,
         user: {
@@ -459,6 +538,7 @@ function createAssistantHost({
       monitorRunning: Boolean(monitorProc),
       url: activeUrl,
       externalDetected,
+      secretsCorrupt,
       jiraConfigured: Boolean(getSecret('jira_token')),
       jenkinsConfigured: Boolean(getSecret('jenkins_token')),
       cli: {

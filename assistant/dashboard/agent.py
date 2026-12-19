@@ -133,10 +133,13 @@ def snapshot_runs():
         return json.loads(json.dumps(runs))
 
 
+SECRET_ENV_KEYS = ("JIRA_API_TOKEN", "JENKINS_TOKEN", "JENKINS_USER", "JENKINS_URL", "CSM_NOTIFY_URL")
+
+
 def child_env():
-    """去掉父进程（Claude 会话）注入的变量，避免子 claude 被当成嵌套会话"""
+    """去掉父进程（Claude 会话）变量与敏感凭证，避免子进程嵌套或密钥泄漏。"""
     return {k: v for k, v in os.environ.items()
-            if not (k.startswith("CLAUDE") or k in ("AI_AGENT", "__CFBundleIdentifier"))}
+            if not (k.startswith("CLAUDE") or k in ("AI_AGENT", "__CFBundleIdentifier") or k in SECRET_ENV_KEYS)}
 
 
 def friendly_error(msg):
@@ -147,14 +150,18 @@ def friendly_error(msg):
 
 def call_claude(prompt, cwd, tools=True, timeout=900, model=None):
     """返回 (ok, text, session_id, cost)"""
-    cmd = ["claude", "-p", prompt, "--output-format", "json"] + (["--model", model] if model else [])
+    claude_bin = platform_compat.find_executable("claude")
+    if not claude_bin:
+        return False, "未检测到本机 claude CLI", None, None
+    cmd = [claude_bin, "-p", prompt, "--output-format", "json"] + (["--model", model] if model else [])
     cmd += ["--allowedTools", *READONLY_TOOLS, "--disallowedTools", *DENY_TOOLS] if tools else ["--tools", ""]
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd, env=child_env(),
-                           stdin=subprocess.DEVNULL)
+        p = platform_compat.run_utf8(cmd, timeout=timeout, cwd=cwd, env=child_env())
         out = json.loads(p.stdout)
     except subprocess.TimeoutExpired:
         return False, f"超时（{timeout // 60} 分钟）", None, None
+    except OSError as ex:
+        return False, f"无法启动 claude CLI：{ex}", None, None
     except ValueError:
         return False, friendly_error((p.stderr or p.stdout or "无输出").strip()[-800:]), None, None
     if out.get("is_error"):
@@ -275,7 +282,7 @@ AI 提炼：{a.get('title') or ''}
 def handle_in_terminal(lead, thread, project, cwd, me):
     """在桌面版 Claude 的 Code 标签页新建会话草稿：预填需求上下文（含已有的深度分析结果）和项目目录，
     由用户确认后自己点发送。深链不支持自动发送。"""
-    d = os.path.join(HERE, "handle_prompts")
+    d = os.path.join(DATA_DIR, "handle_prompts")
     os.makedirs(d, exist_ok=True)
     pf = os.path.join(d, f"{abs(hash(lead.get('message_id'))) % 10**10}.md")
     prompt = build_handle_prompt(lead, thread, project, cwd, me)

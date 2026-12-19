@@ -96,7 +96,7 @@ test('assistant-host: safeStorage 加密保存且磁盘不含明文，不可用�
   assert.strictEqual(noEncHost.getSecret('jira_token'), '');
 });
 
-test('assistant-host: secrets.json 损毁时安全降级不崩溃', () => {
+test('assistant-host: secrets.json 损毁时安全降级不崩溃', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'csm-ah-bad-'));
   const dir = path.join(dataDir, 'dingtalk-assistant');
   fs.mkdirSync(dir, { recursive: true });
@@ -113,6 +113,9 @@ test('assistant-host: secrets.json 损毁时安全降级不崩溃', () => {
     log: () => {}
   });
   assert.strictEqual(host.getSecret('jira_token'), '');
+  const st = await host.getStatus();
+  assert.strictEqual(st.secretsCorrupt, true);
+  assert.strictEqual(fs.existsSync(path.join(dir, 'secrets.json.bak')), true);
 });
 
 test('assistant-host: openWindow 单例聚焦，检测到外部旧实例时不抢端口且 dispose 清理子进程', async () => {

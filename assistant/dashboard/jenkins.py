@@ -17,14 +17,19 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = platform_compat.default_data_dir()
 LOG_DIR = os.path.join(DATA_DIR, "build_logs")
 
+import time
+
 _cfg = None
 _perm_cache = None
+_perm_cache_at = 0.0
+PERM_TTL_SEC = 60.0
 
 
 def reset_cache():
-    global _cfg, _perm_cache
+    global _cfg, _perm_cache, _perm_cache_at
     _cfg = None
     _perm_cache = None
+    _perm_cache_at = 0.0
 
 
 def cfg():
@@ -56,9 +61,9 @@ def cfg():
 
 
 def probe_permissions(force: bool = False, timeout: int = 5) -> dict:
-    """探测本机是否有可用的 Jenkins 凭证与只读/触发权限，无权限时自动降级为 readonly。"""
-    global _perm_cache
-    if _perm_cache is not None and not force:
+    """探测本机是否有可用的 Jenkins 凭证与只读/触发权限，无权限时自动降级为 readonly（60s TTL 缓存）。"""
+    global _perm_cache, _perm_cache_at
+    if _perm_cache is not None and not force and (time.time() - _perm_cache_at) < PERM_TTL_SEC:
         return dict(_perm_cache)
     try:
         c = cfg()
@@ -70,6 +75,7 @@ def probe_permissions(force: bool = False, timeout: int = 5) -> dict:
             "url": "",
             "reason": "未配置 Jenkins 凭证（仅展示钉钉群内只读构建信息）",
         }
+        _perm_cache_at = time.time()
         return dict(_perm_cache)
 
     try:
@@ -90,6 +96,7 @@ def probe_permissions(force: bool = False, timeout: int = 5) -> dict:
             "url": c.get("url", ""),
             "reason": f"无法访问 Jenkins（{type(ex).__name__}），仅展示钉钉群内只读构建信息",
         }
+    _perm_cache_at = time.time()
     return dict(_perm_cache)
 
 

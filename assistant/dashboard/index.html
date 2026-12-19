@@ -1504,14 +1504,14 @@ async function cleanupDisk() {
 
 // ========== ACTIONS ==========
 async function startDecision(tid, go) {
-  const note = prompt(go ? "补充给 Claude 的意见（可留空）：" : "不做理由（可留空，将提炼为项目规则）：", "");
-  if (note === null) return;
-  const r = await post(`/api/auto/${go ? 'start_go' : 'start_no'}`, { id: tid, note });
+  const text = prompt(go ? "补充给 Claude 的意见（可留空）：" : "不做理由（可留空，将提炼为项目规则）：", "");
+  if (text === null) return;
+  const r = await post(`/api/auto/${go ? 'start_go' : 'start_no'}`, { id: tid, text });
   toast(r.msg || (r.ok ? "已处理" : "失败"));
   loadData();
 }
 async function reopenAct(id, go) {
-  const r = await post(`/api/auto/${go ? 'start_reopen' : 'dismiss_reopen'}`, { id });
+  const r = await post(`/api/auto/${go ? 'start_reopen' : 'dismiss_reopen'}`, { eid: id });
   toast(r.msg || (r.ok ? "已处理" : "失败"));
   loadData();
 }
@@ -1622,8 +1622,18 @@ async function openApprove(tid) {
   }).join("");
   const tok = t.token_totals || {};
   const tokLine = tok.total ? `<div class="mono" style="font-size:11.5px;color:var(--ink-2)">Token 消耗：总计 <b>${fmtTok(tok.total)}</b>（输入 ${tok.input} / 输出 ${tok.output} / 缓存创建 ${tok.cache_create} / 缓存读取 ${tok.cache_read}）</div>` : "";
+  const cs = t.change_summary || null;
+  const rchecks = Array.isArray(t.repo_checks) ? t.repo_checks : [];
+  const metaBanner = (t.repo_type || cs || rchecks.length) ? `
+    <div style="font-size:12px;background:rgba(14,165,233,.08);border:1px solid rgba(14,165,233,.25);border-radius:8px;padding:8px 10px;display:flex;flex-direction:column;gap:4px">
+      <div>仓库类型：<b>${esc(t.repo_type || 'code')}</b>${cs ? ` · 文本 ${cs.text_files?.length || 0} / 二进制 ${cs.binary_files?.length || 0} / 场景资产 ${cs.editor_files?.length || 0}` : ''}</div>
+      ${cs && cs.requires_manual_merge ? `<div style="color:#fbbf24">⚠️ 包含二进制或场景资产改动，已降级为人工确认合并，请在对应编辑器中验收。</div>` : ''}
+      ${cs && (cs.binary_files || []).length ? `<div class="mono" style="font-size:11px;color:var(--ink-2)">${cs.binary_files.map(b => `${esc(b.path)} (${b.before_bytes}B → ${b.after_bytes}B)`).join('<br>')}</div>` : ''}
+      ${rchecks.map(c => `<div style="color:${c.ok ? '#34d399' : '#f87171'}">${c.ok ? '✓' : '✗'} ${esc(c.check)}: ${esc(c.detail)}</div>`).join('')}
+    </div>` : "";
   openModal(t.title, `
     <div style="font-size:12.5px">${esc(f.summary || t.error || '')}</div>
+    ${metaBanner}
     ${tokLine}
     ${t.source === 'req' && f.reply_draft ? `<div class="field"><label>回群草稿</label><textarea class="textarea" id="apReply">${esc(f.reply_draft)}</textarea></div>` : ''}
     ${t.source === 'jira' ? `<div class="field"><label>Jira 评论</label><textarea class="textarea" id="apJira">${esc(f.jira_comment || f.summary || '')}</textarea></div>` : ''}
@@ -1731,18 +1741,31 @@ async function saveReminder() {
   loadData();
 }
 
-function openManualTask() {
+async function openManualTask() {
   const projs = (D.my_projects || []).map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join("");
+  const pdata = await api("/api/projects").catch(() => ({ projects: [] }));
+  window._mtProjects = pdata.projects || [];
+  const drawRepos = () => {
+    const selProj = $("#mtProj")?.value || "";
+    const p = (window._mtProjects || []).find(x => x.name === selProj);
+    const repos = (p && p.repos) || [];
+    const el = $("#mtRepo");
+    if (!el) return;
+    el.innerHTML = `<option value="">自动匹配推荐仓库</option>` + repos.map(r => `<option value="${esc(r.id)}">[${esc(r.type || 'code')}] ${esc(r.label || r.path)}</option>`).join("");
+  };
   openModal("手动派发自主任务", `
     <div class="form-row">
       <div class="field"><label>项目</label><select class="select" id="mtProj">${projs}</select></div>
-      <div class="field"><label>任务标题</label><input class="input" id="mtTitle" placeholder="简明描述"></div>
+      <div class="field"><label>目标仓库</label><select class="select" id="mtRepo"><option value="">自动匹配推荐仓库</option></select></div>
     </div>
+    <div class="field"><label>任务标题</label><input class="input" id="mtTitle" placeholder="简明描述"></div>
     <div class="field"><label>指令说明</label><textarea class="textarea" id="mtPrompt" placeholder="告诉 Claude 要完成什么、验收标准是什么…"></textarea></div>
   `, `<button class="btn primary" onclick="saveManualTask()">派发</button>`);
+  $("#mtProj").onchange = drawRepos;
+  drawRepos();
 }
 async function saveManualTask() {
-  const r = await post("/api/auto/start_manual", { project: $("#mtProj").value, title: $("#mtTitle").value, prompt: $("#mtPrompt").value });
+  const r = await post("/api/auto/start_manual", { project: $("#mtProj").value, repo_id: $("#mtRepo")?.value || "", title: $("#mtTitle").value, prompt: $("#mtPrompt").value });
   toast(r.msg || (r.ok ? "已派发" : "失败"));
   if (r.ok) closeModal();
   loadData();
@@ -1839,7 +1862,7 @@ async function hideProj(p) {
 
 async function openSettings() {
   const st = ((D.auto || {}).settings || {});
-  const w = await api("/api/widget_settings");
+  const w = {};
   const dc = ((D.extras || {}).digest_cfg || {});
   const lvOpts = (cur) => ["L1", "L2", "L3"].map(l => `<option value="${l}" ${cur === l ? 'selected' : ''}>${l === 'L1' ? 'L1 自动' : l === 'L2' ? 'L2 确认' : 'L3 禁用'}</option>`).join("");
   const catRows = CAT_MAP.map(([k, sw, lbl]) => {
@@ -1859,7 +1882,7 @@ async function openSettings() {
     </div>
     <div class="form-row">
       <div class="field"><label>每日预算（USD）</label><input class="input" id="stBudget" type="number" step="1" value="${st.daily_budget || 20}"></div>
-      <div class="field"><label>桌面悬浮窗</label><label style="display:flex;align-items:center;gap:6px;padding-top:6px"><input type="checkbox" id="stWidVis" ${w.visible ? 'checked' : ''}> 显示浮窗 <input type="checkbox" id="stWidPin" ${w.pinned ? 'checked' : ''} style="margin-left:10px"> 置顶</label></div>
+      <div class="field"><label>工作树目录（留空用默认数据目录）</label><input class="input" id="stWtRoot" value="${esc(st.worktree_root || '')}" placeholder="可选：与目标仓库同盘"></div>
     </div>
     <div style="font-size:12px;font-weight:650;color:var(--accent);margin-top:6px">定时晨报 / 收工日报（发到钉钉单聊）</div>
     <div class="form-row">
@@ -1876,8 +1899,8 @@ async function saveSettings() {
     patch.start_confirm[el.dataset.cat] = v === "confirm";
   });
   $$(".st-lv").forEach(el => patch.levels[el.dataset.act] = el.value);
+  patch.worktree_root = ($("#stWtRoot")?.value || "").trim();
   await post("/api/auto/settings", { patch });
-  await post("/api/widget_settings", { visible: $("#stWidVis").checked, pinned: $("#stWidPin").checked });
   await post("/api/digest/config", {
     morning_enabled: $("#dgMOn").checked, morning_time: $("#dgMTime").value,
     evening_enabled: $("#dgEOn").checked, evening_time: $("#dgETime").value,

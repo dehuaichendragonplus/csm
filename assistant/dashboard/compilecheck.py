@@ -19,10 +19,12 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 
+import platform_compat
+
 HERE = os.path.dirname(os.path.abspath(__file__))
-CACHE_ROOT = os.path.join(HERE, "compile_cache")
-CSC = "/usr/local/share/dotnet/sdk/8.0.301/Roslyn/bincore/csc.dll"
-DOTNET = "/usr/local/share/dotnet/dotnet"
+CACHE_ROOT = os.path.join(platform_compat.default_data_dir(), "compile_cache")
+DOTNET = platform_compat.find_executable("dotnet") or "/usr/local/share/dotnet/dotnet"
+CSC = os.environ.get("CSM_ROSLYN_CSC") or "/usr/local/share/dotnet/sdk/8.0.301/Roslyn/bincore/csc.dll"
 MAX_DEPENDENTS = 12
 ERR_RE = re.compile(r"^(?P<file>.+?)\((?P<line>\d+),(?P<col>\d+)\): error (?P<code>CS\d+): (?P<msg>.*)$")
 

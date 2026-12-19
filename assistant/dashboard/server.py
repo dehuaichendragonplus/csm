@@ -76,7 +76,44 @@ def _load_template_config():
 
 DEFAULT_CONFIG = _load_template_config()
 
+def _host_ok(self_handler):
+    host = (self_handler.headers.get("Host") or "").strip().lower()
+    if not host:
+        return True
+    try:
+        server_port = self_handler.server.server_address[1]
+    except Exception:
+        server_port = None
+    allowed = {"127.0.0.1", "localhost"}
+    if server_port:
+        allowed.update({f"127.0.0.1:{server_port}", f"localhost:{server_port}"})
+    if host not in allowed:
+        self_handler.send(403, '{"error":"invalid host"}')
+        return False
+    return True
+
+
+def _origin_matches(self_handler):
+    if not _host_ok(self_handler):
+        return False
+    origin = (self_handler.headers.get("Origin") or "").strip()
+    if not origin:
+        return True
+    try:
+        parsed = urllib.parse.urlparse(origin)
+        server_port = self_handler.server.server_address[1]
+    except Exception:
+        self_handler.send(403, '{"error":"forbidden"}')
+        return False
+    if parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost") or parsed.port != server_port:
+        self_handler.send(403, '{"error":"forbidden"}')
+        return False
+    return True
+
+
 lock = threading.Lock()
+MAX_BODY_BYTES = 2 * 1024 * 1024
+cfg_lock = threading.RLock()
 data = {"requirements": [], "builds": [], "build_groups": [], "jira": {}, "repos": [], "releases": [],
         "todos": [], "todo_groups": [], "calendar": [], "meta": {}, "errors": {}}
 
@@ -786,28 +823,32 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(b)
 
     def _origin_ok(self):
-        origin = self.headers.get("Origin", "")
-        if origin and not re.match(r"^http://(127\.0\.0\.1|localhost):\d+$", origin):
-            self.send(403, '{"error":"forbidden"}')
-            return False
-        return True
+        return _origin_matches(self)
 
     def _read_json_body(self):
-        n = int(self.headers.get("Content-Length") or 0)
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return {}
+        if n <= 0 or n > MAX_BODY_BYTES:
+            return {}
         try:
             return json.loads(self.rfile.read(n) or b"{}")
         except Exception:
             return {}
 
     def _projects_payload(self):
-        return {
-            "ok": True,
-            "jira_base": CFG.get("jira_base") or "",
-            "projects": CFG.get("projects") or [],
-            "ignored_paths": load_ignored_paths(),
-        }
+        with cfg_lock:
+            return {
+                "ok": True,
+                "jira_base": CFG.get("jira_base") or "",
+                "projects": list(CFG.get("projects") or []),
+                "ignored_paths": load_ignored_paths(),
+            }
 
     def do_GET(self):
+        if not self._origin_ok():
+            return
         path_only = urllib.parse.urlparse(self.path).path
         if path_only == "/api/env/status":
             prof = identity.load_profile(PROFILE)
@@ -837,8 +878,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/api/widget_settings"):
             return self.send(200, json.dumps(widget_settings(), ensure_ascii=False))
         if self.path.split("?")[0] in ("/widget", "/widget.html"):
-            with open(os.path.join(HERE, "widget.html"), "rb") as f:
-                return self.send(200, f.read(), "text/html; charset=utf-8")
+            return self.send(404, '{"error":"desktop widget retired"}')
         if self.path.split("?")[0] in ("/weekly", "/weekly.html"):
             with open(os.path.join(HERE, "weekly.html"), "rb") as f:
                 return self.send(200, f.read(), "text/html; charset=utf-8")
@@ -923,6 +963,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/api/auto"):
             return self.send(200, json.dumps({**autorun.payload(), "card": cardapprove.state}, ensure_ascii=False))
         if self.path.startswith("/api/data"):
+            jk_perm = jenkins.probe_permissions()
+            prof_snap = identity.load_profile(PROFILE)
             with lock:
                 mp = my_projects()
                 mp_set = set(mp)
@@ -989,8 +1031,8 @@ class Handler(BaseHTTPRequestHandler):
                 epl["devices"] = extras.probe_devices()
                 payload["extras"] = epl
                 payload["media_cache"] = media.cache_stats()
-                payload["jenkins"] = jenkins.probe_permissions()
-                payload["identity"] = identity.load_profile(PROFILE)
+                payload["jenkins"] = jk_perm
+                payload["identity"] = prof_snap
                 return self.send(200, json.dumps(payload, ensure_ascii=False))
         self.send(404, '{"error":"not found"}')
 
@@ -1001,23 +1043,27 @@ class Handler(BaseHTTPRequestHandler):
         path_only = urllib.parse.urlparse(self.path).path
         if path_only.startswith("/api/projects/"):
             target_name = urllib.parse.unquote(path_only[len("/api/projects/"):]).strip()
-            projs = CFG.setdefault("projects", [])
-            idx = next((i for i, p in enumerate(projs) if p.get("name") == target_name), -1)
-            if idx < 0:
-                return self.send(404, json.dumps({"ok": False, "msg": "项目不存在"}, ensure_ascii=False))
-            cur = dict(projs[idx])
-            if body.get("name") and str(body["name"]).strip():
-                cur["name"] = str(body["name"]).strip()
-            if "jira" in body:
-                cur["jira"] = str(body.get("jira") or "").strip()
-            if "aliases" in body and isinstance(body.get("aliases"), list):
-                cur["aliases"] = [str(a).strip() for a in body["aliases"] if str(a).strip()]
-            if "enabled" in body:
-                cur["enabled"] = bool(body.get("enabled"))
-            if "repos" in body and isinstance(body.get("repos"), list):
-                cur["repos"] = [repo_policy.normalize_repo(r) for r in body["repos"] if r]
-            projs[idx] = cur
-            save_projects_cfg()
+            with cfg_lock:
+                projs = CFG.setdefault("projects", [])
+                idx = next((i for i, p in enumerate(projs) if p.get("name") == target_name), -1)
+                if idx < 0:
+                    return self.send(404, json.dumps({"ok": False, "msg": "项目不存在"}, ensure_ascii=False))
+                cur = dict(projs[idx])
+                if body.get("name") and str(body["name"]).strip():
+                    new_name = str(body["name"]).strip()
+                    if new_name != target_name and any(p.get("name", "").lower() == new_name.lower() for i2, p in enumerate(projs) if i2 != idx):
+                        return self.send(409, json.dumps({"ok": False, "msg": "目标项目名称已存在"}, ensure_ascii=False))
+                    cur["name"] = new_name
+                if "jira" in body:
+                    cur["jira"] = str(body.get("jira") or "").strip()
+                if "aliases" in body and isinstance(body.get("aliases"), list):
+                    cur["aliases"] = [str(a).strip() for a in body["aliases"] if str(a).strip()]
+                if "enabled" in body:
+                    cur["enabled"] = bool(body.get("enabled"))
+                if "repos" in body and isinstance(body.get("repos"), list):
+                    cur["repos"] = [repo_policy.normalize_repo(r) for r in body["repos"] if r]
+                projs[idx] = cur
+                save_projects_cfg()
             return self.send(200, json.dumps(self._projects_payload(), ensure_ascii=False))
         self.send(404, '{"error":"not found"}')
 
@@ -1056,8 +1102,18 @@ class Handler(BaseHTTPRequestHandler):
             ME_NAME = ""
             return self.send(200, json.dumps({"ok": True, "profile": prof}, ensure_ascii=False))
         if path_only == "/api/jira/verify":
-            base = str(body.get("jira_base") or CFG.get("jira_base") or "").strip()
-            tok = str(body.get("token") or jira_token() or "").strip()
+            configured_base = str(CFG.get("jira_base") or "").strip()
+            base = str(body.get("jira_base") or configured_base).strip()
+            parsed_base = urllib.parse.urlparse(base)
+            if parsed_base.scheme not in ("http", "https") or not parsed_base.netloc:
+                return self.send(400, json.dumps({"ok": False, "error": "Jira 地址必须以 http:// 或 https:// 开头"}, ensure_ascii=False))
+            tok = str(body.get("token") or "").strip()
+            if not tok:
+                cfg_parsed = urllib.parse.urlparse(configured_base)
+                if parsed_base.scheme == cfg_parsed.scheme and parsed_base.netloc == cfg_parsed.netloc:
+                    tok = jira_token()
+                else:
+                    return self.send(400, json.dumps({"ok": False, "error": "更换 Jira 地址时必须显式提供 Token"}, ensure_ascii=False))
             res = identity.detect_jira_identity(base, tok)
             if res.get("ok"):
                 prof = identity.load_profile(PROFILE)
@@ -1065,9 +1121,6 @@ class Handler(BaseHTTPRequestHandler):
                 prof["jira_display_name"] = res["display_name"]
                 prof["jira_email"] = res["email"]
                 identity.save_profile(PROFILE, prof)
-                if base and base != CFG.get("jira_base"):
-                    CFG["jira_base"] = base
-                    save_projects_cfg()
             return self.send(200 if res.get("ok") else 400, json.dumps(res, ensure_ascii=False))
         if path_only == "/api/projects":
             name = str(body.get("name") or "").strip()
@@ -1359,7 +1412,7 @@ def repo_path_of(project):
             cand = os.path.join(root, project)
             if os.path.isdir(cand):
                 return cand
-    return ROOT
+    return ""
 
 
 def save_projects_cfg():
@@ -1552,12 +1605,8 @@ def reply_api(action, body):
 # ---------- 自主执行引擎 ----------
 
 # 归属校验：自主执行只处理明确指派给我的事（手动点按钮也一样），别人的需求一律不碰
-MY_BUILD_NAMES = ("dehuai", "陈德怀", "德怀")
-
-
 def req_assigned(items):
-    """钉钉需求：AI 判定执行人是我，且至少一条消息明确指向我（单聊 / @我 / 点名 / 引用我）。
-    「我负责项目的换界面消息」这条展示例外不算指派"""
+    """钉钉需求：AI 判定执行人是我，且至少一条消息明确指向我（单聊 / @我 / 点名 / 引用我）。"""
     ai_ok = any((i.get("ai") or {}).get("is_req") or i.get("override") is True for i in items)
     return ai_ok and any(refine.addressed_to_me(i) for i in items)
 
@@ -1568,8 +1617,8 @@ def jira_assigned(key):
 
 
 def build_assigned(b):
-    names = [n.lower() for n in MY_BUILD_NAMES + tuple(refine._me or ())]
-    return any(n in (b.get("by") or "").lower() for n in names)
+    prof = identity.load_profile(PROFILE)
+    return identity.is_me_author(b.get("by") or "", prof)
 
 
 def msg_assigned(e):
@@ -1724,7 +1773,10 @@ def auto_api(action, body):
                 return False, {"ok": False, "warn": True,
                                "msg": f"「{items[0].get('chat')}」{mins:.0f} 分钟前还有新消息，讨论可能还没结束。确定现在就派活？"}
         spec = req_ctx(root, items)
-        ok, msg, tid = autorun.create_task("req", root, spec["title"], spec["project"], spec["repo"], spec["context"], spec["meta"])
+        proj_repos = repos_of(spec["project"])
+        chosen_repo = next((r for r in proj_repos if r.get("id") == body.get("repo_id")), None) or repo_policy.route_repo_for_request(proj_repos, spec["title"] + " " + (spec["context"] or "")[:500])
+        target_path = (chosen_repo or {}).get("path") or spec["repo"]
+        ok, msg, tid = autorun.create_task("req", root, spec["title"], spec["project"], target_path, spec["context"], spec["meta"], repo_meta=chosen_repo)
         return ok, {"ok": ok, "msg": msg, "id": tid}
     if action == "start_jira":
         key = body.get("key") or ""
@@ -1738,7 +1790,10 @@ def auto_api(action, body):
             autorun.ledger("-", "not_mine", True, f"拒绝：{key} 经办人不是我（{issue.get('assignee')}）")
             return False, {"ok": False, "msg": f"{key} 当前经办人是 {issue.get('assignee') or '别人'}，不是你，自主执行不处理"}
         spec = jira_ctx(key, [issue])
-        ok, msg, tid = autorun.create_task("jira", key, spec["title"], spec["project"], spec["repo"], spec["context"], spec["meta"])
+        proj_repos = repos_of(spec["project"])
+        chosen_repo = next((r for r in proj_repos if r.get("id") == body.get("repo_id")), None) or repo_policy.route_repo_for_request(proj_repos, spec["title"] + " " + (spec["context"] or "")[:500])
+        target_path = (chosen_repo or {}).get("path") or spec["repo"]
+        ok, msg, tid = autorun.create_task("jira", key, spec["title"], spec["project"], target_path, spec["context"], spec["meta"], repo_meta=chosen_repo)
         return ok, {"ok": ok, "msg": msg, "id": tid}
     if action == "start_build":
         key, num = body.get("key") or "", str(body.get("number") or "")
@@ -1762,9 +1817,12 @@ def auto_api(action, body):
         ok, msg, tid = autorun.create_res_task(project, repo_path_of(project), None, body.get("branch") or "")
         return ok, {"ok": ok, "msg": msg, "id": tid}
     if action == "start_manual":
-        repo = body.get("repo") or repo_path_of(body.get("project") or "")
+        proj_name = body.get("project") or ""
+        proj_repos = repos_of(proj_name)
+        chosen_repo = next((r for r in proj_repos if r.get("id") == body.get("repo_id") or r.get("path") == body.get("repo")), None) or repo_policy.route_repo_for_request(proj_repos, (body.get("title") or "") + " " + (body.get("prompt") or "")[:500])
+        repo = body.get("repo") or (chosen_repo or {}).get("path") or repo_path_of(proj_name)
         ok, msg, tid = autorun.create_task("manual", f"manual-{time.time():.0f}", body.get("title") or "手动任务",
-                                           body.get("project") or os.path.basename(repo), repo, body.get("prompt") or "")
+                                           proj_name or os.path.basename(repo), repo, body.get("prompt") or "", repo_meta=chosen_repo)
         return ok, {"ok": ok, "msg": msg, "id": tid}
     if action == "settings":
         return True, {"ok": True, "settings": autorun.update_settings(body.get("patch") or {})}
@@ -1803,11 +1861,11 @@ def data_ready():
 
 
 def monitor_alive():
-    pidf = os.path.join(ROOT, "logs", "monitor.pid")
+    pidf = os.path.join(DATA_DIR, "logs", "monitor.pid")
     try:
-        pid = int(open(pidf).read().strip())
-        os.kill(pid, 0)
-        return True
+        with open(pidf, encoding="utf-8") as f:
+            pid = int(f.read().strip())
+        return platform_compat.is_process_alive(pid)
     except Exception:
         return False
 
@@ -1863,6 +1921,12 @@ def main():
                   ledger=autorun.ledger, send_card=cardapprove.send_promise,
                   send_wait_card=cardapprove.send_wait_card, send_nudge=send_nudge)
     port = int(os.environ.get("CSM_ASSISTANT_PORT") or CFG.get("port") or 8787)
+    try:
+        os.makedirs(os.path.join(DATA_DIR, "logs"), exist_ok=True)
+        with open(os.path.join(DATA_DIR, "logs", "server.pid"), "w", encoding="utf-8") as f:
+            f.write(str(os.getpid()))
+    except OSError:
+        pass
     srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     print(f"监控后台已启动：http://127.0.0.1:{port}", flush=True)
     srv.serve_forever()

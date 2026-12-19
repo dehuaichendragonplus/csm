@@ -90,6 +90,17 @@ class TestPlatformCompat(unittest.TestCase):
             self.assertIn("available", status[key])
         self.assertTrue(status["python"]["available"])
 
+    def test_wrap_cmd_for_windows_wraps_cmd_and_bat(self):
+        wrapped = platform_compat.wrap_cmd_for_windows(["C:\\npm\\dws.CMD", "auth", "status"], windows_override=True)
+        self.assertEqual(wrapped[1:4], ["/d", "/s", "/c"])
+        self.assertEqual(wrapped[4], "C:\\npm\\dws.CMD")
+        self.assertEqual(platform_compat.wrap_cmd_for_windows(["dws", "auth"], windows_override=False), ["dws", "auth"])
+
+    def test_is_process_alive_for_self_and_invalid_pid(self):
+        self.assertTrue(platform_compat.is_process_alive(os.getpid()))
+        self.assertFalse(platform_compat.is_process_alive(-1))
+        self.assertFalse(platform_compat.is_process_alive(99999999))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,10 +9,12 @@ import threading
 import time
 from datetime import datetime, timedelta
 
+import platform_compat
+
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-EVENTS = os.path.join(ROOT, "logs", "events.jsonl")
-STATE_FILE = os.path.join(HERE, "feeds_state.json")
+DATA_DIR = platform_compat.default_data_dir()
+EVENTS = os.path.join(DATA_DIR, "logs", "events.jsonl")
+STATE_FILE = os.path.join(DATA_DIR, "feeds_state.json")
 
 lock = threading.Lock()
 _state = {

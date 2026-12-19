@@ -16,11 +16,13 @@ import uuid
 import agent
 import autorun
 import promises
+import platform_compat
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CARD_DIR = os.path.join(HERE, "autorun_cards")
+DATA_DIR = platform_compat.default_data_dir()
+CARD_DIR = os.path.join(DATA_DIR, "autorun_cards")
 CATALOG = "https://dingtalk.com/card/a2ui/catalogs/public/catalog.json"
-EVENT_LOG = os.path.join(HERE, "logs", "card_events.jsonl")
+EVENT_LOG = os.path.join(DATA_DIR, "logs", "card_events.jsonl")
 ME = {"uid": None, "odid": None}
 state = {"listener": "未启动", "last_event": None, "sent": 0, "handled": 0}
 _lock = threading.Lock()

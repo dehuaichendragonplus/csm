@@ -25,9 +25,23 @@
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
   }[c]));
 
+  function safeHttpUrl(raw) {
+    try {
+      const u = new URL(String(raw || ''));
+      return (u.protocol === 'http:' || u.protocol === 'https:') ? u.toString() : '';
+    } catch (_) {
+      return '';
+    }
+  }
+
   let envState = null;
   let lastScan = null;
+  let dwsLogUnsub = null;
   let projectsCache = { jira_base: 'https://jira.dragonplus.vip', projects: [], ignored_paths: [] };
+
+  function clearDwsLogSub() {
+    if (dwsLogUnsub) { try { dwsLogUnsub(); } catch (_) {} dwsLogUnsub = null; }
+  }
 
   async function api(url, opts = {}) {
     const resp = await fetch(url, {
@@ -37,7 +51,9 @@
       body: opts.body && typeof opts.body !== 'string' ? JSON.stringify(opts.body) : opts.body
     });
     const data = await resp.json().catch(() => ({}));
-    if (!resp.ok && !data.msg && !data.error) throw new Error(`HTTP ${resp.status}`);
+    if (!resp.ok || data.ok === false) {
+      throw new Error(data.msg || data.error || `HTTP ${resp.status}`);
+    }
     return data;
   }
 
@@ -97,8 +113,8 @@
         <div class="csm-shell-bd" id="csm-shell-body"></div>
       </div>`;
     document.body.appendChild(ov);
-    ov.querySelector('#csm-shell-close').onclick = () => ov.classList.add('hidden');
-    ov.onclick = e => { if (e.target === ov) ov.classList.add('hidden'); };
+    ov.querySelector('#csm-shell-close').onclick = () => { clearDwsLogSub(); ov.classList.add('hidden'); };
+    ov.onclick = e => { if (e.target === ov) { clearDwsLogSub(); ov.classList.add('hidden'); } };
     ov.querySelectorAll('.csm-shell-tab').forEach(btn => {
       btn.onclick = () => openTab(btn.dataset.tab);
     });
@@ -125,6 +141,7 @@
   }
 
   async function openTab(tab = 'setup') {
+    clearDwsLogSub();
     const ov = ensureShellOverlay();
     ov.classList.remove('hidden');
     ov.querySelectorAll('.csm-shell-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
@@ -143,9 +160,13 @@
     const dwsAuth = (st && st.dws_auth) || {};
     const jk = (st && st.jenkins) || { mode: 'readonly', reason: '未配置凭证' };
     const jiraBase = (st && st.jira_base) || 'https://jira.dragonplus.vip';
-    const patUrl = `${jiraBase.replace(/\/+$/, '')}/secure/ViewProfile.jspa?selectedTab=com.atlassian.pats.pats-plugin:jira-user-personal-access-tokens`;
+    const safeBase = safeHttpUrl(jiraBase);
+    const patUrl = safeBase ? safeHttpUrl(`${safeBase.replace(/\/+$/, '')}/secure/ViewProfile.jspa?selectedTab=com.atlassian.pats.pats-plugin:jira-user-personal-access-tokens`) : '';
+    const profileUrl = safeBase ? safeHttpUrl(`${safeBase.replace(/\/+$/, '')}/secure/ViewProfile.jspa`) : '';
 
     bd.innerHTML = `
+      ${hostSt && hostSt.externalDetected ? `<div class="csm-card" style="border-color:rgba(245,158,11,.4)"><div class="csm-row"><span>检测到外部已在运行旧版钉钉私人助手（${esc(hostSt.url || '')}）</span><button class="csm-btn primary" id="csm-switch-isolated">切换独立端口托管</button></div></div>` : ''}
+      ${hostSt && hostSt.secretsCorrupt ? `<div class="csm-card" style="border-color:rgba(248,113,113,.4)"><div class="csm-muted" style="color:#fca5a5">⚠️ 本地加密凭证文件曾损坏并已备份为 secrets.json.bak，请重新保存 Jira Token。</div></div>` : ''}
       <div class="csm-card">
         <div class="csm-row"><strong>1. Python 运行环境</strong><span class="csm-badge ${cli.python && cli.python.available ? 'ok' : 'warn'}">${cli.python && cli.python.available ? esc(cli.python.version || '已就绪') : '未检测到 Python 3.10+'}</span></div>
         <div class="csm-muted" style="margin-top:4px">${cli.python && cli.python.available ? esc(cli.python.path || '') : '请安装 Python 3.10 或更高版本后重启 CSM。'}</div>
@@ -168,8 +189,8 @@
         <div class="csm-row"><strong>3. 连接 Jira（可选，用于个人工单跟进）</strong><span class="csm-badge ${st && st.jira_configured ? 'ok' : ''}">${st && st.jira_configured ? '已加密配置' : '未配置'}</span></div>
         <div class="csm-muted" style="margin-top:6px">步骤：① 点击下方链接在浏览器打开 Jira → ② 右上角头像 → Personal Access Tokens → Create token → ③ 复制粘贴回来（使用系统钥匙串/DPAPI 加密保存）。</div>
         <div class="csm-row" style="margin-top:8px;justify-content:flex-start">
-          <a class="csm-btn" href="${esc(patUrl)}" target="_blank" rel="noopener">打开 Jira Token 页面 ↗</a>
-          <a class="csm-btn" href="${esc(jiraBase)}/secure/ViewProfile.jspa" target="_blank" rel="noopener">打开个人资料页 ↗</a>
+          ${patUrl ? `<a class="csm-btn" href="${esc(patUrl)}" target="_blank" rel="noopener">打开 Jira Token 页面 ↗</a>` : ''}
+          ${profileUrl ? `<a class="csm-btn" href="${esc(profileUrl)}" target="_blank" rel="noopener">打开个人资料页 ↗</a>` : ''}
         </div>
         <div class="csm-row" style="margin-top:10px;justify-content:flex-start">
           <input class="csm-input" id="csm-jira-base" value="${esc(jiraBase)}" placeholder="Jira 地址" style="width:240px">
@@ -186,9 +207,14 @@
 
     const logEl = bd.querySelector('#csm-dws-log');
     const appendLog = txt => { logEl.style.display = 'block'; logEl.textContent += txt; logEl.scrollTop = logEl.scrollHeight; };
-    const off = bridge && bridge.onDwsLoginOutput ? bridge.onDwsLoginOutput(d => appendLog(d.text || '')) : null;
+    clearDwsLogSub();
+    if (bridge && bridge.onDwsLoginOutput) dwsLogUnsub = bridge.onDwsLoginOutput(d => appendLog(d.text || ''));
+    const isoBtn = bd.querySelector('#csm-switch-isolated');
+    if (isoBtn && bridge && bridge.openIsolated) {
+      isoBtn.onclick = async () => { isoBtn.disabled = true; await bridge.openIsolated(); };
+    }
 
-    bd.querySelector('#csm-env-recheck').onclick = async () => { if (off) off(); await renderSetup(bd); };
+    bd.querySelector('#csm-env-recheck').onclick = async () => { clearDwsLogSub(); await renderSetup(bd); };
     const instBtn = bd.querySelector('#csm-dws-install');
     if (instBtn) {
       instBtn.onclick = async () => {
@@ -206,10 +232,13 @@
       const r = await bridge.runDwsLogin({ device });
       appendLog(r.ok ? '\n✅ 授权成功，正在刷新身份…\n' : `\n❌ 授权未完成：${r.error || r.output || ''}\n`);
       if (r.ok) {
-        await api('/api/identity', { method: 'POST', body: { refresh: true } });
+        await api('/api/identity', { method: 'POST', body: { refresh: true } }).catch(() => {});
         if (bridge.startMonitor) bridge.startMonitor();
+        clearDwsLogSub();
+        await renderSetup(bd);
+        return;
       }
-      if (off) off();
+      clearDwsLogSub();
     };
     bd.querySelector('#csm-dws-login').onclick = () => doLogin(false);
     bd.querySelector('#csm-dws-device').onclick = () => doLogin(true);
@@ -343,9 +372,14 @@
 
       const ignoredPaths = [];
       box.querySelectorAll('[data-ign]').forEach(btn => {
-        btn.onclick = () => {
-          ignoredPaths.push(btn.dataset.ign);
-          btn.closest('.csm-repo-line').remove();
+        btn.onclick = async () => {
+          const ignPath = btn.dataset.ign;
+          try {
+            await api('/api/projects/discover/apply', { method: 'POST', body: { selected: [], ignored_paths: [ignPath] } });
+            btn.closest('.csm-repo-line').remove();
+          } catch (err) {
+            alert(`忽略失败：${err.message}`);
+          }
         };
       });
       box.querySelector('#csm-disc-apply').onclick = async () => {
@@ -358,7 +392,7 @@
         });
         await api('/api/projects/discover/apply', {
           method: 'POST',
-          body: { selected: Array.from(pickedMap.values()), ignored_paths: ignoredPaths, inferred_profile: res.inferred_profile }
+          body: { selected: Array.from(pickedMap.values()), ignored_paths: [], inferred_profile: res.inferred_profile }
         });
         await renderProjects(bd);
       };
@@ -451,8 +485,14 @@
 
     const saveRepoEdit = async (pi, ri, patch) => {
       const p = projs[pi];
-      const repos = (p.repos || []).map((r, i) => i === ri ? { ...r, ...patch } : r);
-      await api(`/api/projects/${encodeURIComponent(p.name)}`, { method: 'PUT', body: { repos } });
+      const nextRepos = (p.repos || []).map((r, i) => i === ri ? { ...r, ...patch } : r);
+      try {
+        await api(`/api/projects/${encodeURIComponent(p.name)}`, { method: 'PUT', body: { repos: nextRepos } });
+        p.repos = nextRepos;
+      } catch (err) {
+        alert(`保存仓库设置失败：${err.message}`);
+        await renderProjects(bd);
+      }
     };
     bd.querySelectorAll('[data-rtype]').forEach(el => {
       el.onchange = () => { const [pi, ri] = el.dataset.rtype.split(':').map(Number); saveRepoEdit(pi, ri, { type: el.value }); };

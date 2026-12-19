@@ -18,13 +18,14 @@ import time
 import urllib.request
 from datetime import datetime
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-BUILD_LOGS = os.path.join(HERE, "build_logs")
-COMPILE_CACHE = os.path.join(HERE, "compile_cache")
-DIFF_DIR = os.path.join(HERE, "autorun_diffs")
-MEDIA_CACHE = os.path.join(HERE, "media_cache")
 import platform_compat
+
+HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = platform_compat.default_data_dir()
+BUILD_LOGS = os.path.join(DATA_DIR, "build_logs")
+COMPILE_CACHE = os.path.join(DATA_DIR, "compile_cache")
+DIFF_DIR = os.path.join(DATA_DIR, "autorun_diffs")
+MEDIA_CACHE = os.path.join(DATA_DIR, "media_cache")
 WT_ROOT = os.environ.get("CSM_WORKTREE_ROOT") or os.path.join(DATA_DIR, "worktrees")
 
 RETENTION_RULES = {

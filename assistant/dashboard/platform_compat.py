@@ -90,8 +90,57 @@ def build_utf8_env(extra: dict | None = None) -> dict:
     return env
 
 
+def wrap_cmd_for_windows(cmd: list[str], windows_override: bool | None = None) -> list[str]:
+    """Windows 下 .cmd/.bat 无法直接被 CreateProcess(shell=False) 执行，经 cmd.exe /d /s /c 包装。"""
+    use_win = is_windows() if windows_override is None else bool(windows_override)
+    if not use_win or not cmd:
+        return list(cmd)
+    exe = str(cmd[0])
+    if exe.lower().endswith((".cmd", ".bat")):
+        return [os.environ.get("ComSpec") or "cmd.exe", "/d", "/s", "/c", exe] + list(cmd[1:])
+    return list(cmd)
+
+
+def is_process_alive(pid: int) -> bool:
+    """跨平台探测 PID 是否存活（Windows 用 OpenProcess/GetExitCodeProcess，避免 os.kill 发送 CTRL_C_EVENT）。"""
+    try:
+        pid_int = int(pid)
+    except Exception:
+        return False
+    if pid_int <= 0:
+        return False
+    if is_windows():
+        try:
+            import ctypes
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            STILL_ACTIVE = 259
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid_int)
+            if not handle:
+                return False
+            try:
+                code = ctypes.c_ulong()
+                if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                    return code.value == STILL_ACTIVE
+                return False
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return False
+    try:
+        os.kill(pid_int, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except Exception:
+        return False
+
+
 def run_utf8(cmd: list[str], cwd: str | None = None, timeout: int = 30, env: dict | None = None) -> subprocess.CompletedProcess:
-    """统一 UTF-8 解码与超时处理的子进程调用。"""
+    """统一 UTF-8 解码与超时处理的子进程调用（兼容 Windows .cmd/.bat 与隐藏控制台窗口）。"""
+    actual_cmd = wrap_cmd_for_windows(cmd)
     kwargs = {
         "capture_output": True,
         "text": True,
@@ -104,7 +153,7 @@ def run_utf8(cmd: list[str], cwd: str | None = None, timeout: int = 30, env: dic
         kwargs["cwd"] = cwd
     if is_windows():
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    return subprocess.run(cmd, **kwargs)
+    return subprocess.run(actual_cmd, **kwargs)
 
 
 def popen_kwargs_new_group() -> dict:

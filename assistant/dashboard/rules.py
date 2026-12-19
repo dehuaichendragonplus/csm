@@ -10,8 +10,10 @@ from datetime import datetime
 
 import agent
 
+import platform_compat
+
 HERE = os.path.dirname(os.path.abspath(__file__))
-RULES_DIR = os.path.join(HERE, "autorun_rules")
+RULES_DIR = os.path.join(platform_compat.default_data_dir(), "autorun_rules")
 MAX_RULES = 40
 _lock = threading.Lock()
 

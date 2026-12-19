@@ -126,6 +126,42 @@ class TestServerIntegration(unittest.TestCase):
         self.assertIn(env_st["jenkins"]["mode"], ("full", "readonly"))
         self.assertNotIn("SUPER_SECRET_JIRA_TOKEN_DO_NOT_LEAK", json.dumps(env_st, ensure_ascii=False))
 
+    def test_jira_verify_blocks_ssrf_and_cross_origin_secret_fallback(self):
+        code, bad_scheme = _http_json(f"{self.base}/api/jira/verify", "POST", {
+            "jira_base": "file:///etc/passwd",
+            "token": "abc",
+        })
+        self.assertEqual(code, 400)
+        code, cross_origin = _http_json(f"{self.base}/api/jira/verify", "POST", {
+            "jira_base": "https://evil.example.com",
+            "token": "",
+        })
+        self.assertEqual(code, 400)
+
+    def test_diff_text_blocks_path_traversal_and_child_env_strips_secrets(self):
+        import agent
+        import autorun
+        self.assertEqual(autorun.diff_text("../../etc/passwd"), "")
+        self.assertEqual(autorun.diff_text("a/b"), "")
+        env = agent.child_env()
+        self.assertNotIn("JIRA_API_TOKEN", env)
+
+    def test_host_header_and_no_hardcoded_author(self):
+        import refine
+        refine._me = []
+        self.assertEqual(refine.my_aliases(), [])
+        self.assertFalse(self.srv_mod.build_assigned({"by": "陈德怀"}))
+        req = urllib.request.Request(f"{self.base}/api/env/status", headers={"Host": "evil.example.com"})
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            self.fail("expected 403 for evil Host header")
+        except urllib.error.HTTPError as ex:
+            self.assertEqual(ex.code, 403)
+
+    def test_widget_route_returns_404_not_500(self):
+        code, _ = _http_json(f"{self.base}/widget")
+        self.assertEqual(code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

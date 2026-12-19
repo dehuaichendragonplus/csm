@@ -76,9 +76,12 @@ def ui_reskin(e):
 
 
 def my_aliases():
-    """我的名字及去掉姓的叫法（陈德怀 → 德怀）"""
+    """我的名字及去掉姓的叫法（未配置身份时返回空列表，绝不硬编码他人）"""
     out = []
-    for n in (_me or ["陈德怀"]):
+    for n in (_me or []):
+        n = str(n or "").strip()
+        if not n:
+            continue
         out.append(n)
         if len(n) == 3:
             out.append(n[1:])
@@ -103,7 +106,7 @@ def rule_eval(e):
     """用当前规则重算一条消息：(是否规则命中, 原因, 是否候选)"""
     kind, sender, text, chat = e.get("kind"), e.get("sender") or "", e.get("content") or "", e.get("chat") or ""
     is_direct = kind == "all-direct"
-    me = _me or ["陈德怀"]
+    me = list(_me or [])
     if not is_direct and not addressed_to_me(e):
         # 群里没 @我、没点名、没引用我：不是我要处理的（我负责项目的换界面需求除外）
         if sender not in me and ui_reskin(e):
