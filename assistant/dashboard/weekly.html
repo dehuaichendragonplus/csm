@@ -1,0 +1,682 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
+<link rel="icon" type="image/png" href="/favicon.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<title>周报总结 · 钉钉私人助手</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+:root, [data-theme="dark"] {
+  --bg: #0b0e14;
+  --surface: #121721;
+  --surface-2: #171d2a;
+  --surface-hover: #1c2434;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --ink: #eef2f7;
+  --ink-2: #98a4b7;
+  --ink-3: #5f6c80;
+  --red: #ff5c5c;
+  --red-bg: rgba(255, 92, 92, 0.12);
+  --red-bd: rgba(255, 92, 92, 0.34);
+  --amber: #f5a623;
+  --amber-bg: rgba(245, 166, 35, 0.12);
+  --amber-bd: rgba(245, 166, 35, 0.32);
+  --blue: #4f9cf9;
+  --blue-bg: rgba(79, 156, 249, 0.12);
+  --blue-bd: rgba(79, 156, 249, 0.32);
+  --green: #22c55e;
+  --green-bg: rgba(34, 197, 94, 0.11);
+  --green-bd: rgba(34, 197, 94, 0.3);
+  --violet: #a78bfa;
+  --violet-bg: rgba(167, 139, 250, 0.12);
+  --violet-bd: rgba(167, 139, 250, 0.32);
+  --shadow: 0 1px 2px rgba(0,0,0,0.28), 0 8px 24px rgba(0,0,0,0.2);
+  --chip-active-bg: #eef2f7;
+  --chip-active-ink: #0b0e14;
+}
+
+[data-theme="light"] {
+  --bg: #f4f6f9;
+  --surface: #ffffff;
+  --surface-2: #f8fafc;
+  --surface-hover: #f1f5f9;
+  --border: rgba(15, 23, 42, 0.08);
+  --border-strong: rgba(15, 23, 42, 0.16);
+  --ink: #0f172a;
+  --ink-2: #475569;
+  --ink-3: #94a3b8;
+  --red: #dc2626;
+  --red-bg: rgba(220, 38, 38, 0.08);
+  --red-bd: rgba(220, 38, 38, 0.25);
+  --amber: #d97706;
+  --amber-bg: rgba(217, 119, 6, 0.09);
+  --amber-bd: rgba(217, 119, 6, 0.25);
+  --blue: #2563eb;
+  --blue-bg: rgba(37, 99, 235, 0.08);
+  --blue-bd: rgba(37, 99, 235, 0.24);
+  --green: #16a34a;
+  --green-bg: rgba(22, 163, 74, 0.08);
+  --green-bd: rgba(22, 163, 74, 0.24);
+  --violet: #7c3aed;
+  --violet-bg: rgba(124, 58, 237, 0.08);
+  --violet-bd: rgba(124, 58, 237, 0.24);
+  --shadow: 0 1px 2px rgba(15,23,42,0.05), 0 6px 18px rgba(15,23,42,0.05);
+  --chip-active-bg: #0f172a;
+  --chip-active-ink: #ffffff;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 13.5px/1.5 "Plus Jakarta Sans", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: inherit; text-decoration: none; }
+a:hover { text-decoration: underline; }
+button { font: inherit; color: inherit; }
+.mono { font-family: "JetBrains Mono", "SF Mono", Menlo, monospace; font-variant-numeric: tabular-nums; }
+
+.wrap { max-width: 1480px; margin: 0 auto; padding: 16px 22px 40px; }
+
+/* 顶栏 */
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 4px var(--green-bg); }
+.brand-dot.alert { background: var(--red); box-shadow: 0 0 0 4px var(--red-bg); }
+.brand h1 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -0.01em; }
+.brand .sub { color: var(--ink-3); font-size: 12px; padding-left: 10px; border-left: 1px solid var(--border-strong); }
+
+.top-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.health-wrap { position: relative; }
+.pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+.pill-btn:hover { background: var(--surface-hover); border-color: var(--border-strong); color: var(--ink); }
+.pill-btn.ok i { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+.pill-btn.err { background: var(--red-bg); border-color: var(--red-bd); color: var(--red); }
+.pill-btn.err i { width: 7px; height: 7px; border-radius: 50%; background: var(--red); }
+
+.health-pop {
+  position: absolute; right: 0; top: 34px; min-width: 270px;
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: 10px;
+  padding: 8px 12px; box-shadow: var(--shadow); z-index: 40;
+}
+.health-row { display: flex; justify-content: space-between; padding: 5px 0; font-size: 12px; border-bottom: 1px solid var(--border); }
+.health-row:last-child { border-bottom: 0; }
+.clock-chip { font-size: 12px; color: var(--ink-3); padding: 0 4px; }
+
+.err-banner {
+  margin-top: 10px; padding: 9px 14px; border-radius: 9px;
+  background: var(--red-bg); border: 1px solid var(--red-bd); color: var(--red);
+  font-size: 12.5px; display: flex; flex-wrap: wrap; gap: 6px 16px;
+}
+
+/* KPI 条 */
+.kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+.kpi {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+  padding: 10px 14px; cursor: pointer;
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  transition: border-color .15s, background .15s;
+}
+.kpi:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+.kpi .label { color: var(--ink-2); font-size: 12px; font-weight: 500; }
+.kpi .val { font-size: 22px; font-weight: 700; color: var(--ink-3); }
+.kpi.hot { border-color: var(--red-bd); background: linear-gradient(135deg, var(--red-bg), var(--surface) 65%); }
+.kpi.hot .val { color: var(--red); }
+.kpi.warn { border-color: var(--amber-bd); background: linear-gradient(135deg, var(--amber-bg), var(--surface) 65%); }
+.kpi.warn .val { color: var(--amber); }
+.kpi.info { border-color: var(--blue-bd); }
+.kpi.info .val { color: var(--blue); }
+
+/* 筛选条 */
+.filters { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.chip {
+  display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px;
+  border-radius: 6px; border: 1px solid var(--border); background: var(--surface);
+  color: var(--ink-2); font-size: 12px; font-weight: 500; cursor: pointer;
+}
+.chip:hover { border-color: var(--border-strong); color: var(--ink); }
+.chip.on { background: var(--chip-active-bg); border-color: var(--chip-active-bg); color: var(--chip-active-ink); }
+.chip .badge { font-size: 10.5px; padding: 0 5px; border-radius: 999px; background: var(--surface-2); color: var(--ink-2); }
+.chip.on .badge { background: rgba(128,128,128,0.25); color: inherit; }
+.chip .badge.hot { background: var(--red-bg); color: var(--red); }
+.chip.quiet { color: var(--ink-3); border-style: dashed; }
+.chip .chip-x { display: none; margin-left: 2px; padding: 0 3px; border-radius: 4px; color: var(--ink-3); font-size: 13px; line-height: 1; }
+.chip:hover .chip-x { display: inline; }
+.chip .chip-x:hover { color: var(--red); background: var(--red-bg); }
+.chip-add { height: 28px; width: 96px; border-radius: 7px; border: 1px dashed var(--border); background: transparent; color: var(--ink); padding: 0 8px; font-size: 12px; }
+.chip-add:focus { outline: none; border-color: var(--border-strong); width: 140px; }
+.chip.deleted { text-decoration: line-through; opacity: .7; }
+.chip.deleted:hover { text-decoration: none; opacity: 1; }
+
+/* 主视图：极简双栏 */
+.main-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: 16px;
+  margin-top: 14px;
+  align-items: start;
+}
+.col-stack { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.card-h {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--surface-2);
+}
+.card-h h2 { margin: 0; font-size: 13.5px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.count-tag {
+  font-size: 11px; padding: 1px 6px; border-radius: 999px;
+  background: var(--surface); border: 1px solid var(--border); color: var(--ink-2);
+}
+.count-tag.hot { background: var(--red-bg); border-color: var(--red-bd); color: var(--red); }
+.count-tag.warn { background: var(--amber-bg); border-color: var(--amber-bd); color: var(--amber); }
+.card-tools { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink-3); }
+.empty { padding: 18px 14px; color: var(--ink-3); font-size: 12.5px; text-align: center; }
+
+/* 徽标 & 按钮 */
+.tag {
+  display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600;
+  padding: 1px 6px; border-radius: 5px; border: 1px solid var(--border);
+  background: var(--surface-2); color: var(--ink-2); white-space: nowrap;
+}
+.tag.red { background: var(--red-bg); border-color: var(--red-bd); color: var(--red); }
+.tag.amber { background: var(--amber-bg); border-color: var(--amber-bd); color: var(--amber); }
+.tag.blue { background: var(--blue-bg); border-color: var(--blue-bd); color: var(--blue); }
+.tag.green { background: var(--green-bg); border-color: var(--green-bd); color: var(--green); }
+.tag.violet { background: var(--violet-bg); border-color: var(--violet-bd); color: var(--violet); }
+.link-btn { background: none; border: 0; padding: 0; color: var(--blue); font-size: 12px; cursor: pointer; }
+.link-btn:hover { text-decoration: underline; }
+.act-btn {
+  height: 26px; padding: 0 9px; border-radius: 6px;
+  border: 1px solid var(--border-strong); background: var(--surface-2);
+  color: var(--ink); font-size: 11.5px; font-weight: 500; cursor: pointer; white-space: nowrap;
+}
+.act-btn:hover { border-color: var(--amber); color: var(--amber); }
+.act-btn:disabled, .act-btn:disabled:hover { opacity: .45; cursor: not-allowed; border-color: var(--border); color: var(--ink-3); }
+
+/* 合并会话需求卡片 */
+.chat-group { padding: 11px 14px; border-bottom: 1px solid var(--border); }
+.chat-group:last-child { border-bottom: 0; }
+.chat-group:hover { background: var(--surface-hover); }
+.chat-group.at-me { border-left: 3px solid var(--red); background: linear-gradient(90deg, var(--red-bg), transparent 36%); }
+.cg-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.cg-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12px; color: var(--ink-2); min-width: 0; }
+.cg-meta strong { color: var(--ink); font-weight: 600; }
+.cg-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.ai-req { margin-top: 4px; }
+.ai-req-title { display: flex; align-items: center; gap: 6px; font-size: 14px; }
+.ai-req-sum { margin-top: 3px; font-size: 13px; color: var(--ink-2); line-height: 1.55; }
+.ai-req-todo { margin: 4px 0 0; padding-left: 18px; font-size: 12.5px; color: var(--ink-2); }
+.ai-pending { font-size: 11.5px; color: var(--ink-3); margin-bottom: 3px; }
+.cg-msg.raw { margin-top: 6px; padding: 6px 9px; border-left: 2px solid var(--border-strong); color: var(--ink-3); font-size: 12.5px; }
+.ai-btn { border-color: var(--blue, #4a8cff) !important; color: var(--blue, #4a8cff) !important; }
+.ai-btn[disabled], .ai-btn[disabled]:hover { opacity: .45; cursor: not-allowed; border-color: var(--border) !important; color: var(--ink-3) !important; }
+.ai-box { margin-top: 8px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-hover); font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; max-height: 420px; overflow: auto; }
+.ai-box.err { color: var(--red); }
+.ai-meta { display: flex; gap: 10px; align-items: center; margin-top: 6px; font-size: 12px; color: var(--ink-3); }
+.cg-msg {
+  margin-top: 5px; font-size: 13px; color: var(--ink);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  word-break: break-word;
+}
+.cg-msg.open { display: block; white-space: pre-wrap; }
+.cg-sub {
+  margin-top: 8px; padding-left: 10px; border-left: 2px solid var(--border-strong);
+  display: flex; flex-direction: column; gap: 7px;
+}
+.cg-sub-item { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; color: var(--ink-2); }
+.cg-sub-txt { white-space: pre-wrap; word-break: break-word; flex: 1; }
+
+/* 紧凑告警行（构建失败 / 待我Jira / 仓风险） */
+.alert-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 9px 14px; border-bottom: 1px solid var(--border); font-size: 12.5px;
+}
+.alert-row:last-child { border-bottom: 0; }
+.alert-row:hover { background: var(--surface-hover); }
+.alert-main { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+.alert-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ok-strip {
+  padding: 11px 14px; background: var(--green-bg); color: var(--green);
+  font-size: 12.5px; font-weight: 500;
+}
+
+/* 右栏：一项目一行健康总览 */
+.proj-row { padding: 11px 14px; border-bottom: 1px solid var(--border); }
+.proj-row:last-child { border-bottom: 0; }
+.proj-row:hover { background: var(--surface-hover); }
+.pr-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pr-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+.dot.success { background: var(--green); }
+.dot.failure { background: var(--red); }
+.dot.running { background: var(--blue); animation: pulse 1.5s infinite; }
+.dot.stale, .dot.none { background: var(--ink-3); }
+@keyframes pulse { 50% { opacity: 0.4; } }
+.pr-name { font-weight: 600; font-size: 13.5px; }
+.pr-badges { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+
+.pr-pills { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+.bpill {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 5px;
+  font-size: 11.5px; border: 1px solid var(--border); background: var(--surface-2); color: var(--ink-2);
+}
+.bpill.success { border-color: var(--green-bd); color: var(--ink); }
+.bpill.failure { background: var(--red-bg); border-color: var(--red-bd); color: var(--red); }
+.bpill.running { background: var(--blue-bg); border-color: var(--blue-bd); color: var(--blue); }
+.bpill.aborted, .bpill.unstable { background: var(--amber-bg); border-color: var(--amber-bd); color: var(--amber); }
+.bpill.stale { opacity: .6; }
+
+.pr-expand {
+  margin-top: 9px; padding-top: 9px; border-top: 1px dashed var(--border-strong);
+  font-size: 12px; color: var(--ink-2);
+}
+.rel-mini { margin: 4px 0 0; padding-left: 16px; }
+.rel-mini li { margin: 4px 0; color: var(--ink); word-break: break-word; }
+.hist { display: inline-flex; gap: 2px; vertical-align: middle; margin-left: 6px; }
+.hist i { width: 7px; height: 7px; border-radius: 1.5px; background: var(--border-strong); }
+.hist i.success { background: var(--green); opacity: .78; }
+.hist i.failure { background: var(--red); }
+.hist i.running { background: var(--blue); }
+
+
+/* 周报总结 */
+.wk { margin-top: 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+.wk-head { display: flex; align-items: center; gap: 10px; padding: 11px 14px; border-bottom: 1px solid var(--border); }
+.wk-head h2 { font-size: 14px; margin: 0; white-space: nowrap; }
+.wk-sub { font-size: 12px; color: var(--ink-3); }
+.wk-projs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
+.wk-pchip { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 4px 0 9px; border-radius: 7px; border: 1px solid var(--border); background: var(--surface-2); font-size: 12px; color: var(--ink-2); }
+.wk-pchip button { border: 0; background: none; color: var(--ink-3); cursor: pointer; font-size: 13px; padding: 0 4px; }
+.wk-pchip button:hover { color: var(--red); }
+.wk-projs input { height: 26px; border-radius: 7px; border: 1px solid var(--border); background: var(--surface-2); color: var(--ink); padding: 0 8px; font-size: 12px; width: 130px; }
+.wk-body { display: grid; grid-template-columns: 262px 1fr; min-height: 260px; }
+.wk-weeks { border-right: 1px solid var(--border); max-height: 620px; overflow: auto; }
+.wk-week { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 9px 12px; border-bottom: 1px solid var(--border); cursor: pointer; font-size: 12.5px; }
+.wk-week:hover { background: var(--surface-hover); }
+.wk-week.on { background: var(--blue-bg); }
+.wk-week { border-left: 3px solid transparent; }
+.wk-week.mine-ok { border-left-color: var(--green); }
+.wk-week.mine-miss { border-left-color: var(--red); }
+.wk-week > span { white-space: nowrap; }
+.wk-week .mine-flag { font-size: 11px; font-weight: 600; margin-left: 6px; }
+.wk-week.mine-ok .mine-flag { color: var(--green); }
+.wk-week.mine-miss .mine-flag { color: var(--red); }
+.wk-main { padding: 12px 16px; max-height: 620px; overflow: auto; }
+.wk-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.wk-md { font-size: 13px; line-height: 1.7; }
+.wk-md h1 { font-size: 16px; margin: 4px 0 8px; } .wk-md h2 { font-size: 14px; margin: 14px 0 6px; color: var(--blue); } .wk-md h3 { font-size: 13px; margin: 10px 0 4px; }
+.wk-md ul { margin: 2px 0 6px; padding-left: 20px; } .wk-md p { margin: 4px 0; }
+.wk-entry { border: 1px solid var(--border); border-radius: 8px; margin-bottom: 8px; background: var(--surface-2); }
+.wk-entry summary { padding: 7px 11px; cursor: pointer; font-size: 12.5px; }
+.wk-entry .wk-md { padding: 4px 12px 10px; border-top: 1px solid var(--border); font-size: 12.5px; }
+
+/* 底部抽屉 */
+.p2-bar {
+  margin-top: 16px; background: var(--surface); border: 1px solid var(--border);
+  border-radius: 12px; padding: 9px 14px;
+}
+.p2-nav { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.p2-label { font-size: 12px; color: var(--ink-3); font-weight: 600; margin-right: 4px; }
+.p2-chip {
+  display: inline-flex; align-items: center; gap: 5px; height: 27px; padding: 0 9px;
+  border-radius: 7px; border: 1px solid var(--border); background: var(--surface-2);
+  color: var(--ink-2); font-size: 12px; cursor: pointer;
+}
+.p2-chip:hover { border-color: var(--border-strong); color: var(--ink); }
+.p2-chip.on { background: var(--chip-active-bg); border-color: var(--chip-active-bg); color: var(--chip-active-ink); }
+.p2-panel { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); max-height: 460px; overflow: auto; }
+
+.tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.tbl th { position: sticky; top: 0; background: var(--surface-2); color: var(--ink-3); font-size: 11px; font-weight: 600; text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+.tbl td { padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.rel-group { border-bottom: 1px solid var(--border); }
+.rel-sum { display: flex; align-items: center; gap: 8px; padding: 9px 6px; cursor: pointer; list-style: none; }
+.rel-sum::-webkit-details-marker { display: none; }
+.rel-sum::before { content: "▸"; color: var(--ink-3); font-size: 11px; }
+.rel-group[open] .rel-sum::before { transform: rotate(90deg); }
+.rel-list { margin: 0; padding: 0 10px 10px 26px; }
+.rel-list li { padding: 5px 0; border-top: 1px dashed var(--border); font-size: 12.5px; word-break: break-word; }
+
+.todo-group { border: 1px solid var(--border); border-radius: 8px; margin-bottom: 8px; background: var(--surface-2); }
+.todo-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; cursor: pointer; font-size: 13px; }
+.todo-sub { padding: 6px 12px 10px; border-top: 1px solid var(--border); font-size: 12px; color: var(--ink-2); }
+.todo-sub-row { display: flex; justify-content: space-between; padding: 3px 0; }
+
+.foot { margin-top: 14px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: 11.5px; color: var(--ink-3); }
+
+@media (max-width: 1060px) {
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .main-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 640px) {
+  .wrap { padding: 12px 12px 30px; }
+  .brand .sub { display: none; }
+}
+</style>
+</head>
+<style>
+.wk { margin-top: 0; }
+.wk-weeks, .wk-main { max-height: calc(100vh - 190px); }
+.back-link { text-decoration: none; }
+.mine { border: 1px solid var(--blue-bd); border-radius: 12px; margin-bottom: 18px; background: var(--surface); }
+.mine-h { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 16px; border-bottom: 1px solid var(--border); background: var(--blue-bg); border-radius: 12px 12px 0 0; }
+.mine-h h3 { margin: 0; font-size: 15px; }
+.mine-meta { font-size: 12px; color: var(--ink-3); }
+.mine-body { padding: 4px 16px 0; }
+.msec { padding: 14px 0; border-bottom: 1px solid var(--border); }
+.msec:last-child { border-bottom: 0; }
+.msec-h { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.msec-h h4 { margin: 0; font-size: 13px; color: var(--ink); }
+.msec-h .edited { font-size: 11px; color: var(--amber); }
+.msec-h .link-btn { margin-left: auto; }
+.msec .wk-md { font-size: 13px; line-height: 1.75; color: var(--ink-2); max-width: 82ch; }
+.msec .wk-md h3 { font-size: 13.5px; color: var(--ink); margin: 14px 0 4px; }
+.msec .wk-md h3:first-child { margin-top: 0; }
+.msec .wk-md ul { margin: 2px 0 4px; padding-left: 18px; }
+.msec .wk-md li { margin: 3px 0; }
+.msec .wk-md li::marker { color: var(--blue); }
+.msec .empty-sec { font-size: 12.5px; color: var(--ink-3); }
+.mgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 22px; border-top: 1px solid var(--border); }
+.mgrid .msec { border-bottom: 0; }
+@media (max-width: 1100px) { .mgrid { grid-template-columns: 1fr; } }
+.msec textarea { width: 100%; box-sizing: border-box; min-height: 110px; resize: vertical; border-radius: 8px; border: 1px solid var(--blue-bd);
+  background: var(--surface-2); color: var(--ink); padding: 9px 11px; font: 12.5px/1.65 inherit; font-family: inherit; }
+.msec textarea.big { min-height: 340px; }
+.msec textarea:focus { outline: none; border-color: var(--blue); }
+.wprog { margin: 12px 0; padding: 12px 14px; border: 1px solid var(--blue-bd); border-radius: 9px; background: var(--blue-bg); font-size: 13px; }
+.wprog-h { font-weight: 600; margin-bottom: 8px; }
+.wprog-s { display: flex; align-items: center; gap: 8px; padding: 3px 0; color: var(--ink-3); }
+.wprog-s .dot { width: 16px; text-align: center; }
+.wprog-s.done { color: var(--green); }
+.wprog-s.cur { color: var(--ink); font-weight: 600; }
+.wprog-s.cur .dot { color: var(--blue); animation: wpulse 1.2s ease-in-out infinite; }
+.wprog-s .note { margin-left: 8px; font-weight: 400; color: var(--ink-3); font-size: 12px; }
+@keyframes wpulse { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .wprog-s.cur .dot { animation: none; } }
+.mine-bar { position: sticky; bottom: 0; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 10px 16px;
+  border-top: 1px solid var(--border); background: var(--surface-2); border-radius: 0 0 12px 12px; }
+.mine-bar .hint { font-size: 12px; color: var(--ink-3); margin-right: auto; }
+</style>
+<body>
+<div class="wrap">
+  <header class="topbar">
+    <div class="brand">
+      <img src="/icon.svg" alt="" style="width:24px;height:24px;display:block">
+      <h1>周报总结</h1>
+      <span class="sub">成都三部 · 按项目合并 · 本周一键写入钉钉文档</span>
+    </div>
+    <div class="top-right">
+      <a class="pill-btn back-link" href="/">← 返回私人助手</a>
+      <button class="pill-btn" id="theme-btn" type="button">浅色</button>
+    </div>
+  </header>
+  
+  <section class="wk" id="sec-weekly">
+    <div class="wk-head">
+      <h2>周报总结</h2>
+      <span class="wk-sub" id="wk-sync">同步中…</span>
+      <span style="flex:1"></span>
+      <a class="act-btn ai-btn" id="wk-open-table" href="#" target="_blank" rel="noopener" title="在钉钉里打开「成都三部周报」表格">打开周报表格 ↗</a>
+      <button class="act-btn" id="wk-refresh" type="button">立即同步</button>
+    </div>
+    <div class="wk-projs" id="wk-projs"></div>
+    <div class="wk-body">
+      <div class="wk-weeks" id="wk-weeks"></div>
+      <div class="wk-main" id="wk-main"></div>
+    </div>
+  </section>
+</div>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let theme = localStorage.getItem("theme") || "dark";
+function applyTheme() { document.documentElement.setAttribute("data-theme", theme); $("#theme-btn").textContent = theme === "dark" ? "浅色" : "深色"; }
+applyTheme();
+document.addEventListener("click", e => { if (e.target.closest("#theme-btn")) { theme = theme === "dark" ? "light" : "dark"; localStorage.setItem("theme", theme); applyTheme(); } });
+// ---------- 周报总结 ----------
+const myEdits = {};  // cycleId -> {field: text}，本地未保存的编辑，轮询刷新时不被覆盖
+const MY_FIELDS = [["content", "工作具体内容", true], ["output", "产出成果"], ["plan", "下周计划"], ["issues", "问题&思考"]];
+const myEditing = new Set();  // 正在编辑的段，"cid:field"
+function mineVal(cid, d, k) { return (myEdits[cid] && k in myEdits[cid]) ? myEdits[cid][k] : (d[k] || ""); }
+function mineSec(w, d, k, n, big, busy) {
+  const key = `${w.id}:${k}`, val = mineVal(w.id, d, k), editing = myEditing.has(key);
+  const changed = myEdits[w.id] && k in myEdits[w.id] && myEdits[w.id][k] !== (d[k] || "");
+  return `<div class="msec">
+    <div class="msec-h"><h4>${n}</h4>${changed ? `<span class="edited">已修改，未保存</span>` : ""}
+      ${busy ? "" : `<button class="link-btn msec-edit" data-key="${key}" type="button">${editing ? "完成" : "编辑"}</button>`}</div>
+    ${editing ? `<textarea id="mine-${k}" class="${big ? "big" : ""}" data-mk="${k}" data-id="${w.id}">${esc(val)}</textarea>`
+      : val.trim() ? `<div class="wk-md">${mdLite(val)}</div>` : `<div class="empty-sec">（空）点「编辑」补充</div>`}
+  </div>`;
+}
+function progressBox(p) {
+  return `<div class="wprog">
+    <div class="wprog-h">⏳ 正在写入周报表（${esc(p.started || "")} 开始）</div>
+    ${(p.steps || []).map((t, i) => `<div class="wprog-s ${i < p.step ? "done" : i === p.step ? "cur" : ""}">
+      <span class="dot">${i < p.step ? "✓" : i === p.step ? "●" : "○"}</span>${esc(t)}${i === p.step && p.note ? `<span class="note">${esc(p.note)}</span>` : ""}
+    </div>`).join("")}
+  </div>`;
+}
+function minePanel(w) {
+  const M = W.mine || {}, me = M.me || "我", d = (M.drafts || {})[w.id] || {};
+  const existing = w.entries.find(e => e.person === me);
+  const busy = d.status === "drafting" || d.status === "submitting";
+  const hasDraft = MY_FIELDS.some(([k]) => d[k]);
+  const dirty = myEdits[w.id] && Object.keys(myEdits[w.id]).some(k => myEdits[w.id][k] !== (d[k] || ""));
+  const st = d.stats ? `依据本周 ${d.stats.commits} 条提交（${d.stats.repos} 个仓库）、${d.stats.jira} 个 Jira、${d.stats.builds} 次构建、${d.stats.reqs} 条钉钉需求，${esc(d.finished || "")} 起草` : "";
+  const state = d.status === "submitted" ? `<span class="tag green">${esc(d.submitted_at || "")} 已${esc(d.submit_action || "写入")}周报表</span>${(existing || d.record_id) && W.record_url ? ` <a class="link-btn" href="${esc(W.record_url.replace("{id}", (existing || {}).id || d.record_id))}" target="_blank" rel="noopener">打开我的这份周报 ↗</a>` : ""}`
+    : existing ? `<span class="tag">表格里已有你本周的周报，写入会更新它</span>` : hasDraft ? `<span class="tag amber">草稿，尚未写入</span>` : "";
+  return `<div class="mine">
+    <div class="mine-h"><h3>我的本周周报</h3>${state}
+      <span style="flex:1"></span>
+      <button class="act-btn ${hasDraft ? "" : "ai-btn"}" id="mine-draft" data-id="${w.id}" ${busy ? "disabled" : ""} type="button">${hasDraft ? "AI 重新起草" : "AI 起草我的本周周报"}</button>
+    </div>
+    ${d.status === "drafting" ? `<div class="mine-body"><div class="ai-meta" style="padding:12px 0">⏳ 正在汇总你本周的提交、Jira、构建和钉钉需求，交给 Claude 起草（${esc(d.started || "")} 开始，约 1~2 分钟）</div></div>` : ""}
+    ${d.status === "submitting" && d.progress ? `<div class="mine-body">${progressBox(d.progress)}</div>` : ""}
+    ${d.error ? `<div class="mine-body"><div class="ai-box err" style="margin:12px 0">${esc(d.error)}</div></div>` : ""}
+    ${!hasDraft && !busy ? `<div class="mine-body"><p class="mine-meta" style="padding:12px 0;margin:0">根据你本周的 git 提交、经手的 Jira、触发的构建和确认的钉钉需求，按你往期周报的写法起草。可以逐段修改，点「确认写入周报表」之前不会写进表格。</p></div>` : ""}
+    ${hasDraft ? `
+      <div class="mine-body">
+        ${st ? `<div class="mine-meta" style="padding-top:10px">${st}</div>` : ""}
+        ${mineSec(w, d, "content", "工作具体内容", true, busy)}
+      </div>
+      <div class="mine-body mgrid">
+        ${mineSec(w, d, "output", "产出成果", false, busy)}
+        ${mineSec(w, d, "plan", "下周计划", false, busy)}
+        ${mineSec(w, d, "issues", "问题&思考", false, busy)}
+      </div>
+      <div class="mine-bar">
+        <span class="hint">${dirty ? "有未保存的修改" : d.edited_at ? `${esc(d.edited_at)} 保存过修改` : "点每段右侧「编辑」可以修改"}</span>
+        <button class="act-btn" id="mine-save" data-id="${w.id}" ${busy || !dirty ? "disabled" : ""} type="button">保存草稿</button>
+        <button class="act-btn ai-btn" id="mine-submit" data-id="${w.id}" data-existing="${existing ? 1 : 0}" ${busy ? "disabled" : ""} type="button">${d.status === "submitting" ? "写入中…" : "确认写入周报表"}</button>
+      </div>` : ""}
+  </div>`;
+}
+function mineFields(id) {
+  const d = ((W.mine || {}).drafts || {})[id] || {}, f = {};
+  MY_FIELDS.forEach(([k]) => { f[k] = mineVal(id, d, k); });
+  return f;
+}
+document.addEventListener("input", e => {
+  const t = e.target.closest("[data-mk]");
+  if (t) {
+    (myEdits[t.dataset.id] ||= {})[t.dataset.mk] = t.value;
+    const sv = $("#mine-save"); if (sv) sv.disabled = false;
+    const h = document.querySelector(".mine-bar .hint"); if (h) h.textContent = "有未保存的修改";
+  }
+});
+document.addEventListener("click", async e => {
+  const ed = e.target.closest(".msec-edit");
+  if (ed) {
+    const k = ed.dataset.key;
+    myEditing.has(k) ? myEditing.delete(k) : myEditing.add(k);
+    renderWeekly();
+    if (myEditing.has(k)) { const el = document.querySelector(`#mine-${k.split(":")[1]}`); if (el) { el.focus(); el.setSelectionRange(0, 0); } }
+    return;
+  }
+  const dr = e.target.closest("#mine-draft");
+  if (dr) {
+    const d = ((W.mine || {}).drafts || {})[dr.dataset.id] || {};
+    if (MY_FIELDS.some(([k]) => d[k]) && !confirm("重新起草会覆盖当前草稿（包括你的修改），继续？")) return;
+    delete myEdits[dr.dataset.id];
+    return wkPost("/api/my_weekly/draft", { id: dr.dataset.id });
+  }
+  const sv = e.target.closest("#mine-save");
+  if (sv) { await wkPost("/api/my_weekly/save", { id: sv.dataset.id, fields: mineFields(sv.dataset.id) }); delete myEdits[sv.dataset.id]; [...myEditing].forEach(k => k.startsWith(sv.dataset.id) && myEditing.delete(k)); return renderWeekly(); }
+  const sb = e.target.closest("#mine-submit");
+  if (sb) {
+    const upd = sb.dataset.existing === "1";
+    if (!confirm(upd ? "确认用这份内容更新「成都三部周报」表格里你本周的周报？" : "确认把这份周报写入「成都三部周报」表格（新建你本周的记录）？")) return;
+    sb.disabled = true;
+    const r = await wkPost("/api/my_weekly/submit", { id: sb.dataset.id, fields: mineFields(sb.dataset.id) });
+    if (r.ok) delete myEdits[sb.dataset.id];
+    else if (r.msg) alert(r.msg);
+    await wkLoad();
+    return renderWeekly();
+  }
+});
+let W = null, wkSel = null;
+const wkOpenEntries = new Set();
+function mdLite(t) {
+  const out = []; let inList = false;
+  const inline = x => esc(x).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/`([^`]+)`/g, "<code>$1</code>");
+  for (const raw of String(t || "").split("\n")) {
+    const line = raw.replace(/\s+$/, "");
+    if (/.\s*●/.test(line) && (line.match(/●/g) || []).length > 1 && /^\s*●/.test(line)) {
+      if (!inList) { out.push("<ul>"); inList = true; }
+      line.split("●").map(x => x.trim()).filter(Boolean).forEach(x => out.push(`<li>${inline(x)}</li>`));
+      continue;
+    }
+    const li = line.match(/^\s*(?:[●•]\s*|[-*]\s+|\d+[.、)]\s+)(.*)/);
+    if (li) { if (!inList) { out.push("<ul>"); inList = true; } out.push(`<li>${inline(li[1])}</li>`); continue; }
+    if (inList) { out.push("</ul>"); inList = false; }
+    const h = line.match(/^(#{1,4})\s+(.*)/);
+    if (h) out.push(`<h${Math.min(h[1].length, 3)}>${inline(h[2])}</h${Math.min(h[1].length, 3)}>`);
+    else if (/^-{3,}$/.test(line)) out.push("<hr>");
+    else if (line.trim()) out.push(`<p>${inline(line)}</p>`);
+  }
+  if (inList) out.push("</ul>");
+  return out.join("");
+}
+async function wkLoad() {
+  try { W = await (await fetch("/api/weekly")).json(); if (W.table_url) $("#wk-open-table").href = W.table_url; renderWeekly(); } catch (e) { $("#wk-sync").textContent = "⚠ " + e; }
+}
+async function wkPost(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  let j = {}; try { j = await r.json(); } catch (e) {}
+  if (!r.ok || j.ok === false) alert(j.msg || "操作失败");
+  await wkLoad();
+  return j;
+}
+function renderWeekly() {
+  if (!W) return;
+  const errShort = W.error ? (/timeout|超时/i.test(W.error) ? "钉钉接口超时" : W.error.slice(0, 40)) : "";
+  $("#wk-sync").textContent = W.error ? `⚠ 同步失败（${errShort}），${W.at ? `显示的是 ${W.at} 的数据，` : ""}稍后点「立即同步」重试` : (W.at ? `数据源：成都三部周报 AI 表格 · ${W.at} 同步` : "同步中…");
+  $("#wk-sync").title = W.error || "";
+  $("#wk-projs").innerHTML = `<span class="wk-sub">按顶部项目合并总结（${W.projects.length} 个）：${esc(W.projects.join("、"))} · 增删请回私人助手首页顶部的项目标签上操作</span>`;
+  const weeks = W.weeks || [];
+  if (!wkSel || !weeks.find(w => w.id === wkSel)) wkSel = (weeks.find(w => w.current) || weeks[0] || {}).id;
+  const stTag = s => !s ? "" : s.status === "running" ? `<span class="tag blue">总结中</span>` : s.status === "publishing" ? `<span class="tag blue">写入中</span>`
+    : s.status === "error" ? `<span class="tag red">失败</span>` : s.doc_id ? `<span class="tag green">已写入</span>` : s.text ? `<span class="tag">已总结</span>` : "";
+  const myName = (W.mine || {}).me || "";
+  const mineIn = w => !!myName && w.entries.some(e => e.person === myName);
+  $("#wk-weeks").innerHTML = weeks.map(w => `<div class="wk-week ${w.id === wkSel ? "on" : ""} ${myName ? (mineIn(w) ? "mine-ok" : "mine-miss") : ""}" data-wk="${w.id}"
+      title="${myName ? (mineIn(w) ? "这周你已交周报" : "这周你还没交周报") : ""}">
+      <span><span class="mono">${esc(w.start.slice(5))} ~ ${esc(w.end.slice(5))}</span>${w.current ? ` <span class="tag amber">本周</span>` : ""}${myName ? `<span class="mine-flag">${mineIn(w) ? "已交" : "未交"}</span>` : ""}</span>
+      <span>${stTag(W.summaries[w.id])} <span class="mono" style="color:var(--ink-3)">${w.entries.length} 份</span></span></div>`).join("") || `<div class="empty" style="padding:12px">暂无数据</div>`;
+  const w = weeks.find(x => x.id === wkSel);
+  if (!w) { $("#wk-main").innerHTML = ""; return; }
+  const s = W.summaries[w.id] || {};
+  const busy = s.status === "running" || s.status === "publishing";
+  const hasText = !!s.text;
+  const stale = hasText && s.entry_count != null && s.entry_count !== w.entries.length;
+  const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.mk : null;
+  const selStart = focused ? document.activeElement.selectionStart : 0;
+  $("#wk-main").innerHTML = (w.current ? minePanel(w) : "") + `
+    <div class="wk-actions">
+      <strong>${esc(w.label)}</strong><span class="wk-sub">${w.entries.length} 人提交</span>
+      ${!w.entries.length ? `<span class="wk-sub" style="color:var(--amber)">还没有人提交周报，等有人在「成都三部周报」表格里提交后才能总结；点右上角「立即同步」可以马上拉取最新数据</span>` : ""}
+      <span style="flex:1"></span>
+      ${w.current ? `<button class="act-btn ai-btn" data-wkrun="${w.id}" data-pub="1" ${busy || !w.entries.length ? "disabled" : ""} title="${w.entries.length ? "" : "本周还没有人提交周报"}" type="button">一键总结并写入钉钉文档</button>` : ""}
+      <button class="act-btn" data-wkrun="${w.id}" ${busy || !w.entries.length ? "disabled" : ""} title="${w.entries.length ? "" : "本周还没有人提交周报"}" type="button">${hasText ? "重新 AI 总结" : "AI 按项目总结"}</button>
+      ${hasText && !busy ? `<button class="act-btn" data-wkpub="${w.id}" type="button">${s.doc_id ? "更新钉钉文档" : "写入钉钉文档"}</button>` : ""}
+    </div>
+    ${s.doc_url || s.doc_id ? `<div class="wk-sub" style="margin-bottom:8px">${s.doc_url ? `<a class="act-btn ai-btn" style="text-decoration:none" href="${esc(s.doc_url)}" target="_blank" rel="noopener">打开总结文档 ↗</a>` : `钉钉文档 ${esc(s.doc_id)}`} <span style="margin-left:8px">${esc(s.published_at || "")} 写入</span></div>` : ""}
+    ${busy ? `<div class="ai-meta">⏳ ${s.status === "running" ? "Claude 正在按项目合并总结" : "正在写入钉钉文档"}（${esc(s.started || "")} 开始），完成后会弹横幅</div>` : ""}
+    ${s.error ? `<div class="ai-box err">${esc(s.error)}</div>` : ""}
+    ${stale ? `<div class="wk-sub" style="color:var(--amber);margin:6px 0">⚠ 总结时只有 ${s.entry_count} 份周报，现在有 ${w.entries.length} 份，建议重新总结</div>` : ""}
+    ${hasText ? `<div class="wk-md ai-box" style="white-space:normal;max-height:none">${mdLite(s.text)}</div>
+      <div class="wk-sub" style="margin:6px 0 12px">${esc(s.finished || "")} 生成 · 项目：${esc((s.projects || []).join("、"))}${s.cost ? ` · $${Number(s.cost).toFixed(3)}` : ""}</div>` : ""}
+    <div class="wk-sub" style="margin:10px 0 6px">周报原文</div>
+    ${w.entries.map(e => `<details class="wk-entry" data-wke="${e.id}" ${wkOpenEntries.has(e.id) ? "open" : ""}>
+        <summary><strong>${esc(e.person)}</strong> <span class="wk-sub">${esc(e.group)} · ${esc(e.created)}</span>${W.record_url ? ` <a class="link-btn" href="${esc(W.record_url.replace("{id}", e.id))}" target="_blank" rel="noopener" onclick="event.stopPropagation()">在表格里打开 ↗</a>` : ""}</summary>
+        <div class="wk-md">${[["content", "工作具体内容"], ["output", "产出成果"], ["plan", "下周计划"], ["issues", "问题&思考"]]
+          .filter(([k]) => e[k]).map(([k, n]) => `<h3>${n}</h3>${mdLite(e[k])}`).join("")}</div>
+      </details>`).join("") || `<div class="empty">这一周还没有人提交周报</div>`}`;
+  if (focused) { const el = document.querySelector(`#mine-${focused}`); if (el) { el.focus(); el.setSelectionRange(selStart, selStart); } }
+}
+document.addEventListener("toggle", e => {
+  const d = e.target.closest && e.target.closest("[data-wke]");
+  if (d) d.open ? wkOpenEntries.add(d.dataset.wke) : wkOpenEntries.delete(d.dataset.wke);
+}, true);
+document.addEventListener("click", async e => {
+  const wk = e.target.closest("[data-wk]");
+  if (wk) { wkSel = wk.dataset.wk; renderWeekly(); return; }
+  const run = e.target.closest("[data-wkrun]");
+  if (run) {
+    const pub = run.dataset.pub === "1";
+    if (pub && !confirm("用 AI 按项目合并本周周报，并写入钉钉文档（首次新建，之后覆盖同一篇）？")) return;
+    run.disabled = true;
+    return wkPost("/api/weekly/summarize", { id: run.dataset.wkrun, publish: pub });
+  }
+  const pubBtn = e.target.closest("[data-wkpub]");
+  if (pubBtn) {
+    if (!confirm("把当前总结写入钉钉文档？")) return;
+    pubBtn.disabled = true;
+    return wkPost("/api/weekly/publish", { id: pubBtn.dataset.wkpub });
+  }
+  if (e.target.closest("#wk-refresh")) { $("#wk-sync").textContent = "同步中…"; return wkPost("/api/weekly/refresh"); }
+});
+setInterval(() => {
+  const busy = W && (Object.values(W.summaries || {}).some(s => s.status === "running" || s.status === "publishing")
+    || Object.values((W.mine || {}).drafts || {}).some(s => s.status === "drafting" || s.status === "submitting"));
+  if (busy || Date.now() % 60000 < 5000) wkLoad();
+}, 5000);
+wkLoad();
+</script>
+</body>
+</html>

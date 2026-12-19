@@ -1,0 +1,1918 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
+<link rel="icon" type="image/png" href="/favicon.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<title>钉钉私人助手</title>
+<style>
+:root, [data-theme="dark"] {
+  --bg: #0a0d12;
+  --rail: #0d1118;
+  --surface: #11161f;
+  --surface-2: #161c27;
+  --surface-hover: #1b2230;
+  --border: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --ink: #eef2f6;
+  --ink-2: #9aa5b5;
+  --ink-3: #637083;
+  --accent: #38bdf8;
+  --accent-bg: rgba(56, 189, 248, 0.12);
+  --accent-bd: rgba(56, 189, 248, 0.34);
+  --red: #f87171;
+  --red-bg: rgba(248, 113, 113, 0.12);
+  --red-bd: rgba(248, 113, 113, 0.32);
+  --amber: #fbbf24;
+  --amber-bg: rgba(251, 191, 36, 0.11);
+  --amber-bd: rgba(251, 191, 36, 0.32);
+  --green: #34d399;
+  --green-bg: rgba(52, 211, 153, 0.11);
+  --green-bd: rgba(52, 211, 153, 0.30);
+  --shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+  --radius: 10px;
+}
+
+[data-theme="light"] {
+  --bg: #f5f6f8;
+  --rail: #fbfcfd;
+  --surface: #ffffff;
+  --surface-2: #f4f6f9;
+  --surface-hover: #edf1f6;
+  --border: rgba(15, 23, 42, 0.08);
+  --border-strong: rgba(15, 23, 42, 0.16);
+  --ink: #0f172a;
+  --ink-2: #475569;
+  --ink-3: #8391a6;
+  --accent: #0284c7;
+  --accent-bg: rgba(2, 132, 199, 0.09);
+  --accent-bd: rgba(2, 132, 199, 0.28);
+  --red: #dc2626;
+  --red-bg: rgba(220, 38, 38, 0.08);
+  --red-bd: rgba(220, 38, 38, 0.25);
+  --amber: #b45309;
+  --amber-bg: rgba(217, 119, 6, 0.09);
+  --amber-bd: rgba(217, 119, 6, 0.25);
+  --green: #059669;
+  --green-bg: rgba(5, 150, 105, 0.08);
+  --green-bd: rgba(5, 150, 105, 0.24);
+  --shadow: 0 12px 32px rgba(15, 23, 42, 0.10);
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--ink);
+  font: 13px/1.5 "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.mono { font-family: "IBM Plex Mono", "SF Mono", Menlo, ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+
+/* Shell */
+.app { display: grid; grid-template-columns: 208px 1fr; min-height: 100vh; }
+
+/* Left Rail */
+.rail {
+  position: sticky; top: 0; height: 100vh;
+  background: var(--rail);
+  border-right: 1px solid var(--border);
+  display: flex; flex-direction: column;
+  padding: 14px 10px 12px;
+  gap: 14px;
+  user-select: none;
+}
+.brand { display: flex; align-items: center; gap: 9px; padding: 4px 8px 8px; }
+.brand-mark { position: relative; width: 24px; height: 24px; flex: none; }
+.brand-mark img { width: 24px; height: 24px; border-radius: 6px; display: block; }
+.brand-dot { position: absolute; right: -2px; bottom: -2px; width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 2px var(--rail); }
+.brand-dot.warn { background: var(--amber); }
+.brand-dot.err { background: var(--red); }
+.brand-title { font-size: 13.5px; font-weight: 650; letter-spacing: -0.01em; line-height: 1.2; }
+.brand-sub { font-size: 10.5px; color: var(--ink-3); }
+
+.nav { display: flex; flex-direction: column; gap: 2px; flex: 1; }
+.nav-item {
+  display: flex; align-items: center; gap: 9px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12.5px; font-weight: 500;
+  cursor: pointer; text-align: left; width: 100%;
+  transition: background .12s, color .12s, border-color .12s;
+}
+.nav-item:hover { background: var(--surface-hover); color: var(--ink); }
+.nav-item.active { background: var(--accent-bg); color: var(--ink); border-color: var(--accent-bd); font-weight: 600; }
+.nav-ico { width: 15px; text-align: center; font-size: 13px; flex: none; opacity: 0.9; }
+.nav-lbl { flex: 1; white-space: nowrap; }
+.nav-badge {
+  font-size: 10.5px; padding: 0 6px; height: 17px; line-height: 17px;
+  border-radius: 999px; font-family: "IBM Plex Mono", "SF Mono", monospace; font-variant-numeric: tabular-nums;
+  background: var(--surface-2); color: var(--ink-2); border: 1px solid var(--border);
+}
+.nav-badge.red { background: var(--red-bg); color: var(--red); border-color: var(--red-bd); }
+.nav-badge.amber { background: var(--amber-bg); color: var(--amber); border-color: var(--amber-bd); }
+
+.rail-foot { display: flex; flex-direction: column; gap: 2px; padding-top: 10px; border-top: 1px solid var(--border); }
+.rail-meta { padding: 6px 10px 2px; font-size: 10.5px; color: var(--ink-3); display: flex; justify-content: space-between; }
+
+/* Main Column */
+.main { min-width: 0; display: flex; flex-direction: column; }
+.topbar {
+  position: sticky; top: 0; z-index: 20;
+  height: 52px;
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; gap: 12px;
+  padding: 0 22px;
+}
+.view-title { font-size: 14px; font-weight: 650; white-space: nowrap; letter-spacing: -0.01em; }
+.proj-strip { display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; padding: 2px 12px 2px 0; -webkit-mask-image: linear-gradient(to right, #000 92%, transparent 100%); mask-image: linear-gradient(to right, #000 92%, transparent 100%); }
+.proj-strip::-webkit-scrollbar { display: none; }
+.proj-add-btn { flex: none; }
+.chip {
+  height: 24px; padding: 0 9px; border-radius: 999px;
+  border: 1px solid var(--border); background: transparent; color: var(--ink-2);
+  font-size: 11.5px; cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px;
+  transition: all .12s;
+}
+.chip:hover { border-color: var(--border-strong); color: var(--ink); background: var(--surface-hover); }
+.chip.active { background: var(--ink); color: var(--bg); border-color: var(--ink); font-weight: 600; }
+.chip .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--red); }
+
+.top-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+.search-trigger {
+  height: 27px; padding: 0 9px; border-radius: 7px;
+  border: 1px solid var(--border); background: var(--surface);
+  color: var(--ink-3); font-size: 11.5px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.search-trigger:hover { border-color: var(--border-strong); color: var(--ink-2); }
+.kbd { font-size: 10px; padding: 1px 4px; border-radius: 4px; border: 1px solid var(--border-strong); color: var(--ink-3); }
+.health-pill {
+  height: 27px; padding: 0 9px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--surface);
+  color: var(--ink-2); font-size: 11.5px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+}
+.health-pill .hdot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
+.health-pill.warn { border-color: var(--amber-bd); color: var(--amber); background: var(--amber-bg); }
+.health-pill.warn .hdot { background: var(--amber); }
+.health-pill.error { border-color: var(--red-bd); color: var(--red); background: var(--red-bg); }
+.health-pill.error .hdot { background: var(--red); }
+
+/* Content */
+.content { padding: 18px 22px 32px; max-width: 1400px; width: 100%; display: flex; flex-direction: column; gap: 16px; }
+.view { display: none; flex-direction: column; gap: 16px; animation: fadeIn .16s ease; }
+.view.active { display: flex; }
+@keyframes fadeIn { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+
+/* Surfaces */
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.panel.alert { border-color: var(--red-bd); }
+.panel.warn { border-color: var(--amber-bd); }
+.panel-hd {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.panel-hd h2 { margin: 0; font-size: 12.5px; font-weight: 650; display: flex; align-items: center; gap: 7px; letter-spacing: 0.01em; }
+.panel-hd .sub { font-size: 11px; color: var(--ink-3); font-weight: 400; }
+.panel-bd { padding: 10px 14px; }
+.panel-bd.flush { padding: 0; }
+
+.grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+
+/* KPI Strip */
+.kpi {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 12px 14px; display: flex; flex-direction: column; gap: 3px;
+}
+.kpi .klbl { font-size: 11px; color: var(--ink-3); }
+.kpi .kval { font-size: 20px; font-weight: 650; letter-spacing: -0.02em; font-family: "IBM Plex Mono", "SF Mono", monospace; font-variant-numeric: tabular-nums; }
+.kpi .ksub { font-size: 11px; color: var(--ink-2); }
+
+/* Rows */
+.list { display: flex; flex-direction: column; }
+.row {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  transition: background .1s;
+}
+.row:last-child { border-bottom: none; }
+.row:hover { background: var(--surface-hover); }
+.row-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 4px; }
+.row-title { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 13px; font-weight: 550; line-height: 1.4; }
+.row-desc { font-size: 12px; color: var(--ink-2); line-height: 1.48; word-break: break-word; }
+.row-meta { font-size: 11px; color: var(--ink-3); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.row-acts { display: flex; align-items: center; gap: 5px; flex: none; flex-wrap: wrap; justify-content: flex-end; max-width: 300px; }
+
+/* Badges & Buttons */
+.tag {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 19px; padding: 0 6px; border-radius: 5px;
+  font-size: 10.5px; font-weight: 550; white-space: nowrap;
+  border: 1px solid var(--border-strong); color: var(--ink-2); background: var(--surface-2);
+}
+.tag.accent { color: var(--accent); background: var(--accent-bg); border-color: var(--accent-bd); }
+.tag.red { color: var(--red); background: var(--red-bg); border-color: var(--red-bd); }
+.tag.amber { color: var(--amber); background: var(--amber-bg); border-color: var(--amber-bd); }
+.tag.green { color: var(--green); background: var(--green-bg); border-color: var(--green-bd); }
+
+.btn {
+  height: 26px; padding: 0 9px; border-radius: 6px;
+  border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--ink);
+  font-size: 11.5px; font-weight: 500; cursor: pointer; white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 4px;
+  transition: all .12s;
+}
+.btn:hover { background: var(--surface-hover); border-color: var(--ink-3); }
+.btn.sm { height: 23px; padding: 0 7px; font-size: 11px; }
+.btn.primary { background: var(--accent); color: #05131c; border-color: var(--accent); font-weight: 600; }
+.btn.primary:hover { filter: brightness(1.08); }
+.btn.ok { background: var(--green-bg); color: var(--green); border-color: var(--green-bd); }
+.btn.warn { background: var(--amber-bg); color: var(--amber); border-color: var(--amber-bd); }
+.btn.danger { background: var(--red-bg); color: var(--red); border-color: var(--red-bd); }
+.btn.ghost { background: transparent; border-color: transparent; color: var(--ink-2); }
+.btn.ghost:hover { background: var(--surface-hover); color: var(--ink); }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.empty { padding: 18px 14px; font-size: 12px; color: var(--ink-3); text-align: center; }
+.empty-slim { padding: 10px 14px; font-size: 12px; color: var(--ink-3); display: flex; align-items: center; justify-content: space-between; }
+
+/* Media chips */
+.media-strip { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+.media-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 7px; border-radius: 6px; font-size: 11px;
+  border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--accent);
+  cursor: pointer;
+}
+.media-chip:hover { border-color: var(--accent-bd); background: var(--accent-bg); }
+
+/* Pipeline Table */
+table.tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
+.tbl th {
+  text-align: left; font-size: 11px; font-weight: 600; color: var(--ink-3);
+  padding: 8px 14px; border-bottom: 1px solid var(--border); background: var(--surface-2);
+  white-space: nowrap;
+}
+.tbl td { padding: 9px 14px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.tbl .nowrap { white-space: nowrap; }
+.tbl tr:last-child td { border-bottom: none; }
+.tbl tr:hover td { background: var(--surface-hover); }
+
+/* Segmented tabs inside panel */
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 7px; padding: 2px; background: var(--surface-2); gap: 2px; }
+.seg button {
+  border: none; background: transparent; color: var(--ink-2);
+  height: 22px; padding: 0 9px; border-radius: 5px; font-size: 11.5px; cursor: pointer;
+}
+.seg button.active { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,0.2); }
+
+/* Fold / details */
+details.fold > summary {
+  list-style: none; cursor: pointer; padding: 9px 14px;
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 12px; color: var(--ink-2); background: var(--surface-2);
+  border-top: 1px solid var(--border);
+}
+details.fold > summary::-webkit-details-marker { display: none; }
+details.fold > summary::before { content: "▸"; margin-right: 6px; font-size: 10px; color: var(--ink-3); }
+details.fold[open] > summary::before { content: "▾"; }
+
+/* Modal / Sheet */
+.backdrop {
+  position: fixed; inset: 0; z-index: 100;
+  background: rgba(0, 0, 0, 0.56); backdrop-filter: blur(4px);
+  display: flex; align-items: center; justify-content: center; padding: 20px;
+}
+.modal {
+  width: min(760px, 96vw); max-height: 88vh;
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: 12px;
+  box-shadow: var(--shadow); display: flex; flex-direction: column; overflow: hidden;
+}
+.modal.wide { width: min(980px, 96vw); }
+.modal.narrow { width: min(480px, 94vw); }
+.modal-hd { padding: 13px 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; }
+.modal-hd h3 { margin: 0; font-size: 14px; font-weight: 650; }
+.modal-bd { padding: 14px 16px; overflow: auto; flex: 1; display: flex; flex-direction: column; gap: 12px; }
+.modal-ft { padding: 11px 16px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 8px; background: var(--surface-2); }
+
+/* Form fields */
+.field { display: flex; flex-direction: column; gap: 5px; }
+.field label { font-size: 11.5px; color: var(--ink-2); font-weight: 500; }
+.input, .select, .textarea {
+  width: 100%; border-radius: 7px; border: 1px solid var(--border-strong);
+  background: var(--bg); color: var(--ink); padding: 7px 10px; font-size: 12.5px;
+  outline: none;
+}
+.input:focus, .select:focus, .textarea:focus { border-color: var(--accent); }
+.textarea { min-height: 90px; resize: vertical; line-height: 1.5; }
+pre.code {
+  margin: 0; padding: 11px 12px; border-radius: 8px;
+  background: var(--bg); border: 1px solid var(--border);
+  font: 11.5px/1.55 "IBM Plex Mono", "SF Mono", Menlo, monospace;
+  white-space: pre-wrap; word-break: break-word; max-height: 440px; overflow: auto;
+}
+.form-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.toggle-row { display: flex; align-items: center; justify-content: space-between; padding: 7px 0; border-bottom: 1px solid var(--border); font-size: 12.5px; }
+.toggle-row:last-child { border-bottom: none; }
+
+/* Bar Chart */
+.chart-wrap { width: 100%; height: 150px; }
+
+/* Toast */
+.toast {
+  position: fixed; right: 20px; bottom: 20px; z-index: 200;
+  padding: 9px 14px; border-radius: 8px;
+  background: var(--surface-2); border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow); font-size: 12.5px; max-width: 380px;
+}
+
+/* Auth pills strip */
+.auth-strip { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+@media (max-width: 1020px) {
+  .app { grid-template-columns: 60px 1fr; }
+  .brand-text, .nav-lbl, .nav-badge, .rail-meta { display: none; }
+  .grid-2, .grid-4 { grid-template-columns: 1fr; }
+  .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- Left Navigation Rail -->
+  <aside class="rail">
+    <div class="brand">
+      <div class="brand-mark">
+        <img src="/icon.svg" alt="">
+        <span class="brand-dot" id="brandDot"></span>
+      </div>
+      <div class="brand-text">
+        <div class="brand-title">钉钉私人助手</div>
+        <div class="brand-sub">工作 · 控制 · 监控</div>
+      </div>
+    </div>
+
+    <nav class="nav" id="nav">
+      <button class="nav-item active" data-view="overview">
+        <span class="nav-ico">◈</span><span class="nav-lbl">待办总览</span><span class="nav-badge" id="nb-overview">0</span>
+      </button>
+      <button class="nav-item" data-view="engine">
+        <span class="nav-ico">⚙</span><span class="nav-lbl">自主引擎</span><span class="nav-badge" id="nb-engine">0</span>
+      </button>
+      <button class="nav-item" data-view="release">
+        <span class="nav-ico">▸</span><span class="nav-lbl">构建与发版</span><span class="nav-badge" id="nb-release">0</span>
+      </button>
+      <button class="nav-item" data-view="daily">
+        <span class="nav-ico">◷</span><span class="nav-lbl">日程与摘要</span><span class="nav-badge" id="nb-daily">0</span>
+      </button>
+      <button class="nav-item" data-view="system">
+        <span class="nav-ico">◎</span><span class="nav-lbl">效能与健康</span><span class="nav-badge" id="nb-system">OK</span>
+      </button>
+    </nav>
+
+    <div class="rail-foot">
+      <a class="nav-item" href="/weekly" target="_blank">
+        <span class="nav-ico">▤</span><span class="nav-lbl">周报总结 ↗</span>
+      </a>
+      <button class="nav-item" onclick="openSettings()">
+        <span class="nav-ico">☰</span><span class="nav-lbl">设置与授权</span>
+      </button>
+      <button class="nav-item" onclick="toggleTheme()">
+        <span class="nav-ico" id="themeIco">◐</span><span class="nav-lbl" id="themeLbl">切换亮色</span>
+      </button>
+      <div class="rail-meta"><span id="syncClock" class="mono">--:--:--</span><span id="costPill" class="mono">$0.00</span></div>
+    </div>
+  </aside>
+
+  <!-- Main Workspace -->
+  <div class="main">
+    <header class="topbar">
+      <div class="view-title" id="viewTitle">待办总览</div>
+      <div class="proj-strip" id="projStrip"></div>
+      <button class="chip proj-add-btn" onclick="openProjManager()" title="管理项目列表">+</button>
+      <div class="top-actions">
+        <button class="search-trigger" onclick="openPalette()">⌕ 搜索 / 跳转 <span class="kbd">⌘K</span></button>
+        <button class="health-pill" id="healthPill" onclick="switchView('system')">
+          <span class="hdot"></span><span id="healthTxt">健康正常</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="content">
+      <!-- 1. OVERVIEW (Single Unified Inbox, ZERO Duplication) -->
+      <section class="view active" id="view-overview">
+        <div class="panel" id="decidePanel">
+          <div class="panel-hd">
+            <h2>需要你决定 <span class="tag red" id="decideCount" hidden>0</span></h2>
+            <span class="sub">按紧急度排序 · 每条仅在此处出现一次</span>
+          </div>
+          <div class="panel-bd flush" id="decideList"></div>
+        </div>
+
+        <div class="grid-2">
+          <div class="panel">
+            <div class="panel-hd">
+              <h2>新需求 <span class="tag" id="reqCount">0</span></h2>
+              <div style="display:flex;gap:6px;align-items:center">
+                <label style="font-size:11px;color:var(--ink-3);display:flex;align-items:center;gap:3px;cursor:pointer">
+                  <input type="checkbox" id="showNonMine"> 含非指派
+                </label>
+                <button class="btn sm ghost" id="btnHandledReqs" onclick="openHandledDrawer()">已处理 0</button>
+                <button class="btn sm ghost" onclick="openVetoDrawer()">已否决 0</button>
+              </div>
+            </div>
+            <div class="panel-bd flush" id="reqList"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-hd">
+              <h2>我的 Jira <span class="tag" id="jiraCount">0</span></h2>
+              <button class="btn sm ghost" id="btnJiraPool" onclick="openJiraPool()">QA / 池</button>
+            </div>
+            <div class="panel-bd flush" id="jiraList"></div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="panel">
+            <div class="panel-hd">
+              <h2>我答应的事 <span class="tag" id="promCount">0</span></h2>
+              <button class="btn sm ghost" onclick="openPromiseAdd('out')">+ 记一条</button>
+            </div>
+            <div class="panel-bd flush" id="promList"></div>
+            <details class="fold" id="promClosedFold" hidden>
+              <summary><span id="promClosedSum">已闭环记录（0）</span></summary>
+              <div class="list" id="promClosedList"></div>
+            </details>
+          </div>
+
+          <div class="panel">
+            <div class="panel-hd">
+              <h2>等别人的事 <span class="tag" id="waitCount">0</span></h2>
+              <button class="btn sm ghost" onclick="openPromiseAdd('in')">+ 记一条</button>
+            </div>
+            <div class="panel-bd flush" id="waitList"></div>
+            <details class="fold" id="waitClosedFold" hidden>
+              <summary><span id="waitClosedSum">已闭环记录（0）</span></summary>
+              <div class="list" id="waitClosedList"></div>
+            </details>
+          </div>
+        </div>
+
+        <div class="panel" id="relTodoPanel" hidden>
+          <details class="fold" style="border-top:none">
+            <summary><span id="relTodoSum">发版前记忆提醒（0）</span></summary>
+            <div class="list" id="relTodoList"></div>
+          </details>
+        </div>
+      </section>
+
+      <!-- 2. AUTONOMOUS ENGINE (Control Flow) -->
+      <section class="view" id="view-engine">
+        <div class="panel">
+          <div class="panel-hd">
+            <div class="auth-strip" id="authStrip"></div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button class="btn sm primary" onclick="openManualTask()">+ 手动派活</button>
+              <button class="btn sm" onclick="openResRelay()">资源接力</button>
+              <button class="btn sm" onclick="openRulesModal()">项目规则</button>
+              <button class="btn sm" onclick="openLedgerModal()">今日流水</button>
+              <button class="btn sm warn" id="pauseBtn" onclick="togglePause()">暂停</button>
+              <button class="btn sm danger" onclick="stopAll()">全部停止</button>
+            </div>
+          </div>
+          <div class="panel-bd" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--ink-2)">
+            <span id="engineMeta">正在加载引擎状态…</span>
+            <span class="mono" id="engineBudget">预算 -- / --</span>
+          </div>
+        </div>
+
+        <div class="panel" id="waitSettlePanel" hidden>
+          <div class="panel-hd"><h2>等待需求定稿 <span class="tag amber" id="waitSettleCount">0</span></h2><span class="sub">安静期结束后由 AI 判定是否定稿</span></div>
+          <div class="panel-bd flush" id="waitSettleList"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-hd">
+            <h2>任务队列 <span class="tag" id="taskActiveCount">0</span></h2>
+            <span class="sub">合并/推送前，L1 的 Jira/回群/重构建自动暂缓</span>
+          </div>
+          <div class="panel-bd flush" id="taskActiveList"></div>
+          <details class="fold" id="taskDoneFold">
+            <summary><span id="taskDoneSummary">最近结束的任务</span></summary>
+            <div class="list" id="taskDoneList"></div>
+          </details>
+        </div>
+      </section>
+
+      <!-- 3. BUILD, FEEDS & RELEASE (Monitoring + Release Flow) -->
+      <section class="view" id="view-release">
+        <div class="panel">
+          <div class="panel-hd">
+            <h2>交付流水线 <span class="sub">构建 → 商店上传 → 可提审（按项目合并，无重复）</span></h2>
+            <div class="seg" id="relSeg">
+              <button class="active" data-tab="pipeline">流水线</button>
+              <button data-tab="exports">导表结果</button>
+              <button data-tab="server">服务器构建</button>
+              <button data-tab="repos">代码仓</button>
+            </div>
+          </div>
+          <div class="panel-bd flush" id="relTabBody"></div>
+        </div>
+
+        <div class="grid-2">
+          <!-- Release Preflight & Confirmation Doc -->
+          <div class="panel">
+            <div class="panel-hd">
+              <h2>发版前只读巡检 & 确认文档</h2>
+              <div style="display:flex;gap:6px;align-items:center">
+                <select class="select" id="pfProject" style="height:26px;padding:0 8px;width:140px"></select>
+                <button class="btn sm" onclick="runPreflight()">巡检</button>
+                <button class="btn sm primary" onclick="genReleaseDoc()">生成文档</button>
+              </div>
+            </div>
+            <div class="panel-bd" id="pfBody"><div class="empty">选择项目并点击「巡检」或「生成文档」（严格只读，不修改仓库）。</div></div>
+          </div>
+
+          <!-- Review Notes Validator & device-qa -->
+          <div style="display:flex;flex-direction:column;gap:16px">
+            <div class="panel">
+              <div class="panel-hd">
+                <h2>提审备注校验器 <span class="mono sub" id="notesLen">0 / 4000</span></h2>
+                <button class="btn sm" onclick="checkNotes()">校验</button>
+              </div>
+              <div class="panel-bd">
+                <textarea class="textarea" id="notesInput" placeholder="粘贴 iOS / App Store 提审备注或审核回复，自动检查 4000 字符上限、测试残留词和他项目串名…" style="min-height:84px" oninput="updateNotesLen()"></textarea>
+                <div id="notesResult" style="margin-top:8px;font-size:12px"></div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-hd">
+                <h2>device-qa 真机冒烟</h2>
+                <button class="btn sm" onclick="triggerDeviceQa()">探测 / 记录冒烟</button>
+              </div>
+              <div class="panel-bd" id="dqaBody"><div class="empty">正在探测真机连接…</div></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. DAILY DIGEST, REMINDERS, CALENDAR & MINUTES -->
+      <section class="view" id="view-daily">
+        <div class="grid-2">
+          <div class="panel">
+            <div class="panel-hd">
+              <h2>晨报 / 收工日报</h2>
+              <div style="display:flex;gap:6px">
+                <div class="seg" id="digestSeg">
+                  <button class="active" data-kind="morning">晨报</button>
+                  <button data-kind="evening">日报</button>
+                </div>
+                <button class="btn sm" onclick="copyDigest()">复制</button>
+                <button class="btn sm primary" onclick="sendDigest()">发钉钉</button>
+              </div>
+            </div>
+            <div class="panel-bd">
+              <pre class="code" id="digestText" style="min-height:190px">加载中…</pre>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-hd">
+              <h2>条件型提醒 <span class="tag" id="remCount">0</span></h2>
+              <button class="btn sm primary" onclick="openReminderAdd()">+ 新建提醒</button>
+            </div>
+            <div class="panel-bd flush" id="remList"></div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="panel">
+            <div class="panel-hd"><h2>今日日程 & 钉钉待办</h2></div>
+            <div class="panel-bd flush" id="calTodoList"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-hd">
+              <h2>听记行动项 <span class="sub" id="minStatus"></span></h2>
+              <button class="btn sm" onclick="syncMinutes()">同步听记</button>
+            </div>
+            <div class="panel-bd flush" id="minList"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. METRICS & SYSTEM HEALTH -->
+      <section class="view" id="view-system">
+        <div class="grid-4" id="kpiGrid"></div>
+
+        <div class="grid-2">
+          <div class="panel">
+            <div class="panel-hd">
+              <h2>近 7 日消耗趋势</h2>
+              <div style="display:flex;align-items:center;gap:8px">
+                <div class="seg" id="metricChartSeg">
+                  <button class="active" data-mode="cost">费用</button>
+                  <button data-mode="tokens">Token</button>
+                </div>
+                <span class="sub mono" id="metricBudget"></span>
+              </div>
+            </div>
+            <div class="panel-bd"><svg class="chart-wrap" id="costChart" viewBox="0 0 560 150"></svg></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-hd"><h2>Token 分布与质量分析</h2><span class="sub" id="refineAccuracy"></span></div>
+            <div class="panel-bd" id="qualityBody"></div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="panel">
+            <div class="panel-hd">
+              <h2>基础设施健康哨兵 <span class="sub" id="healthAt"></span></h2>
+              <button class="btn sm" onclick="runHealthCheck()">立即巡检</button>
+            </div>
+            <div class="panel-bd flush" id="healthList"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-hd">
+              <h2>日志与缓存占用</h2>
+              <button class="btn sm warn" onclick="cleanupDisk()">安全清理过期缓存</button>
+            </div>
+            <div class="panel-bd flush" id="diskList"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<!-- Modal Root -->
+<div id="modalRoot" hidden></div>
+<div class="toast" id="toast" hidden></div>
+
+<script>
+// ========== State ==========
+let D = null;
+let METRICS = null;
+let CUR_VIEW = localStorage.getItem("dd_view") || "overview";
+let PROJ_FILTER = "";
+let REL_TAB = "pipeline";
+let DIGEST_KIND = "morning";
+let METRIC_MODE = "cost";
+let PREFLIGHT_CACHE = null;
+
+const VIEW_TITLES = {
+  overview: "待办总览",
+  engine: "自主引擎",
+  release: "构建与发版",
+  daily: "日程与摘要",
+  system: "效能与健康",
+};
+const STATUS_LABEL = {
+  awaiting: ["待确认开工", "amber"],
+  queued: ["排队中", "accent"],
+  running: ["执行中", "accent"],
+  review: ["待审核", "amber"],
+  applying: ["执行动作中", "accent"],
+  applied: ["已完成", "green"],
+  done: ["已完成", "green"],
+  rejected: ["已放弃", ""],
+  error: ["出错", "red"],
+  cancelled: ["已取消", ""],
+};
+const CAT_MAP = [
+  ["req", "auto_req", "需求"],
+  ["jira", "auto_jira", "Jira"],
+  ["build", "auto_build", "构建"],
+  ["res", "auto_res", "资源"],
+  ["reopen", "auto_reopen", "打回"],
+];
+const SRC_MAP = { req: "钉钉需求", jira: "Jira", build: "构建修复", res: "资源接力", manual: "手动", reopen: "QA返工" };
+
+// ========== Helpers ==========
+const $ = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmtTok = n => {
+  const v = Number(n || 0);
+  if (v >= 1_000_000) return (v / 1_000_000).toFixed(2) + "M";
+  if (v >= 1_000) return (v / 1_000).toFixed(1) + "k";
+  return String(Math.round(v));
+};
+const shortTime = t => (t || "").slice(5, 16);
+const matchProj = p => !PROJ_FILTER || p === PROJ_FILTER;
+const isMyProj = p => Boolean(p) && (D?.my_projects || []).includes(p);
+const api = async (url, opt) => {
+  const r = await fetch(url, opt);
+  const ct = r.headers.get("content-type") || "";
+  const body = ct.includes("json") ? await r.json() : await r.text();
+  if (!r.ok && typeof body === "object" && body) return { ...body, _httpErr: true };
+  return body;
+};
+const post = (url, data = {}) => api(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+let _toastTimer = null;
+function toast(msg, ms = 2800) {
+  const el = $("#toast");
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(_toastTimer);
+  _toastTimer = setTimeout(() => el.hidden = true, ms);
+}
+
+function toggleTheme() {
+  const cur = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+  document.documentElement.dataset.theme = cur;
+  localStorage.setItem("dd_theme", cur);
+  $("#themeLbl").textContent = cur === "light" ? "切换暗色" : "切换亮色";
+}
+if (localStorage.getItem("dd_theme") === "light") {
+  document.documentElement.dataset.theme = "light";
+  $("#themeLbl").textContent = "切换暗色";
+}
+
+function switchView(v) {
+  if (!VIEW_TITLES[v]) v = "overview";
+  CUR_VIEW = v;
+  localStorage.setItem("dd_view", v);
+  $$(".nav-item[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === v));
+  $$(".view").forEach(s => s.classList.toggle("active", s.id === "view-" + v));
+  $("#viewTitle").textContent = VIEW_TITLES[v];
+  if (v === "daily") loadDigest();
+  if (v === "system") loadMetrics();
+  if (v === "release") fillPfProjects();
+}
+$$(".nav-item[data-view]").forEach(b => b.onclick = () => switchView(b.dataset.view));
+$$("#relSeg button").forEach(b => b.onclick = () => {
+  REL_TAB = b.dataset.tab;
+  $$("#relSeg button").forEach(x => x.classList.toggle("active", x === b));
+  renderReleaseTab();
+});
+$$("#digestSeg button").forEach(b => b.onclick = () => {
+  DIGEST_KIND = b.dataset.kind;
+  $$("#digestSeg button").forEach(x => x.classList.toggle("active", x === b));
+  loadDigest();
+});
+$$("#metricChartSeg button").forEach(b => b.onclick = () => {
+  METRIC_MODE = b.dataset.mode;
+  $$("#metricChartSeg button").forEach(x => x.classList.toggle("active", x === b));
+  renderMetrics();
+});
+$("#showNonMine").onchange = () => renderOverview();
+
+// Keyboard shortcuts
+document.addEventListener("keydown", e => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    openPalette();
+  }
+  if (e.key === "Escape") closeModal();
+});
+
+// ========== Data Fetching ==========
+async function loadData() {
+  try {
+    D = await api("/api/data");
+    renderAll();
+  } catch (e) {
+    $("#healthPill").className = "health-pill error";
+    $("#healthTxt").textContent = "后台断开";
+  }
+}
+
+function renderAll() {
+  if (!D) return;
+  $("#syncClock").textContent = (D.now || "").slice(11, 19) || "--:--:--";
+  const auto = D.auto || {};
+  $("#costPill").textContent = `$${Number(auto.today_cost || 0).toFixed(2)}`;
+  renderHealthChrome();
+  renderProjStrip();
+  renderBadges();
+  renderOverview();
+  renderEngine();
+  renderReleaseTab();
+  fillPfProjects();
+  renderDailyPanels();
+  if (CUR_VIEW === "system") renderHealthPanels();
+}
+
+function renderHealthChrome() {
+  const h = D.health || {};
+  const ov = h.overall || "ok";
+  const pill = $("#healthPill");
+  const dot = $("#brandDot");
+  pill.className = "health-pill" + (ov === "error" ? " error" : ov === "warn" ? " warn" : "");
+  dot.className = "brand-dot" + (ov === "error" ? " err" : ov === "warn" ? " warn" : "");
+  const bad = (h.checks || []).filter(c => c.level === "error" || c.level === "warn").length;
+  $("#healthTxt").textContent = ov === "error" ? `${bad} 项异常` : (ov === "warn" ? `${bad} 项提醒` : "健康正常");
+  if (!D.monitor_alive) {
+    pill.className = "health-pill error";
+    dot.className = "brand-dot err";
+    $("#healthTxt").textContent = "监控离线";
+  }
+}
+
+function groupReqs() {
+  const raw = (D.requirements || []).filter(r => r.show && !r.handled && isMyProj(r.project) && matchProj(r.project || ""));
+  const map = new Map();
+  for (const r of raw) {
+    const k = r.req_root || r.message_id;
+    if (!map.has(k)) map.set(k, []);
+    map.get(k).push(r);
+  }
+  return [...map.values()].map(items => {
+    items.sort((a, b) => (a.when || "").localeCompare(b.when || ""));
+    const lead = items.find(i => i.ai && i.ai.title) || items[0];
+    return { root: lead.req_root || lead.message_id, lead, items, latest: items[items.length - 1] };
+  }).sort((a, b) => (b.latest.when || "").localeCompare(a.latest.when || ""));
+}
+
+function mineReqSet() { return new Set((D.mine || {}).req || []); }
+
+function renderProjStrip() {
+  const projs = D.my_projects || [];
+  const reqByProj = {};
+  for (const g of groupReqs()) {
+    const p = g.lead.project || "";
+    if (p) reqByProj[p] = (reqByProj[p] || 0) + 1;
+  }
+  const failByProj = new Set((D.build_groups || []).filter(b => isMyProj(b.project) && b.has_recent_failure).map(b => b.project));
+  for (const u of ((D.feeds || {}).uploads || [])) if (isMyProj(u.project) && (u.collision || u.status === "failed")) failByProj.add(u.project);
+
+  const html = [`<button class="chip ${!PROJ_FILTER ? 'active' : ''}" onclick="setProj('')">全部</button>`];
+  for (const p of projs) {
+    const cnt = reqByProj[p] || 0;
+    const red = failByProj.has(p);
+    html.push(`<button class="chip ${PROJ_FILTER === p ? 'active' : ''}" onclick="setProj('${esc(p)}')">${red ? '<span class="dot"></span>' : ''}${esc(p)}${cnt ? ` <span class="mono">${cnt}</span>` : ''}</button>`);
+  }
+  $("#projStrip").innerHTML = html.join("");
+}
+function setProj(p) {
+  PROJ_FILTER = p;
+  renderAll();
+  if (CUR_VIEW === "system") loadMetrics();
+  if (CUR_VIEW === "daily") loadDigest();
+}
+
+function buildDecideItems() {
+  const items = [];
+  const tasks = ((D.auto || {}).tasks || []).filter(t => isMyProj(t.project) && matchProj(t.project || ""));
+  for (const t of tasks.filter(x => x.status === "awaiting")) {
+    items.push({ pri: 1, type: "await", obj: t });
+  }
+  for (const r of ((D.reopens || {}).items || []).filter(x => x.state === "pending" && isMyProj(x.project) && matchProj(x.project || ""))) {
+    items.push({ pri: 2, type: "reopen", obj: r });
+  }
+  for (const t of tasks.filter(x => x.status === "review")) {
+    items.push({ pri: 3, type: "review", obj: t });
+  }
+  // 商店撞号 / 上传失败（仅统计已配置项目）
+  for (const u of ((D.feeds || {}).uploads || [])) {
+    if (!isMyProj(u.project) || !matchProj(u.project || "")) continue;
+    if (u.collision) items.push({ pri: 4, type: "collision", obj: u });
+  }
+  for (const p of ((D.promises || {}).open || [])) {
+    if (dueMin(p.due) <= 60) items.push({ pri: 5, type: "promise", obj: p });
+  }
+  for (const w of ((D.waits || {}).open || [])) {
+    if (dueMin(w.due) < 0) items.push({ pri: 6, type: "wait", obj: w });
+  }
+  for (const t of tasks.filter(x => x.status === "error")) {
+    items.push({ pri: 7, type: "error", obj: t });
+  }
+  items.sort((a, b) => a.pri - b.pri);
+  return items;
+}
+
+function dueMin(dueStr) {
+  if (!dueStr) return 99999;
+  const d = new Date(dueStr.replace(" ", "T"));
+  return (d.getTime() - Date.now()) / 60000;
+}
+
+function renderBadges() {
+  const dec = buildDecideItems().length;
+  const reqs = groupReqs().length;
+  const ov = $("#nb-overview");
+  ov.textContent = dec || reqs;
+  ov.className = "nav-badge" + (dec ? " red" : "");
+
+  const activeTasks = ((D.auto || {}).tasks || []).filter(t => isMyProj(t.project) && ["awaiting", "queued", "running", "review", "applying"].includes(t.status)).length;
+  const en = $("#nb-engine");
+  en.textContent = activeTasks;
+  en.className = "nav-badge" + (activeTasks ? " amber" : "");
+
+  const fsum = (D.feeds || {}).summary || {};
+  const bfail = (D.build_groups || []).filter(b => isMyProj(b.project) && b.has_recent_failure).length;
+  const rbad = bfail + (fsum.upload_collisions || 0) + (fsum.upload_failures || 0) + (fsum.export_failures || 0);
+  const rb = $("#nb-release");
+  rb.textContent = rbad;
+  rb.className = "nav-badge" + (rbad ? " red" : "");
+
+  const remAct = ((D.extras || {}).reminders || []).filter(r => r.status === "triggered" || r.status === "active").length;
+  $("#nb-daily").textContent = remAct;
+
+  const h = D.health || {};
+  const sb = $("#nb-system");
+  sb.textContent = h.overall === "error" ? "!" : (h.overall === "warn" ? "⚠" : "OK");
+  sb.className = "nav-badge" + (h.overall === "error" ? " red" : (h.overall === "warn" ? " amber" : ""));
+}
+
+// ========== 1. OVERVIEW ==========
+function renderOverview() {
+  const dec = buildDecideItems();
+  const dp = $("#decidePanel");
+  const dc = $("#decideCount");
+  dp.className = "panel" + (dec.length ? " alert" : "");
+  dc.hidden = !dec.length;
+  dc.textContent = dec.length;
+
+  const shownPromiseIds = new Set();
+  const shownWaitIds = new Set();
+
+  const handledCnt = (D.requirements || []).filter(r => r.show && r.handled && isMyProj(r.project) && matchProj(r.project || "")).length;
+  const vetoCnt = (D.requirements || []).filter(r => !r.show && !r.handled && isMyProj(r.project) && matchProj(r.project || "")).length;
+  const qaCnt = ((D.jira || {}).qa || []).filter(j => isMyProj(j.mapped_project) && matchProj(j.mapped_project || "")).length;
+  const freshCnt = ((D.jira || {}).fresh_active || []).filter(j => isMyProj(j.mapped_project) && matchProj(j.mapped_project || "")).length;
+  if ($("#btnHandledReqs")) $("#btnHandledReqs").textContent = `已处理 ${handledCnt}`;
+  if ($("#btnJiraPool")) $("#btnJiraPool").textContent = `QA ${qaCnt} / 池 ${freshCnt}`;
+  const btnVeto = $('button[onclick="openVetoDrawer()"]');
+  if (btnVeto) btnVeto.textContent = `已否决 ${vetoCnt}`;
+
+  if (!dec.length) {
+    $("#decideList").innerHTML = `<div class="empty-slim"><span>✓ 当前没有待拍板事项（已按 ${(D.my_projects || []).length} 个配置项目过滤 · 已处理需求 ${handledCnt} / QA 待验证 ${qaCnt}）</span><span class="mono" style="color:var(--green)">ALL CLEAR</span></div>`;
+  } else {
+    $("#decideList").innerHTML = dec.map(it => {
+      const o = it.obj;
+      if (it.type === "await") {
+        return `<div class="row"><div class="row-main">
+          <div class="row-title"><span class="tag amber">确认开工</span>${o.project ? `<span class="tag">${esc(o.project)}</span>` : ''}<span>${esc(o.title)}</span></div>
+          <div class="row-desc">${esc(SRC_MAP[o.source] || o.source)} · 等待你在手机或此处确认后才开工</div>
+        </div><div class="row-acts">
+          <button class="btn sm ok" onclick="startDecision('${o.id}', true)">确认开工</button>
+          <button class="btn sm" onclick="startDecision('${o.id}', false)">不做</button>
+        </div></div>`;
+      }
+      if (it.type === "reopen") {
+        return `<div class="row"><div class="row-main">
+          <div class="row-title"><span class="tag red">QA 打回</span><span class="tag">${esc(o.project || '')}</span><span>${esc(o.title || o.ref)}</span></div>
+          <div class="row-desc">打回人：${esc(o.by || '未知')} · ${esc((o.reason || '').slice(0, 120))}</div>
+        </div><div class="row-acts">
+          <button class="btn sm primary" onclick="reopenAct('${o.id}', true)">续做</button>
+          <button class="btn sm" onclick="reopenAct('${o.id}', false)">忽略</button>
+        </div></div>`;
+      }
+      if (it.type === "review") {
+        const cfail = (o.compile || {}).status === "fail";
+        return `<div class="row"><div class="row-main">
+          <div class="row-title"><span class="tag amber">待审核</span>${cfail ? '<span class="tag red">编译失败</span>' : ''}${o.project ? `<span class="tag">${esc(o.project)}</span>` : ''}<span>${esc(o.title)}</span></div>
+          <div class="row-desc">${esc((o.final || {}).summary || '')}</div>
+        </div><div class="row-acts">
+          <button class="btn sm primary" onclick="openApprove('${o.id}')">审批 / Diff</button>
+          <button class="btn sm" onclick="quickReject('${o.id}')">放弃</button>
+        </div></div>`;
+      }
+      if (it.type === "collision") {
+        return `<div class="row"><div class="row-main">
+          <div class="row-title"><span class="tag red">versionCode 撞号</span>${o.project ? `<span class="tag">${esc(o.project)}</span>` : ''}<span>${esc(o.target)}</span></div>
+          <div class="row-desc">${esc(o.suggest || o.summary)}</div>
+        </div><div class="row-acts">
+          <button class="btn sm" onclick="switchView('release')">查看流水线</button>
+        </div></div>`;
+      }
+      if (it.type === "promise") {
+        shownPromiseIds.add(o.id);
+        const m = Math.round(dueMin(o.due));
+        return `<div class="row"><div class="row-main">
+          <div class="row-title"><span class="tag ${m < 0 ? 'red' : 'amber'}">${m < 0 ? `承诺逾期 ${-m}m` : `${m}m 后到期`}</span><span>${esc(o.what)}</span></div>
+          <div class="row-desc">对 ${esc(o.to)} · ${esc(o.chat || '')}</div>
+        </div><div class="row-acts">
+          <button class="btn sm ok" onclick="promAct('${o.id}','done')">已完成</button>
+          <button class="btn sm" onclick="promAct('${o.id}','snooze',60)">+1h</button>
+          <button class="btn sm" onclick="promAct('${o.id}','drop')">不跟了</button>
+        </div></div>`;
+      }
+      if (it.type === "wait") {
+        shownWaitIds.add(o.id);
+        return `<div class="row"><div class="row-main">
+          <div class="row-title"><span class="tag red">等待超时</span><span>${esc(o.what)}</span></div>
+          <div class="row-desc">等 ${esc(o.to)} · 原定 ${shortTime(o.due)}</div>
+        </div><div class="row-acts">
+          <button class="btn sm primary" onclick="openNudge('${o.id}')">催一下</button>
+          <button class="btn sm ok" onclick="promAct('${o.id}','done')">已收到</button>
+        </div></div>`;
+      }
+      return `<div class="row"><div class="row-main">
+        <div class="row-title"><span class="tag red">任务出错</span>${o.project ? `<span class="tag">${esc(o.project)}</span>` : ''}<span>${esc(o.title)}</span></div>
+        <div class="row-desc">${esc((o.error || '').slice(0, 140))}</div>
+      </div><div class="row-acts">
+        <button class="btn sm" onclick="openApprove('${o.id}')">查看</button>
+        <button class="btn sm" onclick="quickReject('${o.id}')">关闭</button>
+      </div></div>`;
+    }).join("");
+  }
+
+  // Requirements (exclude non-mine unless checked)
+  const mineSet = mineReqSet();
+  const showNon = $("#showNonMine").checked;
+  const reqs = groupReqs().filter(g => showNon || g.items.some(i => mineSet.has(i.message_id)));
+  $("#reqCount").textContent = reqs.length;
+  if (!reqs.length) {
+    $("#reqList").innerHTML = `<div class="empty">暂无待处理的指派需求</div>`;
+  } else {
+    $("#reqList").innerHTML = reqs.slice(0, 20).map(g => {
+      const l = g.lead;
+      const ai = l.ai || {};
+      const ids = g.items.map(x => x.message_id);
+      const isMine = g.items.some(i => mineSet.has(i.message_id));
+      const atts = g.items.flatMap(x => x.attachments || []);
+      const mediaHtml = atts.length ? `<div class="media-strip">${atts.slice(0, 4).map(a =>
+        `<button class="media-chip" onclick="previewMedia('${esc(a.id)}','${esc(a.source)}','${esc(a.label)}')">${a.kind === 'image' ? '🖼' : '📎'} ${esc(a.label.slice(0, 20))}</button>`
+      ).join("")}</div>` : "";
+      return `<div class="row"><div class="row-main">
+        <div class="row-title">
+          ${l.project ? `<span class="tag accent">${esc(l.project)}</span>` : ''}
+          ${!isMine ? '<span class="tag">非指派</span>' : ''}
+          ${ai.priority === 'high' ? '<span class="tag red">高优</span>' : ''}
+          <span>${esc(ai.title || (l.clean_content || '').slice(0, 52))}</span>
+        </div>
+        <div class="row-desc">${esc(ai.action || ai.summary || (l.clean_content || '').slice(0, 120))}</div>
+        ${mediaHtml}
+        <div class="row-meta"><span>${esc(l.chat)} · ${esc(l.sender)}</span><span class="mono">${shortTime(g.latest.when)}</span>${ids.length > 1 ? `<span>${ids.length} 条合并</span>` : ''}</div>
+      </div><div class="row-acts">
+        ${isMine ? `<button class="btn sm primary" onclick='startReq(${JSON.stringify(ids)})'>自主</button>` : ''}
+        <button class="btn sm" onclick='handleReq(${JSON.stringify(ids)})'>桌面</button>
+        <button class="btn sm ok" onclick='openReply(${JSON.stringify(ids)})'>回复</button>
+        <button class="btn sm ghost" title="标记已处理" onclick='markHandled(${JSON.stringify(ids)},true)'>✓</button>
+        <button class="btn sm ghost" title="不是需求" onclick="overrideReq('${l.message_id}',false)">×</button>
+      </div></div>`;
+    }).join("");
+  }
+
+  // Jira (mine only)
+  const jMine = ((D.jira || {}).mine || []).filter(j => isMyProj(j.mapped_project) && matchProj(j.mapped_project || ""));
+  $("#jiraCount").textContent = jMine.length;
+  $("#jiraList").innerHTML = !jMine.length
+    ? `<div class="empty">名下无待处理 Jira 工单</div>`
+    : jMine.slice(0, 20).map(j => `<div class="row"><div class="row-main">
+        <div class="row-title"><a class="mono" href="${esc(j.url)}" target="_blank">${esc(j.key)}</a><span class="tag">${esc(j.mapped_project || j.project || '')}</span><span class="tag">${esc(j.status)}</span></div>
+        <div class="row-desc">${esc(j.summary)}</div>
+      </div><div class="row-acts">
+        <button class="btn sm primary" onclick="startJira('${esc(j.key)}')">自主</button>
+        <button class="btn sm" onclick="handleJira('${esc(j.key)}')">桌面</button>
+      </div></div>`).join("");
+
+  // Promises (deduplicated against decidePanel!)
+  const proms = ((D.promises || {}).open || []).filter(p => !shownPromiseIds.has(p.id));
+  $("#promCount").textContent = proms.length;
+  $("#promList").innerHTML = !proms.length
+    ? `<div class="empty">无其他未闭环承诺</div>`
+    : proms.map(p => `<div class="row"><div class="row-main">
+        <div class="row-title">${esc(p.what)}</div>
+        <div class="row-meta"><span>对 ${esc(p.to)}</span><span class="mono">截止 ${shortTime(p.due)}</span></div>
+      </div><div class="row-acts">
+        <button class="btn sm ok" onclick="promAct('${p.id}','done')">完成</button>
+        <button class="btn sm" onclick="promAct('${p.id}','snooze',60)">+1h</button>
+        ${p.project ? `<button class="btn sm ghost" onclick="promAi('${p.id}')">AI</button>` : ''}
+      </div></div>`).join("");
+
+  // Promises closed fold
+  const pClosed = ((D.promises || {}).closed || []).filter(p => !p.project || (isMyProj(p.project) && matchProj(p.project)));
+  $("#promClosedFold").hidden = !pClosed.length;
+  $("#promClosedSum").textContent = `已闭环记录（${pClosed.length}）`;
+  $("#promClosedList").innerHTML = pClosed.slice(0, 12).map(p => `<div class="row"><div class="row-main">
+    <div class="row-title"><span class="tag">${p.status === 'done' ? '已完成' : '已忽略'}</span><span>${esc(p.what)}</span></div>
+    <div class="row-meta"><span>对 ${esc(p.to)}</span><span class="mono">${shortTime(p.closed || p.when)}</span></div>
+  </div></div>`).join("");
+
+  // Waits (deduplicated against decidePanel!)
+  const waits = ((D.waits || {}).open || []).filter(w => !shownWaitIds.has(w.id));
+  $("#waitCount").textContent = waits.length;
+  $("#waitList").innerHTML = !waits.length
+    ? `<div class="empty">无其他等待事项</div>`
+    : waits.map(w => `<div class="row"><div class="row-main">
+        <div class="row-title">${esc(w.what)}</div>
+        <div class="row-meta"><span>等 ${esc(w.to)}</span><span class="mono">期望 ${shortTime(w.due)}</span></div>
+      </div><div class="row-acts">
+        <button class="btn sm" onclick="openNudge('${w.id}')">催办</button>
+        <button class="btn sm ok" onclick="promAct('${w.id}','done')">收到</button>
+      </div></div>`).join("");
+  const wClosed = ((D.waits || {}).closed || []).filter(w => !w.project || (isMyProj(w.project) && matchProj(w.project)));
+  $("#waitClosedFold").hidden = !wClosed.length;
+  $("#waitClosedSum").textContent = `已闭环记录（${wClosed.length}）`;
+  $("#waitClosedList").innerHTML = wClosed.slice(0, 12).map(w => `<div class="row"><div class="row-main">
+    <div class="row-title"><span class="tag">${w.status === 'done' ? '已收到' : '已忽略'}</span><span>${esc(w.what)}</span></div>
+    <div class="row-meta"><span>等 ${esc(w.to)}</span><span class="mono">${shortTime(w.closed || w.when)}</span></div>
+  </div></div>`).join("");
+
+  // Release reminders fold (scoped to configured projects)
+  const relRows = (D.releases || []).filter(g => isMyProj(g.project) && matchProj(g.project))
+    .flatMap(g => (g.action_items || []).map(it => ({ project: g.project, date: it.date || "", text: it.clean_text || it.text || "" })));
+  $("#relTodoPanel").hidden = !relRows.length;
+  $("#relTodoSum").textContent = `发版前待确认提醒（${relRows.length} 条，来自项目发版记忆）`;
+  $("#relTodoList").innerHTML = relRows.slice(0, 20).map(it => `<div class="row"><div class="row-main">
+    <div class="row-title"><span class="tag accent">${esc(it.project)}</span>${it.date ? `<span class="mono" style="font-size:11px;color:var(--ink-3)">${esc(it.date)}</span>` : ''}</div>
+    <div class="row-desc">${esc(it.text)}</div>
+  </div></div>`).join("");
+}
+
+// ========== 2. ENGINE ==========
+function renderEngine() {
+  const auto = D.auto || {};
+  const st = auto.settings || {};
+  const sc = st.start_confirm || {};
+  $("#authStrip").innerHTML = CAT_MAP.map(([k, sw, lbl]) => {
+    const on = !!st[sw];
+    const mode = !on ? ["关", ""] : (sc[k] ? ["确认", "amber"] : ["自动", "green"]);
+    return `<button class="tag ${mode[1]}" style="cursor:pointer" onclick="openSettings()" title="点击调整授权策略">${lbl}：${mode[0]}</button>`;
+  }).join("");
+  $("#pauseBtn").textContent = st.paused ? "恢复执行" : "暂停";
+  const card = auto.card || {};
+  $("#engineMeta").textContent = `状态：${st.paused ? '已暂停' : '运行中'} · 卡片回调：${card.listener || '未知'} · 编译检查：${st.compile_check ? '开' : '关'} · 白名单：${(st.projects || []).length} 个项目`;
+  const tt = auto.today_tokens || {};
+  $("#engineBudget").textContent = `今日 $${Number(auto.today_cost || 0).toFixed(2)} / $${Number(st.daily_budget || 20).toFixed(2)} · Token ${fmtTok(tt.total || 0)}`;
+
+  // Waiting settle
+  const ws = (auto.waiting || []).filter(w => isMyProj(w.project) && matchProj(w.project || ""));
+  $("#waitSettlePanel").hidden = !ws.length;
+  $("#waitSettleCount").textContent = ws.length;
+  $("#waitSettleList").innerHTML = ws.map(w => `<div class="row"><div class="row-main">
+    <div class="row-title"><span class="tag amber">等待定稿</span><span class="tag">${esc(w.project || '')}</span><span>${esc(w.title || w.root)}</span></div>
+    <div class="row-desc">${esc(w.reason || w.missing || '等待会话安静后由 AI 判断是否定稿')}</div>
+  </div><div class="row-acts">
+    <button class="btn sm primary" onclick="waitAct('${esc(w.root)}', true)">不等了，派活</button>
+    <button class="btn sm" onclick="waitAct('${esc(w.root)}', false)">不自动做</button>
+  </div></div>`).join("");
+
+  const tasks = (auto.tasks || []).filter(t => isMyProj(t.project) && matchProj(t.project || ""));
+  const act = tasks.filter(t => ["awaiting", "queued", "running", "review", "applying", "error"].includes(t.status));
+  const done = tasks.filter(t => !["awaiting", "queued", "running", "review", "applying", "error"].includes(t.status));
+  $("#taskActiveCount").textContent = act.length;
+  $("#taskActiveList").innerHTML = !act.length
+    ? `<div class="empty">当前没有进行中或待审的自主任务</div>`
+    : act.map(renderTaskRow).join("");
+  $("#taskDoneSummary").textContent = `最近结束的任务（${done.length}）`;
+  $("#taskDoneList").innerHTML = done.slice(0, 20).map(renderTaskRow).join("");
+}
+
+function renderTaskRow(t) {
+  const [lbl, cls] = STATUS_LABEL[t.status] || [t.status, ""];
+  const comp = (t.compile || {}).status;
+  return `<div class="row"><div class="row-main">
+    <div class="row-title">
+      <span class="tag ${cls}">${lbl}</span>
+      <span class="tag">${esc(SRC_MAP[t.source] || t.source)}</span>
+      ${t.project ? `<span class="tag accent">${esc(t.project)}</span>` : ''}
+      ${comp === 'ok' ? '<span class="tag green">编译通过</span>' : comp === 'fail' ? '<span class="tag red">编译失败</span>' : ''}
+      <span>${esc(t.title)}</span>
+    </div>
+    <div class="row-desc">${esc(((t.final || {}).summary || t.error || '').slice(0, 160))}</div>
+    <div class="row-meta mono"><span>${esc(t.id)}</span><span>${shortTime(t.created)}</span>${t.branch ? `<span>${esc(t.branch)}</span>` : ''}${(t.token_totals || {}).total ? `<span title="输入 ${t.token_totals.input} / 输出 ${t.token_totals.output} / 缓存创建 ${t.token_totals.cache_create} / 缓存读取 ${t.token_totals.cache_read}">${fmtTok(t.token_totals.total)} tok</span>` : ''}</div>
+  </div><div class="row-acts">
+    ${t.status === 'awaiting' ? `<button class="btn sm ok" onclick="startDecision('${t.id}',true)">确认开工</button><button class="btn sm" onclick="startDecision('${t.id}',false)">不做</button>` : ''}
+    ${['review', 'error', 'applied', 'done'].includes(t.status) ? `<button class="btn sm primary" onclick="openApprove('${t.id}')">详情 / Diff</button>` : ''}
+    ${['running', 'queued'].includes(t.status) ? `<button class="btn sm danger" onclick="cancelTask('${t.id}')">停止</button>` : ''}
+  </div></div>`;
+}
+
+// ========== 3. RELEASE / BUILD / FEEDS / REPOS ==========
+function renderReleaseTab() {
+  const box = $("#relTabBody");
+  const feeds = D.feeds || {};
+  if (REL_TAB === "pipeline") {
+    const rows = (feeds.pipeline || []).filter(r => isMyProj(r.project) && matchProj(r.project));
+    if (!rows.length) { box.innerHTML = `<div class="empty">所选范围内暂无构建或上传记录</div>`; return; }
+    box.innerHTML = `<table class="tbl"><thead><tr>
+      <th>项目</th><th>最近构建</th><th>商店上传</th><th>状态 / 建议</th><th>操作</th>
+    </tr></thead><tbody>${rows.map(r => {
+      const bCls = r.build_status === 'failure' ? 'red' : r.build_status === 'success' ? 'green' : r.build_status === 'running' ? 'amber' : '';
+      const uCls = r.upload_collision || r.upload_status === 'failed' ? 'red' : r.upload_status === 'uploaded' ? 'green' : '';
+      const badge = r.upload_collision ? '<span class="tag red">撞号阻断</span>'
+        : r.ready_to_submit ? '<span class="tag green">可提审</span>'
+        : r.build_status === 'failure' ? '<span class="tag red">构建失败</span>'
+        : r.upload_status === 'failed' ? '<span class="tag red">上传失败</span>' : '<span class="tag">跟进中</span>';
+      return `<tr>
+        <td><b>${esc(r.project)}</b></td>
+        <td class="nowrap"><span class="tag ${bCls}">${esc(r.build_status || '无')}</span> <span class="mono" style="color:var(--ink-3)">${r.build_num ? '#' + esc(r.build_num) : ''} ${shortTime(r.build_time)}</span></td>
+        <td class="nowrap">${r.upload_status !== 'none' ? `<span class="tag ${uCls}">${esc(r.upload_platform)} · ${esc(r.upload_status)}</span> <span class="mono" style="color:var(--ink-3)">${shortTime(r.upload_time)}</span>` : '<span style="color:var(--ink-3)">—</span>'}</td>
+        <td>${badge} <span style="color:var(--ink-2);margin-left:6px">${esc((r.upload_summary || '').slice(0, 56))}</span></td>
+        <td><button class="btn sm" onclick="selectPreflight('${esc(r.project)}')">发版巡检</button></td>
+      </tr>`;
+    }).join("")}</tbody></table>`;
+  } else if (REL_TAB === "exports") {
+    const rows = (feeds.exports || []).filter(e => isMyProj(e.project) && matchProj(e.project || ""));
+    if (!rows.length) { box.innerHTML = `<div class="empty">所选项目暂无导表记录</div>`; return; }
+    box.innerHTML = `<table class="tbl"><thead><tr><th>时间</th><th>项目 / 服务</th><th>类型</th><th>结果</th><th>PR</th></tr></thead><tbody>${rows.slice(0, 25).map(e => `<tr>
+      <td class="mono">${shortTime(e.time)}</td>
+      <td>${e.project ? `<span class="tag accent">${esc(e.project)}</span> ` : ''}<span class="mono">${esc(e.service)}</span></td>
+      <td>${esc(e.kind)}</td>
+      <td><span class="tag ${e.status === 'failed' ? 'red' : 'green'}">${esc(e.status)}</span> <span style="color:var(--ink-2)">${esc((e.result || '').slice(0, 60))}</span></td>
+      <td>${e.pr_url ? `<a href="${esc(e.pr_url)}" target="_blank">PR ↗</a>` : '—'}</td>
+    </tr>`).join("")}</tbody></table>`;
+  } else if (REL_TAB === "server") {
+    const rows = (feeds.server_builds || []).filter(s => isMyProj(s.project) && matchProj(s.project || ""));
+    if (!rows.length) { box.innerHTML = `<div class="empty">所选项目暂无服务器构建记录</div>`; return; }
+    box.innerHTML = `<table class="tbl"><thead><tr><th>时间</th><th>环境</th><th>项目 / 服务</th><th>状态</th><th>镜像 Tag</th></tr></thead><tbody>${rows.slice(0, 25).map(s => `<tr>
+      <td class="mono">${shortTime(s.time)}</td>
+      <td><span class="tag ${s.is_prod ? 'amber' : ''}">${esc(s.env)}</span></td>
+      <td>${s.project ? `<span class="tag accent">${esc(s.project)}</span> ` : ''}<span class="mono">${esc(s.service)}</span></td>
+      <td><span class="tag ${s.status === 'failed' ? 'red' : 'green'}">${esc(s.status)}</span></td>
+      <td class="mono" style="color:var(--ink-3)">${esc(s.image_tag || '—')}</td>
+    </tr>`).join("")}</tbody></table>`;
+  } else {
+    const repos = (D.repos || []).filter(r => isMyProj(r.project) && matchProj(r.project || r.name));
+    if (!repos.length) { box.innerHTML = `<div class="empty">所选项目暂无代码仓状态</div>`; return; }
+    box.innerHTML = `<table class="tbl"><thead><tr><th>仓库</th><th>分支</th><th>层级</th><th>状态</th><th>最近提交</th></tr></thead><tbody>${repos.map(r => {
+      const cls = r.tier === 'p0' ? 'red' : r.tier === 'p1' ? 'amber' : 'green';
+      const detail = [`未提交 ${r.dirty || 0}`, r.ahead ? `领先 ${r.ahead}` : '', r.behind ? `落后 ${r.behind}` : '', r.submodule_drift ? `子模块漂移 ${r.submodule_drift}` : '', !r.upstream ? '无上游' : ''].filter(Boolean).join(" · ");
+      return `<tr>
+        <td><b>${esc(r.name)}</b></td>
+        <td class="mono">${esc(r.branch)}</td>
+        <td><span class="tag ${cls}">${esc(r.tier === 'clean' ? '干净' : r.tier.toUpperCase())}</span></td>
+        <td style="color:var(--ink-2)">${esc(detail)}</td>
+        <td style="color:var(--ink-3)">${esc((r.last_msg || '').slice(0, 48))}</td>
+      </tr>`;
+    }).join("")}</tbody></table>`;
+  }
+}
+
+function fillPfProjects() {
+  const sel = $("#pfProject");
+  const cur = sel.value || PROJ_FILTER;
+  const list = D.my_projects || [];
+  sel.innerHTML = list.map(p => `<option value="${esc(p)}" ${p === cur ? 'selected' : ''}>${esc(p)}</option>`).join("");
+}
+function selectPreflight(p) {
+  $("#pfProject").value = p;
+  runPreflight();
+}
+async function runPreflight() {
+  const p = $("#pfProject").value;
+  if (!p) return;
+  $("#pfBody").innerHTML = `<div class="empty">正在对 ${esc(p)} 执行只读预检…</div>`;
+  const r = await api(`/api/release/check?project=${encodeURIComponent(p)}`);
+  PREFLIGHT_CACHE = r;
+  const parts = [];
+  if ((r.warnings || []).length) {
+    parts.push(`<div style="margin-bottom:10px"><div style="font-size:11.5px;color:var(--amber);font-weight:600;margin-bottom:5px">⚠ 命中需人工确认（${r.warnings.length}）</div>` +
+      r.warnings.map(w => `<div style="padding:5px 0;border-bottom:1px solid var(--border);font-size:12px"><b>${esc(w.item)}</b>：${esc(w.detail)}</div>`).join("") + `</div>`);
+  }
+  if ((r.info || []).length) {
+    parts.push(`<div style="margin-bottom:10px"><div style="font-size:11.5px;color:var(--accent);font-weight:600;margin-bottom:5px">版本载体事实</div>` +
+      r.info.map(i => `<div class="mono" style="font-size:11.5px;color:var(--ink-2)">${esc(i.detail)}</div>`).join("") + `</div>`);
+  }
+  if ((r.passed || []).length) {
+    parts.push(`<div><div style="font-size:11.5px;color:var(--green);font-weight:600;margin-bottom:5px">✓ 已自动通过（${r.passed.length}）</div>` +
+      r.passed.map(x => `<div style="font-size:12px;color:var(--ink-2);padding:2px 0">· ${esc(x.item)}：${esc(x.detail)}</div>`).join("") + `</div>`);
+  }
+  $("#pfBody").innerHTML = parts.join("") || `<div class="empty">无检查结果</div>`;
+}
+async function genReleaseDoc() {
+  const p = $("#pfProject").value;
+  if (!p) return;
+  toast(`正在生成 ${p} 发版清单确认文档…`);
+  const r = await post("/api/release/doc", { project: p });
+  if (!r.ok) return toast("生成失败");
+  window._lastReleaseDoc = r.markdown;
+  openModal(`《${p} 发版清单确认文档》`, `<div style="font-size:12px;color:var(--ink-2)">已保存：<code>${esc(r.path)}</code></div><pre class="code">${esc(r.markdown)}</pre>`,
+    `<button class="btn" onclick="navigator.clipboard.writeText(window._lastReleaseDoc||'');toast('已复制 Markdown')">复制全文</button><button class="btn primary" onclick="closeModal()">完成</button>`, "wide");
+}
+
+function updateNotesLen() {
+  const n = ($("#notesInput").value || "").length;
+  const el = $("#notesLen");
+  el.textContent = `${n} / 4000`;
+  el.style.color = n > 4000 ? "var(--red)" : (n > 3600 ? "var(--amber)" : "var(--ink-3)");
+}
+async function checkNotes() {
+  const r = await post("/api/release/notes_check", { text: $("#notesInput").value || "", project: $("#pfProject").value || "" });
+  if (!(r.issues || []).length) {
+    $("#notesResult").innerHTML = `<span class="tag green">✓ 通过</span> <span class="mono">${r.chars} / ${r.limit} 字符，未命中残留词</span>`;
+    return;
+  }
+  $("#notesResult").innerHTML = r.issues.map(i => `<div style="padding:3px 0"><span class="tag ${i.level === 'error' ? 'red' : 'amber'}">${i.level === 'error' ? '超限' : '提醒'}</span> ${esc(i.msg)}</div>`).join("");
+}
+
+async function triggerDeviceQa() {
+  const p = $("#pfProject").value || PROJ_FILTER || "";
+  const r = await post("/api/device_qa/run", { project: p });
+  toast(r.entry ? r.entry.note : "已完成探测");
+  loadData();
+}
+
+// ========== 4. DAILY ==========
+function renderDailyPanels() {
+  const ex = D.extras || {};
+  const dev = ex.devices || {};
+  const runs = ex.device_runs || [];
+  $("#dqaBody").innerHTML = `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;margin-bottom:8px">
+    <span class="tag ${dev.has_device_qa ? 'green' : ''}">device-qa ${dev.has_device_qa ? '已就绪' : '未找到'}</span>
+    <span class="tag ${dev.device_count ? 'accent' : ''}">在线真机 ${dev.device_count || 0}</span>
+    ${(dev.android || []).concat(dev.ios || []).slice(0, 3).map(id => `<span class="mono" style="font-size:11px;color:var(--ink-3)">${esc(id)}</span>`).join("")}
+  </div>` + (runs.length ? runs.slice(0, 3).map(x => `<div style="font-size:11.5px;color:var(--ink-2);padding:3px 0;border-top:1px solid var(--border)"><span class="mono">${shortTime(x.time)}</span> [${esc(x.project)}] ${esc(x.note)}</div>`).join("") : `<div style="font-size:11.5px;color:var(--ink-3)">暂无冒烟记录</div>`);
+
+  // Reminders
+  const rems = ex.reminders || [];
+  $("#remCount").textContent = rems.filter(r => r.status !== "done").length;
+  $("#remList").innerHTML = !rems.length
+    ? `<div class="empty">暂无条件型提醒（支持时间延迟如 72h 或上传/构建成功触发）</div>`
+    : rems.slice(0, 15).map(r => `<div class="row"><div class="row-main">
+        <div class="row-title"><span class="tag ${r.status === 'triggered' ? 'red' : r.status === 'done' ? 'green' : 'accent'}">${r.status === 'triggered' ? '已触发' : r.status === 'done' ? '已完成' : '等待中'}</span>${r.project ? `<span class="tag">${esc(r.project)}</span>` : ''}<span>${esc(r.title)}</span></div>
+        <div class="row-meta">${r.kind === 'time' ? `定时 ${esc(r.due_at)}` : `事件 ${esc(r.event_type)} ${esc(r.match || '')}`}${r.triggered_detail ? ` · ${esc(r.triggered_detail)}` : ''}</div>
+      </div><div class="row-acts">
+        ${r.status !== 'done' ? `<button class="btn sm ok" onclick="remAct('${r.id}','done')">完成</button>` : ''}
+        <button class="btn sm ghost" onclick="remAct('${r.id}','delete')">删</button>
+      </div></div>`).join("");
+
+  // Calendar + Todos
+  const cal = D.calendar || [];
+  const tgs = D.todo_groups || [];
+  const ctHtml = [
+    ...cal.slice(0, 8).map(c => `<div class="row"><div class="row-main"><div class="row-title"><span class="tag accent">日程</span><span>${esc(c.summary || c.title)}</span></div><div class="row-meta mono">${esc(c.start || '')} ${c.location ? '· ' + esc(c.location) : ''}</div></div></div>`),
+    ...tgs.slice(0, 8).map(t => `<div class="row"><div class="row-main"><div class="row-title"><span class="tag ${t.overdue ? 'red' : ''}">待办</span><span>${esc(t.title)}</span>${t.count > 1 ? `<span class="tag">×${t.count}</span>` : ''}</div><div class="row-meta mono">${esc(t.date_range || t.due || '')}</div></div></div>`),
+  ];
+  $("#calTodoList").innerHTML = ctHtml.length ? ctHtml.join("") : `<div class="empty">今日无日程与钉钉待办</div>`;
+
+  // Minutes
+  const ms = ex.minutes_status || {};
+  $("#minStatus").textContent = ms.msg ? ms.msg.slice(0, 28) : "";
+  const mins = (ex.minutes_items || []).filter(m => m.status !== "done");
+  window._minItems = mins.slice(0, 12);
+  $("#minList").innerHTML = !mins.length
+    ? `<div class="empty">${ms.state === 'unavailable' ? '当前 dws 未开启听记或无权限：' + esc(ms.msg || '') : '暂无待处理听记行动项，点右上角「同步听记」拉取'}</div>`
+    : window._minItems.map((m, idx) => `<div class="row"><div class="row-main">
+        <div class="row-title"><span>${esc(m.text)}</span></div>
+        <div class="row-meta"><span>${esc(m.meeting)}</span><span class="mono">${esc(m.time)}</span></div>
+      </div><div class="row-acts">
+        <button class="btn sm" onclick="minToPromiseIdx(${idx})">转承诺</button>
+        <button class="btn sm ok" onclick="minAct('${esc(m.id)}','done')">✓</button>
+      </div></div>`).join("");
+}
+
+async function loadDigest() {
+  const r = await api(`/api/digest/preview?kind=${DIGEST_KIND}`);
+  $("#digestText").textContent = r.text || "（空）";
+}
+function copyDigest() {
+  navigator.clipboard.writeText($("#digestText").textContent || "");
+  toast("已复制摘要");
+}
+async function sendDigest() {
+  const r = await post("/api/digest/send", { kind: DIGEST_KIND });
+  toast(r.msg || (r.ok ? "已发送" : "发送失败"));
+}
+async function syncMinutes() {
+  toast("正在同步钉钉听记…");
+  const r = await post("/api/minutes/sync", {});
+  toast(r.msg || (r.ok ? "已同步" : "暂不可用"));
+  loadData();
+}
+async function minAct(id, st) { await post("/api/minutes/act", { id, status: st }); loadData(); }
+async function minToPromiseIdx(idx) {
+  const txt = (window._minItems || [])[idx]?.text || "";
+  if (!txt) return;
+  await post("/api/promise/add", { what: txt, to: "会议行动项", dir: "out" });
+  toast("已加入「我答应的事」");
+  loadData();
+}
+async function remAct(id, op) { await post(`/api/reminders/${op}`, { id }); loadData(); }
+
+// ========== 5. METRICS & SYSTEM HEALTH ==========
+async function loadMetrics() {
+  const qs = PROJ_FILTER ? `?project=${encodeURIComponent(PROJ_FILTER)}` : "";
+  METRICS = await api(`/api/metrics${qs}`);
+  renderMetrics();
+  renderHealthPanels();
+}
+function renderMetrics() {
+  if (!METRICS) return;
+  const m = METRICS;
+  const wt = m.week_tokens || {};
+  const tt = m.today_tokens || {};
+  const wCache = (wt.cache_read || 0) + (wt.cache_create || 0);
+  $("#kpiGrid").innerHTML = `
+    <div class="kpi"><span class="klbl">今日花费 / 预算</span><span class="kval">$${m.today_cost.toFixed(2)}</span><span class="ksub">日限 $${m.daily_budget.toFixed(2)} · 近7日 $${m.week_cost.toFixed(2)}</span></div>
+    <div class="kpi"><span class="klbl">近 7 日 Token 消耗</span><span class="kval">${fmtTok(wt.total || 0)}</span><span class="ksub">今日 ${fmtTok(tt.total || 0)} · 入 ${fmtTok(wt.input)} / 出 ${fmtTok(wt.output)} / 缓 ${fmtTok(wCache)}</span></div>
+    <div class="kpi"><span class="klbl">单任务平均 Token</span><span class="kval">${m.token_task_count ? fmtTok(m.avg_tokens_per_task || 0) : '—'}</span><span class="ksub">已采样 ${m.token_task_count || 0} 个任务 · 一次通过率 ${m.first_pass_rate === null ? '—' : m.first_pass_rate + '%'}</span></div>
+    <div class="kpi"><span class="klbl">沉淀项目规则</span><span class="kval">${m.rules_count}</span><span class="ksub">打回自动提炼 · 审核样本 ${m.reviewed_total} 条</span></div>
+  `;
+  const ser = m.cost_series || [];
+  const bw = 54, gap = 22, baseX = 24, baseY = 122, maxH = 92;
+  let bars = "";
+  if (METRIC_MODE === "tokens") {
+    $("#metricBudget").textContent = `7 日合计 ${fmtTok(wt.total || 0)}`;
+    const maxT = Math.max(...ser.map(x => x.total_tokens || 0), 1000);
+    bars = ser.map((x, i) => {
+      const val = x.total_tokens || 0;
+      const h = Math.max(3, Math.round((val / maxT) * maxH));
+      const px = baseX + i * (bw + gap);
+      return `<g>
+        <title>${esc(x.full_day)} · 总计 ${val}（输入 ${x.input_tokens || 0} / 输出 ${x.output_tokens || 0} / 缓存 ${x.cache_tokens || 0}）</title>
+        <rect x="${px}" y="${baseY - h}" width="${bw}" height="${h}" rx="5" fill="var(--green)" opacity="${val > 0 ? 0.85 : 0.18}"/>
+        <text x="${px + bw / 2}" y="${baseY - h - 5}" text-anchor="middle" fill="var(--ink-2)" font-size="10" font-family="IBM Plex Mono, monospace">${fmtTok(val)}</text>
+        <text x="${px + bw / 2}" y="${baseY + 15}" text-anchor="middle" fill="var(--ink-3)" font-size="10.5" font-family="IBM Plex Mono, monospace">${esc(x.day)}</text>
+      </g>`;
+    }).join("");
+  } else {
+    $("#metricBudget").textContent = `日上限 $${m.daily_budget}`;
+    const maxC = Math.max(m.daily_budget * 0.25, ...ser.map(x => x.cost), 1);
+    bars = ser.map((x, i) => {
+      const h = Math.max(3, Math.round((x.cost / maxC) * maxH));
+      const px = baseX + i * (bw + gap);
+      return `<g>
+        <rect x="${px}" y="${baseY - h}" width="${bw}" height="${h}" rx="5" fill="var(--accent)" opacity="${x.cost > 0 ? 0.88 : 0.18}"/>
+        <text x="${px + bw / 2}" y="${baseY - h - 5}" text-anchor="middle" fill="var(--ink-2)" font-size="10" font-family="IBM Plex Mono, monospace">$${x.cost.toFixed(2)}</text>
+        <text x="${px + bw / 2}" y="${baseY + 15}" text-anchor="middle" fill="var(--ink-3)" font-size="10.5" font-family="IBM Plex Mono, monospace">${esc(x.day)}</text>
+      </g>`;
+    }).join("");
+  }
+  $("#costChart").innerHTML = `<line x1="16" y1="${baseY}" x2="548" y2="${baseY}" stroke="var(--border-strong)" stroke-width="1"/>${bars}`;
+
+  const ar = m.ai_refine || {};
+  $("#refineAccuracy").textContent = ar.override_rate === null ? "" : `人工纠偏率 ${ar.override_rate}%`;
+  const tokByProj = m.tokens_by_project || [];
+  const tokBySrc = m.tokens_by_source || [];
+  const tokDistHtml = tokByProj.length || tokBySrc.length
+    ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;font-size:11.5px">` +
+      tokBySrc.map(x => `<span class="tag accent">${esc(SRC_MAP[x.source] || x.source)} ${fmtTok(x.total)}</span>`).join("") +
+      `</div>` +
+      tokByProj.slice(0, 6).map(x => `<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border);font-size:12px"><span>${esc(x.project)}</span><span class="mono" style="color:var(--ink-2)">入 ${fmtTok(x.input)} · 出 ${fmtTok(x.output)} · 缓 ${fmtTok((x.cache_read || 0) + (x.cache_create || 0))} · <b>${fmtTok(x.total)}</b></span></div>`).join("")
+    : `<div class="empty-slim" style="padding:4px 0 8px">新自主任务执行后自动累计输入 / 输出 / 缓存 Token</div>`;
+  const rejHtml = (m.reject_top || []).length
+    ? `<div style="margin-top:8px;font-size:11px;color:var(--ink-3)">打回原因 Top</div>` + m.reject_top.map(r => `<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border);font-size:12px"><span>${esc(r.reason)}</span><span class="mono tag">${r.count}</span></div>`).join("")
+    : "";
+  $("#qualityBody").innerHTML = `${tokDistHtml}<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;font-size:12px">
+    <span class="tag green">AI 识别需求 ${ar.accepted || 0}</span>
+    <span class="tag">AI 否决 ${ar.rejected || 0}</span>
+    <span class="tag amber">误报纠偏 ${ar.false_positive || 0}</span>
+    <span class="tag red">漏报纠偏 ${ar.false_negative || 0}</span>
+  </div>${rejHtml}`;
+}
+
+function renderHealthPanels() {
+  const h = D.health || {};
+  $("#healthAt").textContent = h.checked_at ? `检测于 ${h.checked_at.slice(11, 19)}` : "";
+  $("#healthList").innerHTML = (h.checks || []).map(c => {
+    const cls = c.level === 'error' ? 'red' : c.level === 'warn' ? 'amber' : 'green';
+    return `<div class="row"><div class="row-main">
+      <div class="row-title"><span class="tag ${cls}">${c.level === 'ok' ? '正常' : c.level === 'warn' ? '提醒' : '异常'}</span><span>${esc(c.name)}</span></div>
+      <div class="row-desc">${esc(c.detail)}</div>
+    </div></div>`;
+  }).join("") || `<div class="empty">首次健康检查进行中…</div>`;
+
+  const disk = h.disk || {};
+  $("#diskList").innerHTML = Object.entries(disk).map(([k, v]) => {
+    const over = v.max_mb && v.mb > v.max_mb;
+    return `<div class="row"><div class="row-main">
+      <div class="row-title"><span class="mono">${esc(k)}</span>${over ? '<span class="tag amber">超限</span>' : ''}</div>
+      <div class="row-meta mono">${v.files} 个文件${v.max_days ? ` · 保留 ${v.max_days} 天 / 上限 ${v.max_mb} MB` : ' · 活跃工作树不自动删'}</div>
+    </div><div class="row-acts"><span class="mono">${v.mb} MB</span></div></div>`;
+  }).join("") || `<div class="empty">暂无磁盘数据</div>`;
+}
+async function runHealthCheck() { toast("正在执行健康巡检…"); await post("/api/health/check", {}); await loadData(); renderHealthPanels(); }
+async function cleanupDisk() {
+  const r = await post("/api/health/cleanup", { dry_run: false });
+  toast(r.removed_files ? `已清理 ${r.removed_files} 个文件，释放 ${r.freed_mb} MB` : "无过期或超限缓存");
+  await loadData();
+  renderHealthPanels();
+}
+
+// ========== ACTIONS ==========
+async function startDecision(tid, go) {
+  const note = prompt(go ? "补充给 Claude 的意见（可留空）：" : "不做理由（可留空，将提炼为项目规则）：", "");
+  if (note === null) return;
+  const r = await post(`/api/auto/${go ? 'start_go' : 'start_no'}`, { id: tid, note });
+  toast(r.msg || (r.ok ? "已处理" : "失败"));
+  loadData();
+}
+async function reopenAct(id, go) {
+  const r = await post(`/api/auto/${go ? 'start_reopen' : 'dismiss_reopen'}`, { id });
+  toast(r.msg || (r.ok ? "已处理" : "失败"));
+  loadData();
+}
+async function waitAct(root, go) {
+  const r = await post(`/api/auto/${go ? 'wait_go' : 'wait_drop'}`, { root });
+  toast(r.msg || (r.ok ? "已处理" : "失败"));
+  loadData();
+}
+async function startReq(ids) {
+  const r = await post("/api/auto/start_req", { ids });
+  toast(r.msg || (r.ok ? "已派活" : "拒绝"));
+  loadData();
+}
+async function handleReq(ids) {
+  const r = await post("/api/agent/handle", { ids });
+  toast(r.msg || "已打开桌面版 Claude");
+}
+async function markHandled(ids, done) {
+  await post("/api/handled", { ids, done });
+  toast(done ? "已标记完成" : "已恢复");
+  loadData();
+}
+async function overrideReq(id, val) {
+  await post("/api/req_override", { id, value: val });
+  toast(val ? "已纠正为需求" : "已移入非需求");
+  loadData();
+}
+async function startJira(key) {
+  const r = await post("/api/auto/start_jira", { key });
+  toast(r.msg || (r.ok ? "已派活" : "失败"));
+  loadData();
+}
+async function handleJira(key) {
+  const r = await post("/api/agent/jira", { key });
+  toast(r.msg || "已打开桌面版 Claude");
+}
+async function promAct(id, op, minutes) {
+  const r = await post(`/api/promise/${op}`, { id, minutes });
+  toast(r.msg || "已更新");
+  loadData();
+}
+async function promAi(id) {
+  const r = await post("/api/promise/ai", { id });
+  toast(r.msg || (r.ok ? "已交给 AI" : "失败"));
+  loadData();
+}
+async function togglePause() {
+  const paused = !((D.auto || {}).settings || {}).paused;
+  await post("/api/auto/settings", { patch: { paused } });
+  toast(paused ? "已暂停启动新任务" : "已恢复执行");
+  loadData();
+}
+async function stopAll() {
+  if (!confirm("确认暂停并终止所有排队/执行中的自主任务？")) return;
+  const r = await post("/api/auto/stop_all", {});
+  toast(r.msg || "已全部停止");
+  loadData();
+}
+async function cancelTask(id) {
+  const r = await post("/api/auto/cancel", { id });
+  toast(r.msg || "已停止");
+  loadData();
+}
+async function quickReject(id) {
+  const reason = prompt("放弃理由（可留空）：", "");
+  if (reason === null) return;
+  await post("/api/auto/reject", { id, reason });
+  toast("已放弃");
+  loadData();
+}
+
+// ========== MODALS ==========
+function openModal(title, bodyHtml, footerHtml = "", size = "") {
+  $("#modalRoot").hidden = false;
+  $("#modalRoot").innerHTML = `<div class="backdrop" onclick="if(event.target===this)closeModal()">
+    <div class="modal ${size}">
+      <div class="modal-hd"><h3>${esc(title)}</h3><button class="btn sm ghost" onclick="closeModal()">✕</button></div>
+      <div class="modal-bd">${bodyHtml}</div>
+      ${footerHtml ? `<div class="modal-ft">${footerHtml}</div>` : ''}
+    </div>
+  </div>`;
+}
+function closeModal() { $("#modalRoot").hidden = true; $("#modalRoot").innerHTML = ""; }
+
+function previewMedia(id, source, label) {
+  const url = `/api/media?id=${encodeURIComponent(id)}&source=${encodeURIComponent(source)}&label=${encodeURIComponent(label)}`;
+  openModal(label, `<div style="text-align:center"><img src="${url}" style="max-width:100%;max-height:66vh;border-radius:8px;border:1px solid var(--border)" onerror="this.outerHTML='<div class=empty>附件下载失败或非图片格式</div>'"></div>`,
+    `<a class="btn" href="${url}" target="_blank">新窗口打开</a><button class="btn primary" onclick="closeModal()">关闭</button>`);
+}
+
+async function openApprove(tid) {
+  const t = ((D.auto || {}).tasks || []).find(x => x.id === tid);
+  if (!t) return;
+  const f = t.final || {};
+  const diff = await api(`/api/auto/diff?id=${encodeURIComponent(tid)}`);
+  const acts = D.auto.action_names || {};
+  const applied = t.applied || {};
+  const cbs = Object.entries(acts).filter(([k]) => {
+    if (t.source === "res") return k === "push" || k === "rebuild" || k === "reply";
+    if (t.source === "build") return k === "push" || k === "rebuild";
+    if (t.source === "jira") return ["merge", "push", "jira"].includes(k);
+    if (t.source === "req") return ["merge", "push", "reply"].includes(k);
+    return ["merge", "push"].includes(k);
+  }).map(([k, n]) => {
+    const lv = (D.auto.settings.levels || {})[k];
+    const done = !!applied[k];
+    return `<label style="display:flex;align-items:center;gap:6px;font-size:12px"><input type="checkbox" class="ap-act" value="${k}" ${(!done && lv !== 'L3') ? 'checked' : ''} ${done || lv === 'L3' ? 'disabled' : ''}>${esc(n)} ${done ? '<span class="tag green">已执行</span>' : lv === 'L3' ? '<span class="tag">禁用</span>' : ''}</label>`;
+  }).join("");
+  const tok = t.token_totals || {};
+  const tokLine = tok.total ? `<div class="mono" style="font-size:11.5px;color:var(--ink-2)">Token 消耗：总计 <b>${fmtTok(tok.total)}</b>（输入 ${tok.input} / 输出 ${tok.output} / 缓存创建 ${tok.cache_create} / 缓存读取 ${tok.cache_read}）</div>` : "";
+  openModal(t.title, `
+    <div style="font-size:12.5px">${esc(f.summary || t.error || '')}</div>
+    ${tokLine}
+    ${t.source === 'req' && f.reply_draft ? `<div class="field"><label>回群草稿</label><textarea class="textarea" id="apReply">${esc(f.reply_draft)}</textarea></div>` : ''}
+    ${t.source === 'jira' ? `<div class="field"><label>Jira 评论</label><textarea class="textarea" id="apJira">${esc(f.jira_comment || f.summary || '')}</textarea></div>` : ''}
+    ${t.status === 'review' ? `<div class="field"><label>勾选「通过」后执行的动作（顺序：合并 → 推送 → Jira / 回群 / 重构建）</label><div style="display:flex;flex-direction:column;gap:5px">${cbs}</div></div>` : ''}
+    <div class="field"><label>Diff 改动</label><pre class="code">${esc(typeof diff === 'string' ? diff : JSON.stringify(diff))}</pre></div>
+  `, t.status === 'review'
+    ? `<button class="btn" onclick="feedbackTask('${tid}')">打回接着改</button><button class="btn danger" onclick="quickReject('${tid}');closeModal()">放弃</button><button class="btn primary" onclick="applyTask('${tid}')">通过并执行</button>`
+    : `<button class="btn primary" onclick="closeModal()">关闭</button>`, "wide");
+}
+async function applyTask(tid) {
+  const actions = {};
+  $$(".ap-act:checked").forEach(el => actions[el.value] = true);
+  const r = await post("/api/auto/apply", { id: tid, actions, reply_text: $("#apReply")?.value, jira_text: $("#apJira")?.value });
+  toast(r.msg || (r.ok ? "执行成功" : "执行失败"));
+  if (r.ok) closeModal();
+  loadData();
+}
+async function feedbackTask(tid) {
+  const txt = prompt("输入修改意见（Claude 会在同一工作树接着改）：", "");
+  if (!txt) return;
+  const r = await post("/api/auto/feedback", { id: tid, text: txt });
+  toast(r.msg || "已打回");
+  closeModal();
+  loadData();
+}
+
+async function openReply(ids) {
+  const prep = await post("/api/reply/prepare", { ids });
+  if (!prep.ok && prep._httpErr) return toast(prep.msg || "准备失败");
+  const ats = (prep.ats || []).map(a => `<label class="tag"><input type="checkbox" class="rp-at" value="${esc(a.id)}" checked> @${esc(a.name)}</label>`).join(" ");
+  openModal("完成并回复原群", `
+    <div style="font-size:12px;color:var(--ink-2)">引用消息并回复。${ats ? `<div style="margin-top:6px;display:flex;gap:5px;flex-wrap:wrap">${ats}</div>` : '（单聊不 @）'}</div>
+    <div class="field"><label>回复正文</label><textarea class="textarea" id="rpText" placeholder="输入回复或点「AI 起草」…"></textarea></div>
+  `, `<button class="btn" onclick='draftReply(${JSON.stringify(ids)})'>AI 起草</button><button class="btn primary" onclick='sendReply(${JSON.stringify(ids)})'>确认发送</button>`);
+}
+async function draftReply(ids) {
+  toast("AI 正在起草…");
+  const r = await post("/api/reply/draft", { ids });
+  if (r.text) $("#rpText").value = r.text;
+  else toast(r.msg || "起草失败");
+}
+async function sendReply(ids) {
+  const text = ($("#rpText").value || "").trim();
+  if (!text) return toast("请输入回复内容");
+  const r = await post("/api/reply/send", { ids, text, ats: $$(".rp-at:checked").map(x => x.value) });
+  toast(r.msg || (r.ok ? "已发送并标记完成" : "发送失败"));
+  if (r.ok) closeModal();
+  loadData();
+}
+
+function openPromiseAdd(dir) {
+  openModal(dir === "in" ? "记一件等别人的事" : "记一件我答应的事", `
+    <div class="field"><label>事项内容</label><input class="input" id="prWhat" placeholder="例如：把 iOS 证书导出发给我"></div>
+    <div class="form-row">
+      <div class="field"><label>${dir === "in" ? "等谁" : "对谁"}</label><input class="input" id="prTo" placeholder="姓名"></div>
+      <div class="field"><label>时间（YYYY-MM-DD HH:MM，可空）</label><input class="input" id="prDue" placeholder="留空默认 24 小时后"></div>
+    </div>
+  `, `<button class="btn primary" onclick="savePromiseAdd('${dir}')">添加</button>`, "narrow");
+}
+async function savePromiseAdd(dir) {
+  const r = await post("/api/promise/add", { what: $("#prWhat").value, to: $("#prTo").value, due: $("#prDue").value, dir });
+  toast(r.msg || "已添加");
+  if (r.ok) closeModal();
+  loadData();
+}
+function openNudge(id) {
+  const w = ((D.waits || {}).open || []).find(x => x.id === id);
+  if (!w) return;
+  openModal(`催办 · ${w.to}`, `<div class="field"><label>将引用原消息发出以下内容：</label><textarea class="textarea" id="ndText">${esc(w.nudge_draft || '')}</textarea></div>`,
+    `<button class="btn primary" onclick="sendNudge('${id}')">确认发出</button>`, "narrow");
+}
+async function sendNudge(id) {
+  const r = await post("/api/promise/nudge", { id, text: $("#ndText").value });
+  toast(r.msg || "已催办");
+  if (r.ok) closeModal();
+  loadData();
+}
+
+function openReminderAdd() {
+  const projs = (D.my_projects || []).map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join("");
+  openModal("新建条件型提醒", `
+    <div class="field"><label>提醒内容</label><input class="input" id="rmTitle" placeholder="例如：72h 后重出 ProjectASMR2 iOS 包 / code5 上传完通知杨锐提审"></div>
+    <div class="form-row">
+      <div class="field"><label>触发类型</label><select class="select" id="rmKind" onchange="$('#rmTimeBox').hidden=this.value!=='time';$('#rmEvtBox').hidden=this.value!=='event'"><option value="time">定时 / 延迟小时</option><option value="event">流水线事件触发</option></select></div>
+      <div class="field"><label>关联项目（可选）</label><select class="select" id="rmProj"><option value="">不限</option>${projs}</select></div>
+    </div>
+    <div id="rmTimeBox" class="form-row">
+      <div class="field"><label>多少小时后触发（优先）</label><input class="input" id="rmHours" type="number" placeholder="如 72"></div>
+      <div class="field"><label>或指定时间</label><input class="input" id="rmDue" placeholder="2026-12-22 10:00"></div>
+    </div>
+    <div id="rmEvtBox" class="form-row" hidden>
+      <div class="field"><label>事件</label><select class="select" id="rmEvt"><option value="upload_success">商店上传成功</option><option value="upload_failed">商店上传失败</option><option value="build_success">构建成功</option><option value="build_failed">构建失败</option><option value="export_success">导表成功</option></select></div>
+      <div class="field"><label>关键词过滤（可选）</label><input class="input" id="rmMatch" placeholder="如 iOS / code5"></div>
+    </div>
+  `, `<button class="btn primary" onclick="saveReminder()">创建</button>`, "narrow");
+}
+async function saveReminder() {
+  const r = await post("/api/reminders/add", {
+    title: $("#rmTitle").value, kind: $("#rmKind").value, project: $("#rmProj").value,
+    hours: Number($("#rmHours").value || 0), due_at: $("#rmDue").value,
+    event_type: $("#rmEvt").value, match: $("#rmMatch").value,
+  });
+  toast(r.ok ? "提醒已创建" : (r.msg || "创建失败"));
+  if (r.ok) closeModal();
+  loadData();
+}
+
+function openManualTask() {
+  const projs = (D.my_projects || []).map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join("");
+  openModal("手动派发自主任务", `
+    <div class="form-row">
+      <div class="field"><label>项目</label><select class="select" id="mtProj">${projs}</select></div>
+      <div class="field"><label>任务标题</label><input class="input" id="mtTitle" placeholder="简明描述"></div>
+    </div>
+    <div class="field"><label>指令说明</label><textarea class="textarea" id="mtPrompt" placeholder="告诉 Claude 要完成什么、验收标准是什么…"></textarea></div>
+  `, `<button class="btn primary" onclick="saveManualTask()">派发</button>`);
+}
+async function saveManualTask() {
+  const r = await post("/api/auto/start_manual", { project: $("#mtProj").value, title: $("#mtTitle").value, prompt: $("#mtPrompt").value });
+  toast(r.msg || (r.ok ? "已派发" : "失败"));
+  if (r.ok) closeModal();
+  loadData();
+}
+
+function openResRelay() {
+  const projs = (D.my_projects || []).map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join("");
+  openModal("资源到达接力", `
+    <div class="form-row">
+      <div class="field"><label>项目</label><select class="select" id="rrProj">${projs}</select></div>
+      <div class="field"><label>分支（留空自动判定）</label><input class="input" id="rrBr" placeholder="如 main / ios_check"></div>
+    </div>
+  `, `<button class="btn primary" onclick="startRes()">开始预检与接力</button>`, "narrow");
+}
+async function startRes() {
+  const r = await post("/api/auto/start_res", { project: $("#rrProj").value, branch: $("#rrBr").value });
+  toast(r.msg || "已发起资源接力");
+  if (r.ok) closeModal();
+  loadData();
+}
+
+async function openRulesModal() {
+  const rules = await api("/api/auto/rules");
+  const keys = Object.keys(rules);
+  openModal("项目规则", `
+    <div class="field"><label>选择项目</label><select class="select" id="rlProj" onchange="$('#rlText').value=window._rules[this.value]||''">${keys.map(k => `<option value="${esc(k)}">${esc(k)}</option>`).join("")}</select></div>
+    <div class="field"><label>规则（派活时自动注入提示词）</label><textarea class="textarea mono" id="rlText" style="min-height:240px">${esc(rules[keys[0]] || '')}</textarea></div>
+  `, `<button class="btn primary" onclick="saveRules()">保存</button>`, "wide");
+  window._rules = rules;
+}
+async function saveRules() {
+  const r = await post("/api/auto/rules_save", { project: $("#rlProj").value, text: $("#rlText").value });
+  toast(r.msg || "已保存");
+  closeModal();
+}
+
+function openLedgerModal() {
+  const led = (D.auto || {}).ledger_today || [];
+  openModal("今日审计流水", `<pre class="code">${esc(led.slice().reverse().map(x => `${x.t} [${x.task}] ${x.ok ? '✓' : '✗'} ${x.action} · ${x.detail || ''}`).join("\n") || "今日暂无记录")}</pre>`, `<button class="btn primary" onclick="closeModal()">关闭</button>`, "wide");
+}
+
+function openHandledDrawer() {
+  const done = (D.requirements || []).filter(r => r.show && r.handled && isMyProj(r.project) && matchProj(r.project || ""));
+  openModal(`已处理需求（${done.length}）`, done.slice(0, 40).map(r => `<div class="row"><div class="row-main">
+    <div class="row-title"><span class="tag accent">${esc(r.project)}</span><span class="tag">${esc(r.chat)}</span><span>${esc((r.ai || {}).title || (r.clean_content || '').slice(0, 56))}</span></div>
+    <div class="row-desc">${esc((r.clean_content || '').slice(0, 140))}</div>
+    <div class="row-meta mono"><span>${esc(r.sender)}</span><span>${shortTime(r.when)}</span><span>处理于 ${esc(r.handled)}</span></div>
+  </div><div class="row-acts"><button class="btn sm" onclick="markHandled(['${esc(r.message_id)}'],false);closeModal()">恢复</button></div></div>`).join("") || `<div class="empty">暂无已处理需求</div>`, "", "wide");
+}
+
+function openVetoDrawer() {
+  const veto = (D.requirements || []).filter(r => !r.show && !r.handled && isMyProj(r.project));
+  openModal(`AI 判定非需求（${veto.length}）`, veto.slice(0, 30).map(r => `<div class="row"><div class="row-main">
+    <div class="row-title"><span class="tag">${esc(r.chat)}</span><span>${esc(r.sender)}</span></div>
+    <div class="row-desc">${esc((r.clean_content || '').slice(0, 120))}</div>
+  </div><div class="row-acts"><button class="btn sm ok" onclick="overrideReq('${esc(r.message_id)}',true);closeModal()">其实是需求</button></div></div>`).join("") || `<div class="empty">暂无被否决消息</div>`, "", "wide");
+}
+
+function openJiraPool() {
+  const qa = ((D.jira || {}).qa || []).filter(j => isMyProj(j.mapped_project) && matchProj(j.mapped_project || ""));
+  const pool = ((D.jira || {}).fresh_active || []).filter(j => isMyProj(j.mapped_project) && matchProj(j.mapped_project || ""));
+  const row = j => `<div class="row"><div class="row-main">
+    <div class="row-title"><a class="mono" href="${esc(j.url)}" target="_blank">${esc(j.key)}</a><span class="tag accent">${esc(j.mapped_project || j.project)}</span><span class="tag">${esc(j.status)}</span><span class="tag">${esc(j.assignee || '未指派')}</span></div>
+    <div class="row-desc">${esc(j.summary)}</div>
+  </div></div>`;
+  openModal(`Jira 池与等 QA 验证（QA ${qa.length} / 活跃 ${pool.length}）`,
+    `<div style="font-size:12px;font-weight:600;color:var(--accent)">近期活跃（${pool.length}）</div>` +
+    (pool.slice(0, 20).map(row).join("") || `<div class="empty-slim">暂无其他近期活跃 Jira</div>`) +
+    `<div style="font-size:12px;font-weight:600;color:var(--amber);margin-top:8px">等 QA 验证（${qa.length}）</div>` +
+    (qa.slice(0, 30).map(row).join("") || `<div class="empty-slim">暂无等 QA 验证 Jira</div>`),
+    "", "wide");
+}
+
+function openProjManager() {
+  const list = D.my_projects || [];
+  openModal("管理项目列表（与周报共用）", `
+    <div style="display:flex;gap:6px"><input class="input" id="newProjName" placeholder="新增项目名"><button class="btn primary" onclick="addProj()">添加</button></div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">${list.map(p => `<span class="tag">${esc(p)} <a href="javascript:;" onclick="hideProj('${esc(p)}')" style="color:var(--red);margin-left:3px">×</a></span>`).join("")}</div>
+  `, "", "narrow");
+}
+async function addProj() {
+  const name = ($("#newProjName").value || "").trim();
+  if (!name) return;
+  await post("/api/extra_projects", { name });
+  closeModal();
+  loadData();
+}
+async function hideProj(p) {
+  const hidden = [...new Set([...(D.hidden_projects || []), p])];
+  await post("/api/hidden_projects", { projects: hidden });
+  closeModal();
+  loadData();
+}
+
+async function openSettings() {
+  const st = ((D.auto || {}).settings || {});
+  const w = await api("/api/widget_settings");
+  const dc = ((D.extras || {}).digest_cfg || {});
+  const lvOpts = (cur) => ["L1", "L2", "L3"].map(l => `<option value="${l}" ${cur === l ? 'selected' : ''}>${l === 'L1' ? 'L1 自动' : l === 'L2' ? 'L2 确认' : 'L3 禁用'}</option>`).join("");
+  const catRows = CAT_MAP.map(([k, sw, lbl]) => {
+    const mode = !st[sw] ? "off" : ((st.start_confirm || {})[k] ? "confirm" : "auto");
+    return `<div class="toggle-row"><span>${lbl}</span><select class="select st-cat" data-cat="${k}" data-sw="${sw}" style="width:130px;height:26px;padding:0 6px">
+      <option value="off" ${mode === 'off' ? 'selected' : ''}>关</option>
+      <option value="confirm" ${mode === 'confirm' ? 'selected' : ''}>需确认开工</option>
+      <option value="auto" ${mode === 'auto' ? 'selected' : ''}>自动开工</option>
+    </select></div>`;
+  }).join("");
+  openModal("设置与授权策略", `
+    <div style="font-size:12px;font-weight:650;color:var(--accent)">分类自主接单 & 开工确认</div>
+    <div>${catRows}</div>
+    <div style="font-size:12px;font-weight:650;color:var(--accent);margin-top:6px">执行后动作授权（有代码提交时，Jira/回群/重构建自动等合并推送后才执行）</div>
+    <div class="form-row">
+      ${Object.entries((D.auto || {}).action_names || {}).map(([k, n]) => `<div class="field"><label>${esc(n)}</label><select class="select st-lv" data-act="${k}">${lvOpts((st.levels || {})[k] || 'L2')}</select></div>`).join("")}
+    </div>
+    <div class="form-row">
+      <div class="field"><label>每日预算（USD）</label><input class="input" id="stBudget" type="number" step="1" value="${st.daily_budget || 20}"></div>
+      <div class="field"><label>桌面悬浮窗</label><label style="display:flex;align-items:center;gap:6px;padding-top:6px"><input type="checkbox" id="stWidVis" ${w.visible ? 'checked' : ''}> 显示浮窗 <input type="checkbox" id="stWidPin" ${w.pinned ? 'checked' : ''} style="margin-left:10px"> 置顶</label></div>
+    </div>
+    <div style="font-size:12px;font-weight:650;color:var(--accent);margin-top:6px">定时晨报 / 收工日报（发到钉钉单聊）</div>
+    <div class="form-row">
+      <div class="field"><label><input type="checkbox" id="dgMOn" ${dc.morning_enabled ? 'checked' : ''}> 自动晨报</label><input class="input" id="dgMTime" value="${dc.morning_time || '10:00'}"></div>
+      <div class="field"><label><input type="checkbox" id="dgEOn" ${dc.evening_enabled ? 'checked' : ''}> 自动收工日报</label><input class="input" id="dgETime" value="${dc.evening_time || '19:00'}"></div>
+    </div>
+  `, `<button class="btn" onclick="closeModal()">取消</button><button class="btn primary" onclick="saveSettings()">保存设置</button>`);
+}
+async function saveSettings() {
+  const patch = { levels: {}, start_confirm: {}, daily_budget: Number($("#stBudget").value || 20) };
+  $$(".st-cat").forEach(el => {
+    const v = el.value;
+    patch[el.dataset.sw] = v !== "off";
+    patch.start_confirm[el.dataset.cat] = v === "confirm";
+  });
+  $$(".st-lv").forEach(el => patch.levels[el.dataset.act] = el.value);
+  await post("/api/auto/settings", { patch });
+  await post("/api/widget_settings", { visible: $("#stWidVis").checked, pinned: $("#stWidPin").checked });
+  await post("/api/digest/config", {
+    morning_enabled: $("#dgMOn").checked, morning_time: $("#dgMTime").value,
+    evening_enabled: $("#dgEOn").checked, evening_time: $("#dgETime").value,
+  });
+  toast("设置已保存");
+  closeModal();
+  loadData();
+}
+
+function openPalette() {
+  const items = [
+    ...Object.entries(VIEW_TITLES).map(([k, v]) => ({ lbl: `切换视图：${v}`, act: () => switchView(k) })),
+    { lbl: "打开设置与授权", act: () => openSettings() },
+    { lbl: "手动派发自主任务", act: () => openManualTask() },
+    { lbl: "发起资源接力", act: () => openResRelay() },
+    { lbl: "新建条件型提醒", act: () => openReminderAdd() },
+    { lbl: "执行基础设施健康巡检", act: () => { switchView("system"); runHealthCheck(); } },
+    { lbl: "打开周报总结", act: () => window.open("/weekly", "_blank") },
+    ...(D?.my_projects || []).map(p => ({ lbl: `筛选项目：${p}`, act: () => setProj(p) })),
+  ];
+  openModal("快速跳转 / 命令 (⌘K)", `<input class="input" id="palQ" placeholder="输入关键词…" autofocus>
+    <div id="palList" class="list" style="margin-top:6px;max-height:300px;overflow:auto"></div>`, "", "narrow");
+  const draw = q => {
+    const hits = items.filter(x => !q || x.lbl.toLowerCase().includes(q.toLowerCase()));
+    $("#palList").innerHTML = hits.map((x, i) => `<button class="row" style="width:100%;border:none;border-bottom:1px solid var(--border);background:transparent;cursor:pointer;text-align:left" onclick="window._pal[${i}].act();closeModal()">${esc(x.lbl)}</button>`).join("");
+    window._pal = hits;
+  };
+  draw("");
+  $("#palQ").oninput = e => draw(e.target.value);
+}
+
+// Init
+switchView(CUR_VIEW);
+loadData();
+setInterval(loadData, 15000);
+</script>
+</body>
+</html>

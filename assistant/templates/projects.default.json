@@ -1,0 +1,26 @@
+{
+  "port": 8787,
+  "jira_base": "https://jira.dragonplus.vip",
+  "repo_roots": [],
+  "git_fetch": false,
+  "build_chat_keywords": ["打包", "构建", "包包"],
+  "repo_ignore": [],
+  "projects": [
+    { "name": "BubbleWord3", "jira": "BUB3", "aliases": ["bubbleword3", "bubble_word3", "bub3", "aquasort"], "repos": [] },
+    { "name": "FoodFlow1", "jira": "FOODF1", "aliases": ["foodflow1", "food_flow1", "foodflow"], "repos": [] },
+    { "name": "RoomMatch2", "jira": "RM2", "aliases": ["roommatch2", "room2", "roommatch", "tidy match"], "repos": [] },
+    { "name": "MergeX11", "jira": "MX11", "aliases": ["mergex11", "mx11"], "repos": [] },
+    { "name": "MergeCooking3", "jira": "MC3", "aliases": ["mergecooking3", "merge_cooking3", "mc3"], "repos": [] },
+    { "name": "MergeTM2", "jira": "MTM2", "aliases": ["mergetm2", "merge_match", "mtm2"], "repos": [] },
+    { "name": "SmashBlast1", "jira": "", "aliases": ["smashblast1", "smash_blast1"], "repos": [] },
+    { "name": "ProjectASMR2", "jira": "", "aliases": ["projectasmr2", "project_asmr2", "asmr2"], "repos": [] },
+    { "name": "FindTM2", "jira": "", "aliases": ["findtm2", "find_tm2"], "repos": [] },
+    { "name": "MergeX5", "jira": "", "aliases": ["mergex5", "mx5", "happy_merge_redecor"], "repos": [] },
+    { "name": "JigsawPuzzle1", "jira": "", "aliases": ["jigsawpuzzle1", "jigsaw1", "jigsaw"], "repos": [] },
+    { "name": "ArrowPuzzle10", "jira": "", "aliases": ["arrowpuzzle10", "arrow"], "repos": [] },
+    { "name": "TripleMatch", "jira": "", "aliases": ["triplematch", "match_frenzy", "tm1"], "repos": [] },
+    { "name": "FlowBlast3", "jira": "", "aliases": ["flowblast3", "flow_blast3"], "repos": [] },
+    { "name": "SyncManager", "jira": "", "aliases": ["syncmanager", "csm"], "repos": [] },
+    { "name": "device-qa", "jira": "", "aliases": ["device-qa", "device_qa"], "repos": [] }
+  ]
+}

@@ -54,6 +54,17 @@
         "filter": [
           "credentials.json"
         ]
+      },
+      {
+        "from": "assistant",
+        "to": "assistant",
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**",
+          "!**/*.pyc",
+          "!**/test_*.py",
+          "!tests/**"
+        ]
       }
     ],
     "asar": true,

@@ -7,3 +7,6 @@ credentials.json
 .DS_Store
 dist/
 .serena/
+__pycache__/
+*.pyc
+.superpowers/

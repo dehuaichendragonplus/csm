@@ -1,0 +1,1668 @@
+#!/usr/bin/env python3
+"""工作台监控后台（本机，http://127.0.0.1:8787）
+
+数据源（全部只读，不新增任何凭证）：
+  1. 需求雷达   —— ../logs/events.jsonl（monitor_dws.py 通过 dws 实时订阅写入的钉钉消息）
+  2. 构建看板   —— 同上，解析 Jenkins / 包包下载 等机器人发到打包群的构建通知；启动时用 dws 回填最近记录
+  3. Jira        —— 环境变量 JIRA_API_TOKEN，没有则读钥匙串（服务 dingding.jira / 账户 JIRA_API_TOKEN），REST 只读查询
+  4. 代码仓      —— 本地 git：分支、未提交、未推送、落后
+  5. 发版前待办  —— ~/.claude/projects/*/memory 下各项目的发版提醒清单
+  6. 钉钉待办 / 今日日程 —— dws todo / dws calendar
+只依赖 Python 3 标准库。
+"""
+import glob
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import agent
+import refine
+import weekly
+import myweekly
+import reply
+import autorun
+import rules
+import cardapprove
+import promises
+import reopen
+import feeds
+import media
+import releasecheck
+import health
+import extras
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+EVENTS = os.path.join(ROOT, "logs", "events.jsonl")
+CONFIG = os.path.join(HERE, "projects.json")
+STATE = os.path.join(HERE, "state.json")
+BUILD_CACHE = os.path.join(HERE, "builds_backfill.json")
+HOME = os.path.expanduser("~")
+
+DEFAULT_CONFIG = {
+    "port": 8787,
+    "jira_base": "https://jira.dragonplus.vip",
+    "repo_roots": ["/Volumes/Work", HOME + "/Documents/dragonplus"],
+    # git fetch 会访问远端（只更新本地远程分支引用），默认关闭；开启后每 30 分钟一次
+    "git_fetch": False,
+    # 项目：别名用于把会话名 / 构建任务名 / 仓库名归到项目（不区分大小写的子串匹配）
+    "projects": [
+        {"name": "BubbleWord3", "jira": "BUB3", "aliases": ["bubbleword3", "bubble_word3", "bub3", "aquasort"]},
+        {"name": "FoodFlow1", "jira": "FOODF1", "aliases": ["foodflow1", "food_flow1", "foodflow"]},
+        {"name": "RoomMatch2", "jira": "RM2", "aliases": ["roommatch2", "room2", "roommatch", "tidy match"]},
+        {"name": "MergeX11", "jira": "MX11", "aliases": ["mergex11", "mx11"]},
+        {"name": "MergeCooking3", "jira": "MC3", "aliases": ["mergecooking3", "merge_cooking3", "mc3"]},
+        {"name": "MergeTM2", "jira": "MTM2", "aliases": ["mergetm2", "merge_match", "mtm2"]},
+        {"name": "SmashBlast1", "jira": "", "aliases": ["smashblast1", "smash_blast1"]},
+        {"name": "ProjectASMR2", "jira": "", "aliases": ["projectasmr2", "project_asmr2", "asmr2"]},
+        {"name": "FindTM2", "jira": "", "aliases": ["findtm2", "find_tm2"]},
+        {"name": "MergeX5", "jira": "", "aliases": ["mergex5", "mx5", "happy_merge_redecor"]},
+        {"name": "JigsawPuzzle1", "jira": "", "aliases": ["jigsawpuzzle1", "jigsaw1", "jigsaw"]},
+        {"name": "ArrowPuzzle10", "jira": "", "aliases": ["arrowpuzzle10", "arrow"]},
+        {"name": "TripleMatch", "jira": "", "aliases": ["triplematch", "match_frenzy", "tm1"]},
+        {"name": "FlowBlast3", "jira": "", "aliases": ["flowblast3", "flow_blast3"]},
+        {"name": "SyncManager", "jira": "", "aliases": ["syncmanager", "csm"]},
+        {"name": "device-qa", "jira": "", "aliases": ["device-qa", "device_qa"]},
+    ],
+    # 不显示的仓库（目录名）
+    "repo_ignore": ["_verify_ASMR2", "ReverseAPK", "NewDragonSDK", "NewDragonSDK_Full", "Cooking9Refactor", "TripleMatch"],
+    # 打包群：会话名含这些词的群用来回填构建记录
+    "build_chat_keywords": ["打包", "构建", "包包"],
+}
+
+lock = threading.Lock()
+data = {"requirements": [], "builds": [], "build_groups": [], "jira": {}, "repos": [], "releases": [],
+        "todos": [], "todo_groups": [], "calendar": [], "meta": {}, "errors": {}}
+
+
+def parse_dt(s):
+    if not s:
+        return None
+    s = str(s).strip().replace("T", " ")[:19]
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(s, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+# ---------- 通用 ----------
+
+def load_json(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def save_json(path, obj):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def load_config():
+    cfg = dict(DEFAULT_CONFIG)
+    if os.path.exists(CONFIG):
+        cfg.update(load_json(CONFIG, {}))
+    else:
+        save_json(CONFIG, DEFAULT_CONFIG)
+    return cfg
+
+
+CFG = load_config()
+
+
+def project_of(*texts):
+    blob = " ".join(t for t in texts if t).lower()
+    for p in CFG["projects"]:
+        if p["name"].lower() in blob or any(a and a.lower() in blob for a in p["aliases"]) \
+                or (p.get("jira") and re.search(r"\b" + re.escape(p["jira"].lower()) + r"-\d+", blob)):
+            return p["name"]
+    return ""
+
+
+def run(cmd, timeout=120, cwd=None):
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd, env=env)
+    return p.returncode, p.stdout, p.stderr
+
+
+def set_part(key, value, err=None):
+    with lock:
+        data[key] = value
+        data["meta"][key] = datetime.now().strftime("%H:%M:%S")
+        if err:
+            data["errors"][key] = err
+        else:
+            data["errors"].pop(key, None)
+
+
+# ---------- 1+2 钉钉消息：需求与构建 ----------
+
+BUILD_RE = re.compile(r"\[?([\w.\-]+)\s*»\s*([\w.\-]+)\]?(?:\((https?://[^)]+)\))?")
+STATUS_RE = re.compile(r"(?:状态[:：]\s*(?:<font[^>]*>)?\s*([A-Za-z]+))|\b(success|succeeded|failure|failed|start|started|aborted|unstable)\b", re.I)
+NUM_RE = re.compile(r"#(\d+)")
+FIELD_RE = {"duration": re.compile(r"持续时间[:：]\s*(.+)"), "by": re.compile(r"执行人[:：]\s*(.+)"),
+            "change": re.compile(r"变更[:：]\s*(.+)")}
+
+
+def norm_status(s):
+    s = (s or "").lower()
+    if s.startswith("succ"):
+        return "success"
+    if s.startswith("fail"):
+        return "failure"
+    if s.startswith("start"):
+        return "running"
+    return s or "unknown"
+
+
+def parse_build(chat, sender, text, when):
+    m = BUILD_RE.search(text or "")
+    if not m:
+        return None
+    st = STATUS_RE.search(text)
+    status = norm_status((st.group(1) or st.group(2)) if st else "")
+    b = {"folder": m.group(1), "job": m.group(2), "url": m.group(3) or "", "status": status, "time": when,
+         "chat": chat, "sender": sender, "number": ""}
+    n = NUM_RE.search(text)
+    if n:
+        b["number"] = n.group(1)
+    for k, r in FIELD_RE.items():
+        mm = r.search(text)
+        b[k] = mm.group(1).strip() if mm else ""
+    b["project"] = project_of(b["folder"], b["job"], chat)
+    return b
+
+
+def is_build_chat(chat):
+    return any(k in (chat or "") for k in CFG["build_chat_keywords"])
+
+
+def backfill_builds():
+    """启动时从各打包群拉最近 30 条消息，补齐构建看板（结果缓存 10 分钟）"""
+    cache = load_json(BUILD_CACHE, {})
+    if cache.get("at") and time.time() - cache["at"] < 600:
+        return cache.get("builds", [])
+    code, out, err = run(["dws", "chat", "+chat-list", "--types", "group", "--page-all", "--page-size", "100",
+                          "--page-limit", "50", "-f", "json"], timeout=180)
+    groups = []
+    try:
+        groups = [c for c in json.loads(out).get("chats", []) if is_build_chat(c.get("name"))]
+    except Exception:
+        pass
+    builds = []
+    for g in groups:
+        code, out, err = run(["dws", "chat", "+chat-messages", "--group", g["openConversationId"], "--limit", "30",
+                              "--no-reactions", "-f", "json"], timeout=60)
+        try:
+            msgs = json.loads(out).get("messages", [])
+        except Exception:
+            continue
+        for m in msgs:
+            b = parse_build(g.get("name"), m.get("sender"), m.get("text"), m.get("createTime"))
+            if b:
+                builds.append(b)
+    save_json(BUILD_CACHE, {"at": time.time(), "builds": builds, "groups": len(groups)})
+    return builds
+
+
+MEDIA_HINT_RE = re.compile(r"\[([^\]]+)\]\(mediaId=[^)]+\)(?:\s*注意：如需下载[^\n]*)?")
+
+
+def clean_req_content(text):
+    if not text:
+        return ""
+    cleaned = MEDIA_HINT_RE.sub(r"[\1]", str(text))
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip()
+
+
+def collect_messages():
+    state = load_json(STATE, {"handled": {}})
+    overrides = state.get("override", {})
+    verdicts, _ = refine.snapshot()
+    known = {p["name"].lower(): p["name"] for p in CFG["projects"]}
+    since = (datetime.now() - timedelta(days=refine.LOOKBACK_DAYS)).strftime("%Y-%m-%d")
+    reqs, live_builds = [], []
+    if os.path.exists(EVENTS):
+        with open(EVENTS, encoding="utf-8") as f:
+            lines = f.readlines()[-5000:]
+        for line in lines:
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            when = (e.get("create_time") or e.get("t") or "")[:19]
+            b = parse_build(e.get("chat"), e.get("sender"), e.get("content"), when)
+            if b and (is_build_chat(e.get("chat")) or "»" in (e.get("content") or "")):
+                live_builds.append(b)
+            mid = e.get("message_id")
+            v = verdicts.get(mid)
+            if when[:10] < since and not v:
+                continue
+            rule_ok, rule_reason, cand = refine.rule_eval(e)
+            if rule_reason == "群聊未指向我" and mid not in overrides:
+                continue  # 群里没 @我、没点名、没引用我：不是我要处理的，旧研判结果也不再展示
+            if not (cand or v or mid in overrides):
+                continue
+            ai_ok = v is not None and not v.get("fallback")
+            if mid in overrides:
+                show = bool(overrides[mid])
+            elif ai_ok:
+                show = bool(v.get("is_req"))
+            else:
+                show = rule_ok
+            if not show and not (ai_ok and rule_ok) and mid not in overrides:
+                continue  # 规则和 AI 都不认为是需求的候选不进列表；规则命中但被 AI 否决的进「AI 判定非需求」
+            ai_proj = known.get(((v or {}).get("project") or "").lower(), "")
+            e.update(project=ai_proj or project_of(e.get("chat"), e.get("content")),
+                     handled=state["handled"].get(mid), when=when, clean_content=clean_req_content(e.get("content", "")),
+                     attachments=media.extract_media(e.get("content", "")),
+                     reason=rule_reason, rule_req=rule_ok, ai=v if ai_ok else None, show=show,
+                     override=overrides.get(mid),
+                     req_root=refine.root_of(mid, verdicts) if ai_ok and v.get("is_req") else mid)
+            reqs.append(e)
+    reqs.sort(key=lambda r: r["when"], reverse=True)
+    reqs.sort(key=lambda r: (1 if r.get("handled") else 0, 0 if r.get("mentioned") else 1))
+    set_part("requirements", reqs[:300])
+    return live_builds
+
+
+def merge_builds(backfill, live):
+    """按 文件夹/任务 聚合：最新一次状态 + 最近 10 次历史"""
+    allb = {}
+    for b in backfill + live:
+        key = (b["time"], b["folder"], b["job"], b["number"], b["status"])
+        allb[key] = b
+    by_job = {}
+    for b in sorted(allb.values(), key=lambda x: x["time"]):
+        by_job.setdefault(f'{b["folder"]}/{b["job"]}', []).append(b)
+    jobs = []
+    for name, hist in by_job.items():
+        last = hist[-1]
+        # 同一编号的 start 之后若已有结果，以结果为准
+        jobs.append({**last, "key": name, "history": [{"status": h["status"], "number": h["number"], "time": h["time"]}
+                                                     for h in hist[-10:]]})
+    jobs.sort(key=lambda j: j["time"], reverse=True)
+    return jobs
+
+
+def short_job_name(job, project="", folder=""):
+    name = job or ""
+    prefixes = [p for p in (project, folder) if p]
+    for p in prefixes:
+        stripped = re.sub(r"^" + re.escape(p) + r"[_-]+", "", name, flags=re.I)
+        if stripped and stripped != name:
+            return stripped
+    return name
+
+
+def group_builds(builds, now_dt=None):
+    """按项目聚合构建任务：区分 48h 失败 / 12h 运行中 / 24h 超时卡死 / 7 天静默"""
+    now_dt = now_dt or datetime.now()
+    by_proj = {}
+    for b in builds or []:
+        proj = b.get("project") or b.get("folder") or "未归类"
+        by_proj.setdefault(proj, []).append(b)
+
+    status_rank = {"failure": 0, "running": 1, "unstable": 2, "aborted": 3, "success": 4}
+    groups = []
+    for proj, raw_jobs in by_proj.items():
+        enriched_jobs = []
+        has_recent_failure = False
+        has_active_running = False
+        has_recent_build = False
+        for j in raw_jobs:
+            dt = parse_dt(j.get("time"))
+            age_h = (now_dt - dt).total_seconds() / 3600.0 if dt else None
+            st = j.get("status") or "unknown"
+            stale_running = (st == "running") and (age_h is None or age_h > 24)
+            recent_failure = (st == "failure") and (age_h is not None and age_h <= 48)
+            active_running = (st == "running") and (age_h is not None and age_h <= 12)
+            within_7d = (age_h is not None and age_h <= 24 * 7)
+            if recent_failure:
+                has_recent_failure = True
+            if active_running:
+                has_active_running = True
+            if within_7d:
+                has_recent_build = True
+            enriched_jobs.append({
+                **j,
+                "short_name": short_job_name(j.get("job"), proj, j.get("folder")),
+                "stale_running": stale_running,
+                "recent_failure": recent_failure,
+                "active_running": active_running,
+                "_dt": dt.timestamp() if dt else 0.0,
+                "_rank": 5 if stale_running else status_rank.get(st, 4),
+            })
+
+        time_desc = sorted(enriched_jobs, key=lambda x: x["_dt"], reverse=True)
+        latest_time = time_desc[0].get("time", "") if time_desc else ""
+        latest_change = next((x.get("change", "") for x in time_desc if x.get("change")), "")
+        latest_by = next((x.get("by", "") for x in time_desc if x.get("by")), "")
+        latest_ts = time_desc[0]["_dt"] if time_desc else 0.0
+
+        enriched_jobs.sort(key=lambda x: (x["_rank"], -x["_dt"]))
+        for x in enriched_jobs:
+            x.pop("_dt", None)
+            x.pop("_rank", None)
+
+        groups.append({
+            "project": proj,
+            "latest_time": latest_time,
+            "latest_change": latest_change,
+            "latest_by": latest_by,
+            "has_recent_failure": has_recent_failure,
+            "has_active_running": has_active_running,
+            "is_active": has_recent_failure or has_active_running or has_recent_build,
+            "jobs": enriched_jobs,
+            "_ts": latest_ts,
+        })
+
+    groups.sort(key=lambda g: (-int(g["has_recent_failure"]), -int(g["has_active_running"]),
+                               -int(g["is_active"]), -g["_ts"]))
+    for g in groups:
+        g.pop("_ts", None)
+    return groups
+
+
+def messages_loop():
+    backfill = []
+    last_backfill = 0
+    while True:
+        try:
+            if time.time() - last_backfill > 600:
+                backfill = backfill_builds()
+                last_backfill = time.time()
+            live = collect_messages()
+            merged = merge_builds(backfill, live)
+            set_part("builds", merged)
+            with lock:
+                data["build_groups"] = group_builds(merged)
+        except Exception as ex:
+            set_part("builds", data.get("builds", []), f"{ex!r}")
+        time.sleep(10)
+
+
+# ---------- 3 Jira ----------
+
+_jira_token = None
+
+
+def jira_token():
+    """环境变量优先；开机自启时没有环境变量，从登录钥匙串读取"""
+    global _jira_token
+    if os.environ.get("JIRA_API_TOKEN"):
+        return os.environ["JIRA_API_TOKEN"]
+    if _jira_token is None:
+        try:
+            p = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", "dingding.jira",
+                                "-a", "JIRA_API_TOKEN", "-w"], capture_output=True, text=True, timeout=10)
+            _jira_token = p.stdout.strip() if p.returncode == 0 else ""
+        except Exception:
+            _jira_token = ""
+    return _jira_token
+
+
+def jira_search(jql, fields="summary,status,project,assignee,reporter,priority,updated,created", n=50):
+    token = jira_token()
+    if not token:
+        raise RuntimeError("没有 Jira token：环境变量 JIRA_API_TOKEN 和钥匙串 dingding.jira 都没有")
+    q = urllib.parse.urlencode({"jql": jql, "fields": fields, "maxResults": n})
+    req = urllib.request.Request(f'{CFG["jira_base"]}/rest/api/2/search?{q}',
+                                 headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        js = json.load(r)
+    out = []
+    for i in js.get("issues", []):
+        f = i["fields"]
+        out.append({"key": i["key"], "summary": f.get("summary"), "status": (f.get("status") or {}).get("name"),
+                    "project": (f.get("project") or {}).get("name"),
+                    "assignee": (f.get("assignee") or {}).get("displayName") or "未分配",
+                    "reporter": (f.get("reporter") or {}).get("displayName") or "",
+                    "priority": (f.get("priority") or {}).get("name") or "",
+                    "updated": (f.get("updated") or "")[:16].replace("T", " "),
+                    "created": (f.get("created") or "")[:16].replace("T", " "),
+                    "url": f'{CFG["jira_base"]}/browse/{i["key"]}'})
+    return out, js.get("total", len(out))
+
+
+def jira_valid_keys():
+    """只保留 Jira 上真实存在的项目 key（不存在的 key 会让整条 JQL 报错）"""
+    token = jira_token()
+    ok = []
+    for k in [p["jira"] for p in CFG["projects"] if p.get("jira")]:
+        req = urllib.request.Request(f'{CFG["jira_base"]}/rest/api/2/project/{k}',
+                                     headers={"Authorization": f"Bearer {token}"})
+        try:
+            with urllib.request.urlopen(req, timeout=15):
+                ok.append(k)
+        except Exception:
+            pass
+    return ok
+
+
+JIRA_CLOSED_STATUSES = {"已关闭", "closed", "done", "完成"}
+
+
+def enrich_jira_items(items):
+    jira_map = {p["jira"].upper(): p["name"] for p in CFG["projects"] if p.get("jira")}
+    out = []
+    for item in items or []:
+        key = item.get("key") or ""
+        pkey = key.split("-")[0] if "-" in key else ""
+        mapped = jira_map.get(pkey.upper()) or project_of(pkey, item.get("project")) or (item.get("project") or "")
+        out.append({**item, "project_key": pkey, "mapped_project": mapped})
+    return out
+
+
+def filter_active_fresh_jira(items):
+    return [i for i in (items or []) if (i.get("status") or "").strip().lower() not in JIRA_CLOSED_STATUSES]
+
+
+def jira_loop():
+    keys = []
+    while True:
+        if not keys:
+            try:
+                keys = jira_valid_keys()
+            except Exception:
+                keys = []
+        try:
+            mine, mine_total = jira_search("assignee = currentUser() AND resolution = Unresolved ORDER BY priority DESC, updated DESC")
+            qa, qa_total = jira_search('assignee was currentUser() AND assignee != currentUser() AND status in ("QA Review", "已解决") '
+                                       "AND updated >= -30d ORDER BY updated DESC")
+            fresh, fresh_total = jira_search(f'project in ({",".join(keys)}) AND created >= -3d ORDER BY created DESC', n=40) \
+                if keys else ([], 0)
+            mine_e = enrich_jira_items(mine)
+            qa_e = enrich_jira_items(qa)
+            fresh_e = enrich_jira_items(fresh)
+            fresh_active = filter_active_fresh_jira(fresh_e)
+            set_part("jira", {"mine": mine_e, "mine_total": mine_total, "qa": qa_e, "qa_total": qa_total,
+                              "fresh": fresh_e, "fresh_total": fresh_total,
+                              "fresh_active": fresh_active, "fresh_active_total": len(fresh_active)})
+        except Exception as ex:
+            set_part("jira", data.get("jira", {}), f"{ex}")
+        time.sleep(300)
+
+
+# ---------- 4 代码仓 ----------
+
+def discover_repos():
+    out = []
+    for root in CFG["repo_roots"]:
+        for d in sorted(glob.glob(os.path.join(root, "*"))):
+            name = os.path.basename(d)
+            if not (os.path.isdir(d) and os.path.exists(os.path.join(d, ".git"))) or name in CFG["repo_ignore"]:
+                continue
+            # 只看工作项目：在 Work 盘上，或能归到已配置的项目
+            if d.startswith("/Volumes/Work/") or project_of(name):
+                out.append(d)
+    return out
+
+
+def repo_status(d):
+    r = {"name": os.path.basename(d), "path": d}
+    _, br, _ = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], 20, d)
+    r["branch"] = br.strip()
+    _, st, _ = run(["git", "status", "--porcelain", "--untracked-files=no"], 60, d)
+    r["dirty"] = len([l for l in st.splitlines() if l.strip()])
+    code, ab, _ = run(["git", "rev-list", "--left-right", "--count", "@{u}...HEAD"], 20, d)
+    if code == 0 and ab.split():
+        r["behind"], r["ahead"] = (int(x) for x in ab.split()[:2])
+        r["upstream"] = True
+    else:
+        r["behind"] = r["ahead"] = 0
+        r["upstream"] = False
+    _, lg, _ = run(["git", "log", "-1", "--format=%ct%x1f%an%x1f%s"], 20, d)
+    parts = lg.strip().split("\x1f")
+    if len(parts) == 3:
+        r["last_ts"] = int(parts[0])
+        r["last_time"] = datetime.fromtimestamp(int(parts[0])).strftime("%m-%d %H:%M")
+        r["last_author"], r["last_msg"] = parts[1], parts[2]
+    # 子模块指针是否与工作区不一致（+ 号开头）
+    _, sm, _ = run(["git", "submodule", "status"], 30, d)
+    r["submodule_drift"] = len([l for l in sm.splitlines() if l.startswith("+")])
+    r["project"] = project_of(r["name"])
+    return r
+
+
+def classify_repo_tier(repo):
+    if repo.get("ahead", 0) > 0 or repo.get("behind", 0) > 0 or repo.get("submodule_drift", 0) > 0:
+        return "p0"
+    if repo.get("dirty", 0) > 0 or not repo.get("upstream", False):
+        return "p1"
+    return "clean"
+
+
+def repos_loop():
+    last_fetch = 0
+    tier_rank = {"p0": 0, "p1": 1, "clean": 2}
+    while True:
+        try:
+            repos = discover_repos()
+            if CFG.get("git_fetch") and time.time() - last_fetch > 1800:
+                for d in repos:
+                    run(["git", "fetch", "--quiet", "--no-tags"], 120, d)
+                last_fetch = time.time()
+            rs = [repo_status(d) for d in repos]
+            for r in rs:
+                r["tier"] = classify_repo_tier(r)
+            rs.sort(key=lambda r: (tier_rank[r["tier"]], -r["ahead"], -r["dirty"], -r.get("last_ts", 0)))
+            set_part("repos", rs)
+        except Exception as ex:
+            set_part("repos", data.get("repos", []), f"{ex!r}")
+        time.sleep(120)
+
+
+# ---------- 5 发版前待办（Claude 记忆） ----------
+
+RELEASE_GLOBS = ["release-reminders.md", "release-todo.md", "*release*pending*.md", "release_pending_reminders.md"]
+DATE_RE = re.compile(r"(20\d\d)-(\d\d)-(\d\d)|(?<!\d)(\d{1,2})-(\d{1,2})(?!\d)")
+
+
+def mem_project(path):
+    d = os.path.basename(os.path.dirname(os.path.dirname(path)))
+    name = d.split("-")[-1] or d
+    p = project_of(name, d) or name
+    base = os.path.basename(path)
+    if "csm" in base.lower():
+        p = "SyncManager"
+    return p
+
+
+ACTION_KW_RE = re.compile(r"(待|需|未|确认|目检|验证|核对|阻塞|必须|尚未|todo|pending)", re.I)
+SECTION_DATE_RE = re.compile(r"(20\d\d)-(\d\d)-(\d\d)")
+
+
+def parse_release_markdown(body, default_year=None):
+    """解析发版记忆 Markdown，支持段落级日期继承（如 ## 2026-10-22 / **2026-10-12**）"""
+    default_year = default_year or datetime.now().year
+    cleaned_body = re.sub(r"^---.*?---", "", body or "", count=1, flags=re.S)
+    items = []
+    section_date = ""
+    for line in cleaned_body.splitlines():
+        if re.match(r"^\s{0,1}[-*] ", line) and len(line.strip()) > 4:
+            txt = re.sub(r"^\s*[-*]\s+", "", line).strip()
+            if txt.startswith("**Why") or txt.startswith("**How"):
+                continue
+            dm = DATE_RE.search(txt[:40])
+            if dm:
+                date = f"{dm.group(1)}-{dm.group(2)}-{dm.group(3)}" if dm.group(1) else \
+                    f"{default_year}-{int(dm.group(4)):02d}-{int(dm.group(5)):02d}"
+            else:
+                date = section_date
+            items.append({"text": txt, "date": date})
+        else:
+            sm = SECTION_DATE_RE.search(line)
+            if sm:
+                section_date = f"{sm.group(1)}-{sm.group(2)}-{sm.group(3)}"
+    return items
+
+
+def classify_release_items(items, now_dt=None):
+    """拆分发版提醒为近期待确认项（action_items）与历史/背景归档（archive_items）"""
+    now_dt = now_dt or datetime.now()
+    action_items, archive_items = [], []
+    for item in items or []:
+        raw_text = item.get("text") or ""
+        clean_text = re.sub(r"\*\*", "", raw_text).strip()
+        date_str = (item.get("date") or "").strip()
+        dt = parse_dt(date_str)
+        days_ago = (now_dt.date() - dt.date()).days if dt else None
+        is_recent = (not date_str) or (days_ago is not None and days_ago <= 14)
+        needs_action = bool(ACTION_KW_RE.search(clean_text))
+        enriched = {**item, "clean_text": clean_text, "days_ago": days_ago, "needs_action": needs_action}
+        if needs_action and is_recent:
+            action_items.append(enriched)
+        else:
+            archive_items.append(enriched)
+    return action_items, archive_items
+
+
+def releases_loop():
+    while True:
+        try:
+            files = set()
+            for g in RELEASE_GLOBS:
+                files.update(glob.glob(os.path.join(HOME, ".claude/projects/*/memory", g)))
+            groups = {}
+            for fp in sorted(files):
+                with open(fp, encoding="utf-8") as f:
+                    body = f.read()
+                items = parse_release_markdown(body)
+                proj = mem_project(fp)
+                if items and proj in {p["name"] for p in CFG["projects"]}:
+                    g = groups.setdefault(proj, {"project": proj, "files": [], "items": []})
+                    g["files"].append(fp.replace(HOME, "~"))
+                    g["items"].extend(items)
+                    g["mtime"] = max(g.get("mtime", 0), os.path.getmtime(fp))
+            out = sorted(groups.values(), key=lambda g: -g["mtime"])
+            for g in out:
+                g["updated"] = datetime.fromtimestamp(g["mtime"]).strftime("%m-%d %H:%M")
+                g["items"].sort(key=lambda i: i["date"], reverse=True)
+                action_items, archive_items = classify_release_items(g["items"])
+                g["action_items"] = action_items
+                g["archive_items"] = archive_items
+            set_part("releases", out)
+        except Exception as ex:
+            set_part("releases", data.get("releases", []), f"{ex!r}")
+        time.sleep(300)
+
+
+# ---------- 6 钉钉待办 / 日程 ----------
+
+TODO_MONTH_RE = re.compile(r"\d+\s*月")
+
+
+def group_todos(todos):
+    """按语义模板合并重复待办（如 X月考勤异常待处理）"""
+    grouped = {}
+    for t in todos or []:
+        subj = (t.get("subject") or "").strip()
+        key = TODO_MONTH_RE.sub("{M}", subj)
+        title = re.sub(r"\{M\}\s*", "", key).strip() or subj
+        g = grouped.setdefault(key, {"title": title, "items": [], "overdue": False})
+        g["items"].append(t)
+        if t.get("overdue"):
+            g["overdue"] = True
+    out = []
+    for g in grouped.values():
+        dates = sorted(i["due"][:5] for i in g["items"] if i.get("due"))
+        if len(dates) > 1 and dates[0] != dates[-1]:
+            date_range = f"{dates[0]} ~ {dates[-1]}"
+        elif dates:
+            date_range = dates[0]
+        else:
+            date_range = ""
+        out.append({
+            "title": g["title"],
+            "count": len(g["items"]),
+            "overdue": g["overdue"],
+            "date_range": date_range,
+            "items": g["items"],
+        })
+    out.sort(key=lambda x: (-int(x["overdue"]), -x["count"], x["title"]))
+    return out
+
+
+def dws_json(args, timeout=60):
+    code, out, err = run(["dws"] + args + ["-f", "json"], timeout)
+    js = json.loads(out)
+    return js.get("data", js)
+
+
+def dws_loop():
+    while True:
+        try:
+            d = dws_json(["todo", "+get-my-tasks"])
+            todos = []
+            for t in d.get("todos", []):
+                if t.get("finalStatusStage") == 2:  # 2 = 已完成
+                    continue
+                due = t.get("dueTime")
+                todos.append({"subject": t.get("subject"), "taskId": t.get("taskId"), "priority": t.get("priority"),
+                              "due": datetime.fromtimestamp(due / 1000).strftime("%m-%d %H:%M") if due else "",
+                              "overdue": bool(due and due / 1000 < time.time())})
+            set_part("todos", todos)
+            with lock:
+                data["todo_groups"] = group_todos(todos)
+        except Exception as ex:
+            set_part("todos", data.get("todos", []), f"{ex!r}")
+        try:
+            d = dws_json(["calendar", "+today"])
+            evs = []
+            for e in d.get("events", []):
+                st = e.get("start") or {}
+                en = e.get("end") or {}
+                evs.append({"summary": e.get("summary") or e.get("title") or "日程",
+                            "start": (st.get("dateTime") if isinstance(st, dict) else st) or "",
+                            "end": (en.get("dateTime") if isinstance(en, dict) else en) or "",
+                            "location": (e.get("location") or {}).get("displayName", "") if isinstance(e.get("location"), dict) else (e.get("location") or "")})
+            set_part("calendar", evs)
+        except Exception as ex:
+            set_part("calendar", data.get("calendar", []), f"{ex!r}")
+        time.sleep(600)
+
+
+def apply_handled_state(st, ids, done, ts=None):
+    ts = ts or datetime.now().strftime("%m-%d %H:%M")
+    handled = st.setdefault("handled", {})
+    for mid in ids or []:
+        if not mid:
+            continue
+        if done:
+            handled[mid] = ts
+        else:
+            handled.pop(mid, None)
+    return st
+
+
+# ---------- HTTP ----------
+
+
+WIDGET_DEFAULTS = {"opacity": 90, "hover_opaque": True, "pinned": True, "visible": True, "auto_collapse": 20,
+                   "scale": 100, "width": 320, "list_height": 420, "all_spaces": True, "reset_pos": 0}
+WIDGET_RANGES = {"opacity": (20, 100), "auto_collapse": (0, 3600), "scale": (70, 160), "width": (240, 560),
+                 "list_height": (160, 900), "reset_pos": (0, 1 << 40)}
+WIDGET_PLIST = os.path.expanduser("~/Library/LaunchAgents/local.dingding.widget.plist")
+WIDGET_APP = os.path.join(os.path.dirname(HERE), "widget", "DingWidget.app")
+
+
+def widget_settings():
+    w = dict(WIDGET_DEFAULTS)
+    w.update(load_json(STATE, {}).get("widget") or {})
+    w["autostart"] = os.path.exists(WIDGET_PLIST)
+    return w
+
+
+def set_widget_autostart(on):
+    """开机自启：写入 / 删除 LaunchAgent（只用 open 拉起小部件，不影响正在运行的实例）"""
+    uid = str(os.getuid())
+    if on:
+        with open(WIDGET_PLIST, "w", encoding="utf-8") as f:
+            f.write(f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>local.dingding.widget</string>
+  <key>ProgramArguments</key><array><string>/usr/bin/open</string><string>-a</string><string>{WIDGET_APP}</string></array>
+  <key>RunAtLoad</key><true/>
+</dict></plist>
+""")
+    elif os.path.exists(WIDGET_PLIST):
+        subprocess.run(["launchctl", "bootout", f"gui/{uid}", WIDGET_PLIST], capture_output=True)
+        os.remove(WIDGET_PLIST)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def send(self, code, body, ctype="application/json; charset=utf-8"):
+        b = body if isinstance(body, bytes) else body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(b)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_GET(self):
+        if self.path.startswith("/api/widget_settings"):
+            return self.send(200, json.dumps(widget_settings(), ensure_ascii=False))
+        if self.path.split("?")[0] in ("/widget", "/widget.html"):
+            with open(os.path.join(HERE, "widget.html"), "rb") as f:
+                return self.send(200, f.read(), "text/html; charset=utf-8")
+        if self.path.split("?")[0] in ("/weekly", "/weekly.html"):
+            with open(os.path.join(HERE, "weekly.html"), "rb") as f:
+                return self.send(200, f.read(), "text/html; charset=utf-8")
+        icons = {"/icon.svg": "image/svg+xml", "/favicon.png": "image/png", "/favicon.ico": "image/png",
+                 "/apple-touch-icon.png": "image/png", "/apple-touch-icon-precomposed.png": "image/png"}
+        if self.path in icons:
+            fn = {"/favicon.ico": "favicon.png", "/apple-touch-icon-precomposed.png": "apple-touch-icon.png"}.get(self.path, self.path[1:])
+            with open(os.path.join(HERE, fn), "rb") as f:
+                return self.send(200, f.read(), icons[self.path])
+        if self.path in ("/", "/index.html"):
+            with open(os.path.join(HERE, "index.html"), "rb") as f:
+                return self.send(200, f.read(), "text/html; charset=utf-8")
+        if self.path.startswith("/api/weekly"):
+            pl = weekly.payload(WEEKLY_ST, my_projects())
+            pl["mine"] = myweekly.payload(WEEKLY_ST, me_name())
+            return self.send(200, json.dumps(pl, ensure_ascii=False))
+        if self.path.startswith("/api/auto/diff"):
+            tid = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("id", [""])[0]
+            return self.send(200, autorun.diff_text(tid) or "（没有改动）", "text/plain; charset=utf-8")
+        if self.path.startswith("/api/auto/excerpt"):
+            tid = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("id", [""])[0]
+            t = autorun.S["tasks"].get(tid) or {}
+            try:
+                txt = open(t["meta"]["excerpt_path"], encoding="utf-8").read()
+            except Exception:
+                txt = "（没有日志摘录）"
+            return self.send(200, txt, "text/plain; charset=utf-8")
+        if self.path.startswith("/api/auto/rules"):
+            projs = sorted(set(my_projects()) | set(rules.all_projects()))
+            return self.send(200, json.dumps({p: rules.read(p) for p in projs}, ensure_ascii=False))
+        if self.path.startswith("/api/feeds"):
+            mp = my_projects()
+            pl = feeds.payload(allowed_projects=mp)
+            pl["pipeline"] = feeds.build_pipeline_summary(data.get("build_groups") or [], pl["uploads"], allowed_projects=mp)
+            return self.send(200, json.dumps(pl, ensure_ascii=False))
+        if self.path.startswith("/api/media"):
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            mid = qs.get("id", [""])[0]
+            src = qs.get("source", ["mediaId"])[0]
+            label = qs.get("label", ["附件"])[0]
+            if not mid:
+                return self.send(400, '{"ok":false,"msg":"missing id"}')
+            ok, res = media.download_item({"id": mid, "source": src, "label": label})
+            if not ok:
+                return self.send(404, json.dumps({"ok": False, "msg": res}, ensure_ascii=False))
+            with open(res, "rb") as f:
+                return self.send(200, f.read(), media.guess_mime(res))
+        if self.path.startswith("/api/release/check"):
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            proj = qs.get("project", [""])[0] or (my_projects()[0] if my_projects() else "")
+            res = releasecheck.run_preflight(proj, repo_path_of(proj), feeds.payload(), data.get("build_groups") or [])
+            return self.send(200, json.dumps(res, ensure_ascii=False))
+        if self.path.startswith("/api/release/reports"):
+            return self.send(200, json.dumps({"reports": releasecheck.list_reports()}, ensure_ascii=False))
+        if self.path.startswith("/api/health"):
+            return self.send(200, json.dumps(health.payload(), ensure_ascii=False))
+        if self.path.startswith("/api/metrics"):
+            st = load_json(STATE, {})
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            only_proj = qs.get("project", [""])[0].strip()
+            mp = my_projects()
+            allowed = [only_proj] if (only_proj and only_proj in mp) else mp
+            rmap = {p: rules.read(p) for p in allowed}
+            with lock:
+                req_projs = {r.get("message_id"): (r.get("project") or "") for r in (data.get("requirements") or []) if r.get("message_id")}
+            res = extras.compute_metrics(autorun.S, refine.verdicts, st.get("override") or {}, rmap,
+                                         allowed_projects=allowed, req_projects=req_projs)
+            return self.send(200, json.dumps(res, ensure_ascii=False))
+        if self.path.startswith("/api/extras"):
+            pl = extras.payload()
+            pl["devices"] = extras.probe_devices()
+            return self.send(200, json.dumps(pl, ensure_ascii=False))
+        if self.path.startswith("/api/digest/preview"):
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            kind = qs.get("kind", ["morning"])[0]
+            txt = build_digest_text(kind)
+            return self.send(200, json.dumps({"kind": kind, "text": txt}, ensure_ascii=False))
+        if self.path.startswith("/api/auto"):
+            return self.send(200, json.dumps({**autorun.payload(), "card": cardapprove.state}, ensure_ascii=False))
+        if self.path.startswith("/api/data"):
+            with lock:
+                mp = my_projects()
+                mp_set = set(mp)
+                keep_strict = lambda p: (p or "") in mp_set
+                keep_opt = lambda p: (not p) or (p in mp_set)
+                payload = dict(data)
+                payload["requirements"] = [r for r in (data.get("requirements") or []) if keep_strict(r.get("project"))]
+                j_raw = data.get("jira") or {}
+                payload["jira"] = {
+                    k: ([i for i in v if keep_strict(i.get("mapped_project"))] if isinstance(v, list) else v)
+                    for k, v in j_raw.items()
+                }
+                payload["build_groups"] = [g for g in (data.get("build_groups") or []) if keep_strict(g.get("project"))]
+                payload["repos"] = [r for r in (data.get("repos") or []) if keep_strict(r.get("project"))]
+                payload["releases"] = [r for r in (data.get("releases") or []) if keep_strict(r.get("project"))]
+                payload["now"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                payload["monitor_alive"] = monitor_alive()
+                payload["agent_runs"] = agent.snapshot_runs()
+                apl = autorun.payload()
+                today_s = datetime.now().strftime("%Y-%m-%d")
+                f_tasks = [t for t in (apl.get("tasks") or []) if keep_strict(t.get("project"))]
+                f_cost = 0.0
+                for t in f_tasks:
+                    for item in (t.get("costs") or []):
+                        if isinstance(item, (list, tuple)) and len(item) >= 2 and str(item[0])[:10] == today_s:
+                            f_cost += float(item[1] or 0)
+                apl["tasks"] = f_tasks
+                apl["waiting"] = [w for w in (apl.get("waiting") or []) if keep_strict(w.get("project"))]
+                apl["today_cost"] = round(f_cost, 3)
+                f_tok = autorun.empty_tokens()
+                for t in f_tasks:
+                    for item in (t.get("tokens") or []):
+                        if isinstance(item, (list, tuple)) and len(item) >= 2 and str(item[0])[:10] == today_s:
+                            autorun.add_tokens(f_tok, item[1])
+                apl["today_tokens"] = f_tok
+                task_ids = {str(t.get("id")) for t in f_tasks}
+                apl["ledger_today"] = [x for x in (apl.get("ledger_today") or []) if not x.get("task") or x.get("task") == "-" or str(x.get("task")) in task_ids]
+                payload["auto"] = {**apl, "card": cardapprove.state}
+                p_out = promises.payload()
+                p_in = promises.payload("in")
+                p_out["open"] = [x for x in (p_out.get("open") or []) if keep_opt(x.get("project"))]
+                p_out["closed"] = [x for x in (p_out.get("closed") or []) if keep_opt(x.get("project"))]
+                p_out["overdue"] = sum(1 for x in p_out["open"] if promises.minutes_to(x["due"]) < 0)
+                p_in["open"] = [x for x in (p_in.get("open") or []) if keep_opt(x.get("project"))]
+                p_in["closed"] = [x for x in (p_in.get("closed") or []) if keep_opt(x.get("project"))]
+                p_in["overdue"] = sum(1 for x in p_in["open"] if promises.minutes_to(x["due"]) < 0)
+                payload["promises"] = p_out
+                payload["waits"] = p_in
+                rp = reopen.payload()
+                rp["items"] = [x for x in (rp.get("items") or []) if keep_strict(x.get("project"))]
+                payload["reopens"] = rp
+                payload["mine"] = ownership(data)
+                payload["ai_status"] = refine.snapshot()[1]
+                payload["hidden_projects"] = load_json(STATE, {}).get("hidden_projects", [])
+                payload["my_projects"] = mp
+                payload["replies"] = load_json(STATE, {}).get("replies", {})
+                fpl = feeds.payload(allowed_projects=mp)
+                fpl["pipeline"] = feeds.build_pipeline_summary(payload["build_groups"], fpl["uploads"], allowed_projects=mp)
+                payload["feeds"] = fpl
+                payload["health"] = health.payload()
+                epl = extras.payload()
+                epl["reminders"] = [x for x in (epl.get("reminders") or []) if keep_opt(x.get("project"))]
+                epl["device_runs"] = [x for x in (epl.get("device_runs") or []) if keep_strict(x.get("project"))]
+                epl["devices"] = extras.probe_devices()
+                payload["extras"] = epl
+                payload["media_cache"] = media.cache_stats()
+                return self.send(200, json.dumps(payload, ensure_ascii=False))
+        self.send(404, '{"error":"not found"}')
+
+    def do_POST(self):
+        # 只接受本机页面的请求
+        origin = self.headers.get("Origin", "")
+        if origin and not re.match(r"^http://(127\.0\.0\.1|localhost):\d+$", origin):
+            return self.send(403, '{"error":"forbidden"}')
+        n = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(n) or b"{}")
+        if self.path == "/api/handled":
+            st = load_json(STATE, {"handled": {}})
+            ids = body.get("ids") or ([body.get("id")] if body.get("id") else [])
+            apply_handled_state(st, ids, bool(body.get("done")))
+            save_json(STATE, st)
+            collect_messages()
+            return self.send(200, '{"ok":true}')
+        if self.path == "/api/agent":
+            ok, msg = start_agent(body.get("ids") or [])
+            return self.send(200 if ok else 400, json.dumps({"ok": ok, "msg": msg}, ensure_ascii=False))
+        if self.path == "/api/extra_projects":
+            st = load_json(STATE, {"handled": {}})
+            name = str(body.get("name") or "").strip()
+            if name:
+                extra = st.setdefault("extra_projects", [])
+                if name not in extra and name not in [p["name"] for p in CFG["projects"]]:
+                    extra.append(name)
+                if name in st.get("hidden_projects", []):
+                    st["hidden_projects"].remove(name)
+                save_json(STATE, st)
+            return self.send(200, '{"ok":true}')
+        if self.path == "/api/weekly/summarize":
+            ok, msg = weekly.summarize(WEEKLY_CFG, WEEKLY_ST, body.get("id"), my_projects(), bool(body.get("publish")))
+            return self.send(200 if ok else 400, json.dumps({"ok": ok, "msg": msg}, ensure_ascii=False))
+        if self.path == "/api/my_weekly/draft":
+            ok, msg = myweekly.draft(WEEKLY_ST, body.get("id"), me_name(), snapshot(), jira_search,
+                                     discover_repos() if not data.get("repos") else None, my_projects(), project_of)
+            return self.send(200 if ok else 400, json.dumps({"ok": ok, "msg": msg}, ensure_ascii=False))
+        if self.path == "/api/my_weekly/save":
+            myweekly.save_edit(WEEKLY_ST, body.get("id"), body.get("fields") or {})
+            return self.send(200, '{"ok":true}')
+        if self.path == "/api/my_weekly/submit":
+            ok, msg = myweekly.submit(WEEKLY_CFG, WEEKLY_ST, body.get("id"), me_name(), body.get("fields") or {})
+            return self.send(200 if ok else 400, json.dumps({"ok": ok, "msg": msg}, ensure_ascii=False))
+        if self.path == "/api/weekly/publish":
+            threading.Thread(target=weekly.do_publish, args=(WEEKLY_CFG, WEEKLY_ST, body.get("id")), daemon=True).start()
+            return self.send(200, '{"ok":true}')
+        if self.path == "/api/weekly/refresh":
+            weekly.refresh(WEEKLY_CFG)
+            return self.send(200, '{"ok":true}')
+        if self.path == "/api/widget_settings":
+            st = load_json(STATE, {"handled": {}})
+            w = dict(WIDGET_DEFAULTS)
+            w.update(st.get("widget") or {})
+            for k, v in body.items():
+                if k in WIDGET_RANGES:
+                    lo, hi = WIDGET_RANGES[k]
+                    w[k] = max(lo, min(hi, int(v)))
+                elif k in ("hover_opaque", "pinned", "visible", "all_spaces"):
+                    w[k] = bool(v)
+                elif k == "autostart":
+                    set_widget_autostart(bool(v))
+            w.pop("autostart", None)
+            st["widget"] = w
+            save_json(STATE, st)
+            return self.send(200, json.dumps(widget_settings(), ensure_ascii=False))
+        if self.path == "/api/hidden_projects":
+            st = load_json(STATE, {"handled": {}})
+            st["hidden_projects"] = sorted({str(x) for x in body.get("projects") or [] if str(x).strip()})
+            save_json(STATE, st)
+            return self.send(200, '{"ok":true}')
+        if self.path == "/api/req_override":
+            st = load_json(STATE, {"handled": {}})
+            ov = st.setdefault("override", {})
+            if body.get("value") is None:
+                ov.pop(body.get("id"), None)
+            else:
+                ov[body.get("id")] = bool(body.get("value"))
+            save_json(STATE, st)
+            collect_messages()
+            return self.send(200, '{"ok":true}')
+        if self.path in ("/api/reply/prepare", "/api/reply/draft", "/api/reply/send"):
+            ok, res = reply_api(self.path.rsplit("/", 1)[1], body)
+            return self.send(200 if ok else 400, json.dumps(res, ensure_ascii=False))
+        if self.path == "/api/agent/open":
+            ok = agent.open_in_terminal(body.get("id"))
+            return self.send(200 if ok else 400, json.dumps({"ok": ok}))
+        if self.path == "/api/agent/jira":
+            ok, msg = handle_jira(body.get("key") or "")
+            return self.send(200 if ok else 400, json.dumps({"ok": ok, "msg": msg}, ensure_ascii=False))
+        if self.path.startswith("/api/auto/"):
+            ok, res = auto_api(self.path.rsplit("/", 1)[1], body)
+            return self.send(200 if ok else 400, json.dumps(res, ensure_ascii=False))
+        if self.path.startswith("/api/promise/"):
+            ok, res = promise_api(self.path.rsplit("/", 1)[1], body)
+            return self.send(200 if ok else 400, json.dumps(res, ensure_ascii=False))
+        if self.path == "/api/agent/handle":
+            ok, msg = handle_agent(body.get("ids") or [])
+            return self.send(200 if ok else 400, json.dumps({"ok": ok, "msg": msg}, ensure_ascii=False))
+        if self.path == "/api/release/doc":
+            proj = body.get("project") or (my_projects()[0] if my_projects() else "")
+            pf = releasecheck.run_preflight(proj, repo_path_of(proj), feeds.payload(), data.get("build_groups") or [])
+            todos = []
+            for grp in (data.get("releases") or []):
+                if grp.get("project") == proj:
+                    todos = [it.get("clean_text") or it.get("text") or "" for it in (grp.get("action_items") or [])]
+            doc = releasecheck.generate_release_doc(pf, todos)
+            return self.send(200, json.dumps({"ok": True, "preflight": pf, **doc}, ensure_ascii=False))
+        if self.path == "/api/release/notes_check":
+            res = releasecheck.check_review_notes(body.get("text") or "", body.get("project") or "", CFG.get("projects") or [])
+            return self.send(200, json.dumps({"ok": True, **res}, ensure_ascii=False))
+        if self.path == "/api/health/check":
+            res = health.run_checks(monitor_alive, cardapprove.state, CFG["jira_base"], jira_token, CFG.get("repo_roots") or [], None)
+            return self.send(200, json.dumps({"ok": True, **res}, ensure_ascii=False))
+        if self.path == "/api/health/cleanup":
+            res = health.cleanup_caches(dry_run=bool(body.get("dry_run")))
+            return self.send(200, json.dumps({"ok": True, **res}, ensure_ascii=False))
+        if self.path == "/api/reminders/add":
+            ok, res = extras.add_reminder(
+                body.get("title") or "", body.get("kind") or "time", body.get("project") or "",
+                body.get("due_at") or "", body.get("event_type") or "", body.get("match") or "", body.get("hours") or 0)
+            return self.send(200 if ok else 400, json.dumps({"ok": ok, "item" if ok else "msg": res}, ensure_ascii=False))
+        if self.path in ("/api/reminders/done", "/api/reminders/delete"):
+            ok, msg = extras.delete_or_done_reminder(body.get("id") or "", self.path.rsplit("/", 1)[1])
+            return self.send(200 if ok else 400, json.dumps({"ok": ok, "msg": msg}, ensure_ascii=False))
+        if self.path == "/api/digest/config":
+            cfg = extras.save_digest_cfg(body)
+            return self.send(200, json.dumps({"ok": True, "digest_cfg": cfg}, ensure_ascii=False))
+        if self.path == "/api/digest/send":
+            kind = body.get("kind") or "morning"
+            txt = build_digest_text(kind)
+            ok, msg = extras.send_digest_to_self(txt, "晨报" if kind == "morning" else "收工日报")
+            return self.send(200, json.dumps({"ok": ok, "msg": msg, "text": txt}, ensure_ascii=False))
+        if self.path == "/api/minutes/sync":
+            ok, msg = extras.sync_minutes()
+            return self.send(200 if ok else 400, json.dumps({"ok": ok, "msg": msg, **extras.payload()}, ensure_ascii=False))
+        if self.path == "/api/minutes/act":
+            ok, msg = extras.act_minute_item(body.get("id") or "", body.get("status") or "done")
+            return self.send(200 if ok else 400, json.dumps({"ok": ok, "msg": msg}, ensure_ascii=False))
+        if self.path == "/api/device_qa/run":
+            proj = body.get("project") or (my_projects()[0] if my_projects() else "")
+            entry = extras.record_device_run(proj, repo_path_of(proj), body.get("note") or "手动发起冒烟")
+            return self.send(200, json.dumps({"ok": True, "entry": entry}, ensure_ascii=False))
+        self.send(404, '{"error":"not found"}')
+
+
+def send_nudge(it, text, key):
+    """引用原消息催办；群里 @ 对方。返回 (ok, 回执状态, 详情)。回执 unknown 不重发"""
+    args = ["chat", "+messages-reply", "--message-id", it["mid"], "--content", text, "--wait-delivery",
+            "--idempotency-key", key, "-f", "json"]
+    odid = it.get("who_odid") or promises.odid_of(it["to"], it.get("conv"))
+    if it.get("kind") != "all-direct" and odid:
+        args += ["--at-open-dingtalk-ids", odid]      # dws 自动补齐 @ 占位符
+    try:
+        p = subprocess.run(["dws", *args], capture_output=True, text=True, timeout=90)
+    except subprocess.TimeoutExpired:
+        return False, "unknown", "超时"
+    out = (p.stdout or "") + (p.stderr or "")
+    try:
+        js = json.loads(p.stdout or "{}")
+    except ValueError:
+        js = {}
+    def find(o):
+        if isinstance(o, dict):
+            if "deliveryStatus" in o:
+                return str(o["deliveryStatus"])
+            return next((r for r in map(find, o.values()) if r), "")
+        if isinstance(o, list):
+            return next((r for r in map(find, o) if r), "")
+        return ""
+    ds = find(js).lower()
+    if p.returncode != 0 or js.get("error"):
+        state = "unknown" if "unknown" in ds else "failed"
+    else:
+        state = "unknown" if (not ds or "unknown" in ds) else ("failed" if "fail" in ds else "sent")
+    return state == "sent", state, out[-400:]
+
+
+_me_jira = {}
+
+
+def me_jira():
+    """我在 Jira 上的显示名（判断哪些评论是我写的）"""
+    if not _me_jira:
+        try:
+            js = autorun.jira_call("GET", "/rest/api/2/myself")
+            _me_jira["names"] = {js.get("displayName") or "", me_name()}
+        except Exception:
+            return {me_name()}
+    return _me_jira["names"]
+
+
+def promise_api(op, body):
+    pid = body.get("id") or ""
+    if op == "add":
+        ok, msg = promises.add_manual(str(body.get("what") or "").strip(), str(body.get("to") or "").strip(),
+                                      str(body.get("due") or "").strip(), "in" if body.get("dir") == "in" else "out")
+        return ok, {"ok": ok, "msg": msg}
+    if op == "nudge":
+        ok, msg = promises.nudge(pid, str(body.get("text") or "").strip() or None)
+        return ok, {"ok": ok, "msg": msg}
+    if op == "ai":       # 交给 AI 自主执行：带上当时的对话
+        it = promises.S["items"].get(pid)
+        if not it or not it.get("project"):
+            return False, {"ok": False, "msg": "这条承诺识别不出项目，请用「手动派活」"}
+        pre, post = promises.context_of({"when": it["when"], "conversation_id": it["conv"]}) if it.get("conv") else ([], [])
+        prompt = (f"我在钉钉「{it['chat']}」答应了 {it['to']}：{it['what']}。\n我当时说：{it['text']}\n"
+                  + (f"对方的原话：{it['quoted']}\n" if it.get("quoted") else "")
+                  + "前后的对话：\n" + promises.fmt_msgs(pre + post) + "\n\n请在项目里完成这件事；做不了或信息不够就在 questions 里说明。")
+        ok, res = auto_api("start_manual", {"project": it["project"], "title": f"兑现承诺：{it['what']}（{it['to']}）", "prompt": prompt})
+        if ok:
+            with promises.lock:
+                it["task"] = res.get("id")
+                promises.save()
+        return ok, res
+    ok, msg = promises.act(pid, op, body.get("minutes"))
+    return ok, {"ok": ok, "msg": msg}
+
+
+def repo_path_of(project):
+    for r in data.get("repos", []):
+        if project and r.get("project") == project:
+            return r["path"]
+    if project:
+        for root in (CFG.get("repo_roots") or []):
+            cand = os.path.join(root, project)
+            if os.path.isdir(cand):
+                return cand
+    return ROOT
+
+
+ME_NAME = ""
+
+
+def me_name():
+    global ME_NAME
+    if not ME_NAME:
+        ME_NAME = refine._me[0] if refine._me else ""
+    return ME_NAME or "陈德怀"
+
+
+def my_projects():
+    """唯一的项目列表：projects.json 里的项目 + 手动添加的 − 删除的（顶部标签和周报共用）"""
+    st = load_json(STATE, {})
+    hidden = set(st.get("hidden_projects", []))
+    names = [p["name"] for p in CFG["projects"]] + st.get("extra_projects", [])
+    return [n for n in dict.fromkeys(names) if n not in hidden]
+
+WEEKLY_CFG = {**weekly.DEFAULT_CFG, **CFG.get("weekly", {})}
+WEEKLY_ST = weekly.load_state([])
+
+
+def start_agent(ids):
+    """ids：同一会话的待处理消息 id，第一个是主消息"""
+    global ME_NAME
+    with lock:
+        reqs = {r["message_id"]: r for r in data.get("requirements", [])}
+    items = [reqs[i] for i in ids if i in reqs]
+    if not items:
+        return False, "找不到这条需求"
+    lead = items[0]
+    if not ME_NAME:
+        try:
+            out = dws_json(["auth", "status"]) or {}
+            ME_NAME = out.get("user_name", "") if isinstance(out, dict) else ""
+        except Exception:
+            pass
+    project = lead.get("project") or ""
+    ok = agent.run_agent(lead["message_id"], lead, items[1:20], project, repo_path_of(project), ME_NAME)
+    return ok, "已开始分析" if ok else "正在分析中"
+
+
+def handle_agent(ids):
+    """在桌面版 Claude 新建会话草稿处理需求（预填上下文，用户点发送后开始）"""
+    with lock:
+        reqs = {r["message_id"]: r for r in data.get("requirements", [])}
+    items = [reqs[i] for i in ids if i in reqs]
+    if not items:
+        return False, "找不到这条需求"
+    lead = items[0]
+    project = lead.get("project") or ""
+    ok = agent.handle_in_terminal(lead, items[1:20], project, repo_path_of(project), me_name())
+    return ok, "已在桌面版 Claude 打开草稿，确认后点发送" if ok else "打开桌面版 Claude 失败"
+
+
+def handle_jira(key):
+    """Jira 工单一键交给桌面版 Claude 处理（新建草稿，用户点发送）"""
+    with lock:
+        J = data.get("jira") or {}
+        pool = [i for k in ("mine", "fresh_active", "qa") for i in (J.get(k) or [])]
+    issue = next((i for i in pool if i.get("key") == key), None)
+    if not issue:
+        return False, "找不到这个工单"
+    project = issue.get("mapped_project") or ""
+    ok = agent.handle_jira(issue, project, repo_path_of(project), me_name())
+    return ok, "已在桌面版 Claude 打开草稿，确认后点发送" if ok else "打开桌面版 Claude 失败"
+
+
+def reply_items(ids):
+    with lock:
+        reqs = {r["message_id"]: r for r in data.get("requirements", [])}
+    items = [reqs[i] for i in ids if i in reqs]
+    missing = [i for i in ids if i not in reqs]
+    if missing:       # 不在需求列表里的消息（如资源到达）从原始消息里找
+        found = {e["message_id"]: e for e in recent_messages(60 * 24 * 3) if e["message_id"] in missing}
+        items += [found[i] for i in missing if i in found]
+    order = {m: n for n, m in enumerate(ids)}
+    return sorted(items, key=lambda r: order.get(r["message_id"], 99))
+
+
+def recent_messages(minutes):
+    """最近 minutes 分钟的原始消息（全部会话），带项目归属"""
+    since = (datetime.now() - timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")
+    out = []
+    if not os.path.exists(EVENTS):
+        return out
+    with open(EVENTS, encoding="utf-8") as f:
+        lines = f.readlines()[-6000:]
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        when = (e.get("create_time") or e.get("t") or "")[:19]
+        if when < since:
+            continue
+        e.update(when=when, clean_content=clean_req_content(e.get("content") or ""),
+                 project=project_of(e.get("chat"), e.get("content")))
+        out.append(e)
+    return out
+
+
+def build_folder(project):
+    with lock:
+        return next((b.get("folder") for b in data.get("builds", []) if b.get("project") == project and b.get("folder")), "")
+
+
+def chat_text(e):
+    """消息所在会话前 3 小时的讨论原文（找分支名用）"""
+    since = (datetime.strptime(e["when"][:19], "%Y-%m-%d %H:%M:%S") - timedelta(hours=3)).strftime("%Y-%m-%d %H:%M:%S")
+    msgs, _ = chat_transcript(e.get("conversation_id"), since, 200, e["when"][:19])
+    return transcript_text(msgs)
+
+
+def reply_api(action, body):
+    """需求闭环：处理完后回原群引用原消息 @ 提需求的人"""
+    items = reply_items(body.get("ids") or [])
+    if not items:
+        return False, {"ok": False, "msg": "找不到这条需求"}
+    lead = items[0]
+    me = [n for n in (refine._me or [me_name()]) if n]
+    if action == "prepare":
+        try:
+            info = reply.prepare(items, me)
+        except Exception as ex:
+            return False, {"ok": False, "msg": f"查询发送人失败：{ex!r}"}
+        ai = lead.get("ai") or {}
+        a = {**ai, **(ai.get("merged") or {})}
+        info["template"] = f"已处理：{a.get('title') or '（简述改动）'}。" + "（分支/提交/包：待补充）请拉最新验证一下。"
+        info["prev"] = load_json(STATE, {}).get("replies", {}).get(lead["message_id"])
+        info.update(ok=True)
+        return True, info
+    if action == "draft":
+        project = lead.get("project") or ""
+        run_res = (agent.snapshot_runs().get(lead["message_id"]) or {}).get("result") or ""
+        ai = lead.get("ai") or {}
+        ok, text, note = reply.draft(items, {**ai, **(ai.get("merged") or {})}, run_res, project, repo_path_of(project), me[0])
+        return ok, {"ok": ok, "text": text if ok else "", "note": note, "msg": "" if ok else text}
+    # send
+    content = str(body.get("content") or "").strip()
+    if not content:
+        return False, {"ok": False, "msg": "回复内容为空"}
+    st = load_json(STATE, {"handled": {}})
+    prev = st.get("replies", {}).get(lead["message_id"])
+    if prev and prev.get("status") in ("delivered", "unknown") and not body.get("force") and not body.get("dry_run"):
+        return False, {"ok": False, "dup": True, "prev": prev,
+                       "msg": "这条需求已经回复过" + ("（回执未知，请先去群里核对是否已送达）" if prev.get("status") == "unknown" else "")}
+    at = [a for a in (body.get("at") or []) if a.get("id")]
+    target = body.get("target") or lead["message_id"]
+    ok, status, detail = reply.send(target, content, at, bool(body.get("direct")), bool(body.get("dry_run")))
+    if status == "dry_run":
+        return True, {"ok": True, "status": status, "detail": detail}
+    if ok:
+        st = load_json(STATE, {"handled": {}})
+        st.setdefault("replies", {})[lead["message_id"]] = {
+            "at": datetime.now().strftime("%m-%d %H:%M"), "content": content, "status": status,
+            "to": [a.get("name") for a in at], "chat": lead.get("chat"), "detail": detail[:300]}
+        if body.get("mark_done", True):
+            apply_handled_state(st, [i["message_id"] for i in items], True)
+        save_json(STATE, st)
+        collect_messages()
+    msg = {"delivered": "已发送", "unknown": "已提交，但回执状态未知：请去群里核对，不要重发"}.get(status, detail)
+    return ok, {"ok": ok, "status": status, "msg": msg}
+
+
+# ---------- 自主执行引擎 ----------
+
+# 归属校验：自主执行只处理明确指派给我的事（手动点按钮也一样），别人的需求一律不碰
+MY_BUILD_NAMES = ("dehuai", "陈德怀", "德怀")
+
+
+def req_assigned(items):
+    """钉钉需求：AI 判定执行人是我，且至少一条消息明确指向我（单聊 / @我 / 点名 / 引用我）。
+    「我负责项目的换界面消息」这条展示例外不算指派"""
+    ai_ok = any((i.get("ai") or {}).get("is_req") or i.get("override") is True for i in items)
+    return ai_ok and any(refine.addressed_to_me(i) for i in items)
+
+
+def jira_assigned(key):
+    with lock:
+        return any(i.get("key") == key for i in (data.get("jira") or {}).get("mine") or [])
+
+
+def build_assigned(b):
+    names = [n.lower() for n in MY_BUILD_NAMES + tuple(refine._me or ())]
+    return any(n in (b.get("by") or "").lower() for n in names)
+
+
+def msg_assigned(e):
+    return refine.addressed_to_me(e)
+
+
+def ownership(data_snapshot):
+    """给前端：哪些需求组 / Jira / 构建是指派给我的"""
+    groups = {}
+    for r in data_snapshot.get("requirements", []):
+        groups.setdefault(r.get("req_root") or r["message_id"], []).append(r)
+    return {"req": [k for k, v in groups.items() if req_assigned(v)],
+            "jira": [i["key"] for i in (data_snapshot.get("jira") or {}).get("mine") or []],
+            "build": sorted({b["key"] for b in data_snapshot.get("builds", []) if build_assigned(b)})}
+
+def chat_transcript(conversation_id, since=None, n=60, until=None):
+    """某个会话的全部消息（不只是命中需求的），用于判断讨论是否结束、给 Claude 看完整讨论。
+    返回 (消息列表, 最后活跃时间)；since 为 'YYYY-mm-dd HH:MM:SS'"""
+    out, last = [], ""
+    if not conversation_id or not os.path.exists(EVENTS):
+        return out, last
+    with open(EVENTS, encoding="utf-8") as f:
+        lines = f.readlines()[-8000:]
+    for line in lines:
+        if conversation_id not in line:
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if e.get("conversation_id") != conversation_id:
+            continue
+        when = (e.get("create_time") or e.get("t") or "")[:19]
+        last = max(last, when)
+        if (since and when < since) or (until and when > until):
+            continue
+        out.append({"when": when, "sender": e.get("sender") or "", "message_id": e.get("message_id"),
+                    "content": clean_req_content(e.get("content") or "")[:800]})
+    if len(out) > n:      # 太长时保留开头（需求怎么提出的）和结尾（最新结论），砍中间
+        head = n // 3
+        out = out[:head] + [{"when": out[head]["when"], "sender": "", "message_id": None,
+                             "content": f"……（中间省略 {len(out) - n} 条）……"}] + out[-(n - head):]
+    return out, last
+
+
+def transcript_text(msgs):
+    return "\n".join(f'[{m["when"][5:16]}] {m["sender"]}：{m["content"]}' for m in msgs)
+
+
+def req_discussion(items):
+    """需求所在会话从第一条需求消息前 2 小时到现在的讨论原文"""
+    whens = [r.get("when") or "" for r in items if r.get("when")]
+    if not whens:
+        return chat_transcript(items[0].get("conversation_id"), None, 100)
+    fmt = "%Y-%m-%d %H:%M:%S"
+    since = (datetime.strptime(min(whens), fmt) - timedelta(hours=2)).strftime(fmt)
+    until = (datetime.strptime(max(whens), fmt) + timedelta(hours=3)).strftime(fmt)
+    msgs, _ = chat_transcript(items[0].get("conversation_id"), since, 100, until)
+    _, last = chat_transcript(items[0].get("conversation_id"), max(whens), 1)   # 会话最后活跃时间（判断讨论是否还在继续）
+    return msgs, last
+
+
+def req_ctx(root, items):
+    """把一组需求消息（同一需求）组装成自主执行上下文"""
+    items = sorted(items, key=lambda r: r.get("when") or "")
+    lead = next((r for r in items if r["message_id"] == root), items[-1])
+    project = lead.get("project") or ""
+    cwd = repo_path_of(project)
+    prompt = agent.build_handle_prompt(lead, [i for i in items if i is not lead][:20], project, cwd, me_name())
+    prompt = prompt.replace("先简要说明你的理解和计划，涉及删除资源、推送、出包、发消息等不可逆操作前先问我。",
+                            "这是后台无人值守执行，没有人会回答你的提问，按下方硬性规则处理。")
+    msgs, _ = req_discussion(items)
+    if msgs:
+        prompt += ("\n\n群里围绕这个需求的完整讨论（按时间顺序，含没被判成需求的消息；以最后的结论为准，"
+                   "前面被否定的方案不要做）：\n" + transcript_text(msgs))
+    a = lead.get("ai") or {}
+    a = {**a, **(a.get("merged") or {})}
+    ids = [lead["message_id"]] + [i["message_id"] for i in items if i is not lead]
+    return {"title": a.get("title") or (lead.get("clean_content") or lead.get("content") or "")[:60],
+            "project": project, "repo": cwd, "context": prompt, "meta": {"ids": ids, "chat": lead.get("chat"), "conversation_id": lead.get("conversation_id")}}
+
+
+def jira_ctx(key, items):
+    i = items[0]
+    project = i.get("mapped_project") or ""
+    cwd = repo_path_of(project)
+    prompt = f"""请处理这个 Jira 工单：{i.get('url')}
+
+我是{me_name()}（Unity 手游项目的程序负责人）。先用 jira MCP（mcp__jira__jira_get_issue / jira_get_issue_images）拉取工单详情和附图，
+判断信息是否充分；充分就在当前代码目录里定位并修复，不充分就在 questions 里列出需要提单人补充的信息。
+
+工单：{i.get('key')}  {i.get('summary') or ''}
+状态 / 优先级：{i.get('status') or ''} / {i.get('priority') or ''}
+提单人：{i.get('reporter') or ''}    更新：{i.get('updated') or ''}
+项目：{project or '未识别'}
+"""
+    return {"title": f"{key} {i.get('summary') or ''}", "project": project, "repo": cwd, "context": prompt,
+            "meta": {"url": i.get("url"), "reporter": i.get("reporter")}}
+
+
+def auto_reply_send(ids, text):
+    """引擎回群：查发送人 → 引用原消息 @ 提需求的人"""
+    ok, info = reply_api("prepare", {"ids": ids})
+    if not ok:
+        return False, info.get("msg") or "查询失败"
+    ok, res = reply_api("send", {"ids": ids, "content": text, "at": info.get("at") or [], "target": info.get("target"),
+                                 "direct": info.get("direct"), "mark_done": True})
+    return ok, res.get("msg") or res.get("status") or ""
+
+
+def auto_api(action, body):
+    tid = body.get("id") or ""
+    if action == "selftest_start":    # 联调：在临时仓库建一条「自动派的活」，走开工确认流程
+        repo = body.get("repo") or ""
+        ok, msg, ntid = autorun.create_task("manual", "selftest-" + str(int(time.time())), "【测试】开工确认联调：README 加一行", "autotest",
+                                            repo, "在 README.md 末尾加一行「开工确认联调」，提交即可。", {}, auto=True)
+        return ok, {"ok": ok, "msg": msg, "id": ntid}
+    if action in ("start_go", "start_no"):
+        note = str(body.get("text") or "").strip()
+        ok, msg = autorun.confirm_start(tid, action == "start_go", note)
+        if ok:
+            t = autorun.S["tasks"].get(tid) or {}
+            c = t.get("start_card") or {}
+            if c.get("biz") and not c.get("used"):
+                c["used"] = "s_go" if action == "start_go" else "s_no"
+                threading.Thread(target=cardapprove.update, args=({"card": c}, cardapprove.picked(c["used"]) + "（在电脑上点的）" + (f"（意见：{note[:80]}）" if note else "") + "\n" + ("✅ " if action == "start_go" else "⚪ ") + msg),
+                                 kwargs={"pick": c["used"]}, daemon=True).start()
+        return ok, {"ok": ok, "msg": msg}
+    if action == "start_reopen":
+        ok, msg, ntid = reopen.start_any(body.get("eid") or "")
+        return ok, {"ok": ok, "msg": msg, "id": ntid}
+    if action == "dismiss_reopen":
+        ok, msg = reopen.dismiss(body.get("eid") or "")
+        return ok, {"ok": ok, "msg": msg}
+    if action == "start_req":
+        ids = body.get("ids") or []
+        with lock:
+            reqs = {r["message_id"]: r for r in data.get("requirements", [])}
+        items = [reqs[i] for i in ids if i in reqs]
+        if not items:
+            return False, {"ok": False, "msg": "找不到这条需求"}
+        root = items[0].get("req_root") or items[0]["message_id"]
+        with lock:
+            group = [r for r in data.get("requirements", []) if (r.get("req_root") or r["message_id"]) == root] or items
+        if not req_assigned(group):
+            autorun.ledger("-", "not_mine", True, f"拒绝：需求不是指派给我的（{items[0].get('chat')}）")
+            return False, {"ok": False, "msg": "这条需求不是明确指派给你的（没有 @你 / 点名 / 引用你，或 AI 判定执行人不是你），自主执行不处理别人的需求"}
+        if not body.get("force"):
+            _, last = req_discussion(items)
+            mins = autorun.minutes_since(last)
+            if mins is not None and mins < autorun.S["settings"]["settle_min"]:
+                return False, {"ok": False, "warn": True,
+                               "msg": f"「{items[0].get('chat')}」{mins:.0f} 分钟前还有新消息，讨论可能还没结束。确定现在就派活？"}
+        spec = req_ctx(root, items)
+        ok, msg, tid = autorun.create_task("req", root, spec["title"], spec["project"], spec["repo"], spec["context"], spec["meta"])
+        return ok, {"ok": ok, "msg": msg, "id": tid}
+    if action == "start_jira":
+        key = body.get("key") or ""
+        with lock:
+            J = data.get("jira") or {}
+            pool = [i for k in ("mine", "fresh_active", "qa") for i in (J.get(k) or [])]
+        issue = next((i for i in pool if i.get("key") == key), None)
+        if not issue:
+            return False, {"ok": False, "msg": "找不到这个工单"}
+        if not jira_assigned(key):
+            autorun.ledger("-", "not_mine", True, f"拒绝：{key} 经办人不是我（{issue.get('assignee')}）")
+            return False, {"ok": False, "msg": f"{key} 当前经办人是 {issue.get('assignee') or '别人'}，不是你，自主执行不处理"}
+        spec = jira_ctx(key, [issue])
+        ok, msg, tid = autorun.create_task("jira", key, spec["title"], spec["project"], spec["repo"], spec["context"], spec["meta"])
+        return ok, {"ok": ok, "msg": msg, "id": tid}
+    if action == "start_build":
+        key, num = body.get("key") or "", str(body.get("number") or "")
+        with lock:
+            b = next((x for x in data.get("builds", []) if x.get("key") == key), None)
+        if not b:
+            return False, {"ok": False, "msg": "找不到这个构建任务"}
+        b = {**b, "number": num or b.get("number")}
+        if not build_assigned(b):
+            autorun.ledger("-", "not_mine", True, f"拒绝：{key} 是 {b.get('by')} 触发的")
+            return False, {"ok": False, "msg": f"这次构建是 {b.get('by') or '别人'} 触发的，不是你，自主执行不处理"}
+        project = b.get("project") or ""
+        ok, msg, tid = autorun.create_build_task(b, project, repo_path_of(project))
+        return ok, {"ok": ok, "msg": msg, "id": tid}
+    if action == "rules_save":
+        rules.save(body.get("project") or "", body.get("text") or "")
+        autorun.ledger("-", "rule_edit", True, f"{body.get('project')}：手动编辑规则")
+        return True, {"ok": True, "msg": "规则已保存，下次派活生效"}
+    if action == "start_res":
+        project = body.get("project") or ""
+        ok, msg, tid = autorun.create_res_task(project, repo_path_of(project), None, body.get("branch") or "")
+        return ok, {"ok": ok, "msg": msg, "id": tid}
+    if action == "start_manual":
+        repo = body.get("repo") or repo_path_of(body.get("project") or "")
+        ok, msg, tid = autorun.create_task("manual", f"manual-{time.time():.0f}", body.get("title") or "手动任务",
+                                           body.get("project") or os.path.basename(repo), repo, body.get("prompt") or "")
+        return ok, {"ok": ok, "msg": msg, "id": tid}
+    if action == "settings":
+        return True, {"ok": True, "settings": autorun.update_settings(body.get("patch") or {})}
+    if action == "wait_go":
+        ok, msg = autorun.waiting_go(body.get("root") or "")
+        return ok, {"ok": ok, "msg": msg}
+    if action == "wait_drop":
+        ok, msg = autorun.waiting_drop(body.get("root") or "")
+        return ok, {"ok": ok, "msg": msg}
+    if action == "feedback":
+        ok, msg = autorun.feedback(tid, str(body.get("text") or "").strip() or "请再检查一遍")
+    elif action == "apply":
+        ok, msg = autorun.apply(tid, body.get("actions") or {}, body.get("reply_text"), body.get("jira_text"))
+    elif action == "reject":
+        ok, msg = autorun.reject(tid, str(body.get("reason") or ""))
+    elif action == "cancel":
+        ok, msg = autorun.cancel(tid)
+    elif action == "stop_all":
+        ok, msg = autorun.stop_all()
+    elif action == "takeover":
+        ok, msg = autorun.takeover(tid)
+    else:
+        return False, {"ok": False, "msg": "未知操作"}
+    return ok, {"ok": ok, "msg": msg}
+
+
+def snapshot():
+    with lock:
+        return dict(data)
+
+
+def data_ready():
+    m = data.get("meta", {})
+    keys = ["requirements", "builds", "repos"] + (["jira"] if jira_token() else [])
+    return all(m.get(k) or data.get("errors", {}).get(k) for k in keys)
+
+
+def monitor_alive():
+    pidf = os.path.join(ROOT, "logs", "monitor.pid")
+    try:
+        pid = int(open(pidf).read().strip())
+        os.kill(pid, 0)
+        return True
+    except Exception:
+        return False
+
+
+def build_digest_text(kind):
+    p_out = promises.payload("out")
+    p_in = promises.payload("in")
+    out_items = [{**i, "overdue": promises.minutes_to(i["due"]) < 0} for i in (p_out.get("open") or [])]
+    in_items = [{**i, "overdue": promises.minutes_to(i["due"]) < 0} for i in (p_in.get("open") or [])]
+    return extras.build_digest(
+        kind, snapshot(), autorun.payload(),
+        out_items, in_items,
+        reopen.payload().get("items") or [],
+        feeds.payload(allowed_projects=my_projects()), health.payload(),
+        allowed_projects=my_projects(),
+    )
+
+
+def prepare_task_media(t):
+    ids = (t.get("meta") or {}).get("ids") or []
+    if not ids:
+        return []
+    with lock:
+        reqs = [r for r in (data.get("requirements") or []) if r.get("message_id") in ids]
+    return media.download_for_messages(reqs, max_items=4)
+
+
+def main():
+    agent.load_runs()
+    for fn in (messages_loop, jira_loop, repos_loop, releases_loop, dws_loop):
+        threading.Thread(target=fn, daemon=True).start()
+    refine.PROJECTS = my_projects
+    refine.PROJECT_OF = project_of
+    threading.Thread(target=refine.loop, daemon=True).start()
+    threading.Thread(target=weekly.sync_loop, args=(WEEKLY_CFG,), daemon=True).start()
+    threading.Thread(target=agent.notify_loop, args=(snapshot, monitor_alive, data_ready), daemon=True).start()
+    threading.Thread(target=feeds.loop, args=(project_of, agent.notify, my_projects), daemon=True).start()
+    threading.Thread(target=health.loop, args=(monitor_alive, cardapprove.state, CFG["jira_base"], jira_token, CFG.get("repo_roots") or [], agent.notify), daemon=True).start()
+    threading.Thread(target=extras.loop, args=(feeds.payload, lambda: data.get("build_groups") or [], build_digest_text, agent.notify), daemon=True).start()
+    autorun.init(snapshot=snapshot, repo_path_of=repo_path_of, me_name=me_name, jira_token=jira_token,
+                 jira_base=CFG["jira_base"], reply_send=auto_reply_send, root=ROOT,
+                 build_req_ctx=req_ctx, build_jira_ctx=jira_ctx, req_discussion=req_discussion,
+                 transcript_text=transcript_text, recent_messages=recent_messages, build_folder=build_folder,
+                 chat_text=chat_text, req_assigned=req_assigned, jira_assigned=jira_assigned,
+                 build_assigned=build_assigned, msg_assigned=msg_assigned)
+    autorun.HOOKS["prepare_media"] = prepare_task_media
+    cardapprove.start()
+    reopen.init(me_name=me_name, me_jira=me_jira, recent_messages=recent_messages, snapshot=lambda: data,
+                jira_assigned=jira_assigned, build_jira_ctx=jira_ctx)
+    autorun.HOOKS["judge_rework"] = reopen.judge_req
+    autorun.HOOKS["send_start_card"] = cardapprove.send_start_card
+    promises.init(me_name=me_name, recent_messages=recent_messages, chat_transcript=chat_transcript,
+                  ledger=autorun.ledger, send_card=cardapprove.send_promise,
+                  send_wait_card=cardapprove.send_wait_card, send_nudge=send_nudge)
+    srv = ThreadingHTTPServer(("127.0.0.1", CFG["port"]), Handler)
+    print(f"监控后台已启动：http://127.0.0.1:{CFG['port']}", flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

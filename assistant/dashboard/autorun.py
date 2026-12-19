@@ -1,0 +1,1469 @@
+"""AI 自主执行引擎（由 server.py 调用）
+
+流程：派活（手动按钮 / 自动接单）→ 排队 → 在独立 git worktree 的新分支里跑 `claude -p` 动手改并提交
+     → 产出待审卡片（总结、diff、待确认问题、回群草稿）→ 按授权级别执行后续动作：
+       合并到本地基线分支 → 推送 → Jira 评论并流转「已解决」/ 回群引用原消息 @ 提需求的人
+     打回：带意见 `claude -p --resume` 在同一 worktree 接着改；放弃：删 worktree 和分支。
+
+授权级别（settings.levels，每个动作单独设）：
+  L1 自动：Claude 干完（结论 done 且有提交）就自动执行，事后通知
+  L2 确认：待审卡片里默认勾选，点「通过」才执行
+  L3 禁用：引擎永远不做（提审、正式发版、证书不在引擎能力范围内，始终人工）
+
+安全边界：
+  - Claude 只能编辑 worktree 内的文件（Edit/Write 规则限定为 worktree 绝对路径），
+    Bash 只放行只读命令和本地 git 提交，push / reset --hard / 发消息 / 写 Jira 一律不给；
+  - 外部动作（合并、推送、Jira、回群）全部由引擎在授权后执行，并写入审计流水 autorun_ledger.jsonl；
+  - 总开关 paused；每日预算 daily_budget（美元，按 claude 返回的 total_cost_usd 累计）。
+"""
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import threading
+import time
+import urllib.parse
+import urllib.request
+from datetime import datetime
+
+import agent
+import jenkins
+import resrelay
+import rules
+import compilecheck
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+STATE_FILE = os.path.join(HERE, "autorun.json")
+LEDGER = os.path.join(HERE, "autorun_ledger.jsonl")
+DIFF_DIR = os.path.join(HERE, "autorun_diffs")
+WT_ROOT = "/Volumes/Work/.claude-auto"     # worktree 放在同一块盘上
+BRANCH_PREFIX = "claude/auto-"
+
+ACTIONS = ["merge", "push", "jira", "reply", "rebuild"]
+ACTION_NAMES = {"merge": "合并到本地基线分支", "push": "推送到远端", "jira": "Jira 评论并流转已解决",
+                "reply": "回群引用原消息 @ 提需求的人",
+                "rebuild": "用原参数重新触发 Jenkins 构建"}
+DEFAULT_SETTINGS = {
+    "paused": False,
+    "auto_req": False,          # AI 确认的新需求自动派活
+    "auto_jira": False,         # 新的待我处理 Jira 自动派活
+    "projects": [],             # 自动派活的项目白名单（手动派活不受限）
+    "levels": {"merge": "L2", "push": "L2", "jira": "L2", "reply": "L2", "rebuild": "L2"},
+    "auto_build": False,        # 新的构建失败自动诊断（环境问题出重试卡片，代码问题派修复任务）
+    "build_only_mine": True,    # 只处理我触发的构建
+    "auto_reopen": True,
+    "start_confirm": {"req": True, "jira": True, "build": True, "res": True, "reopen": True},   # 自动派的活开工前要我在钉钉确认        # QA 打回（Jira 重开 / 已完成需求群里说没改好）自动续做（仍受项目白名单限制）
+    "auto_res": False,          # 群里说资源到了（推到美术库了 / 传了一波资源）自动接力
+    "res_settle_min": 10,
+    "card_approve": True,       # 进入待审时往我的钉钉单聊发审批卡片，手机上点通过 / 打回 / 放弃
+    "compile_check": True,      # 改完先编译（Roslyn 重编改动的程序集），失败自动让 Claude 修
+    "compile_fix_rounds": 2,    # 编译失败时最多自动修几轮       # 美术库这么多分钟没有新提交，才认为这一波推完了
+    "max_parallel": 1,
+    "daily_budget": 20.0,
+    "timeout_min": 40,
+    "model": "",
+    "settle_min": 15,           # 自动派活前，需求所在会话需安静这么久（分钟）
+    "ready_check": True,        # 安静后再让 AI 判断需求是否已定稿、信息是否足够
+    "follow_updates": True,     # 派活后同一需求有追加消息时，自动带上新消息让 Claude 续改
+}
+ACTIVE = ("diagnosing", "awaiting", "queued", "running", "review", "applying")
+CATS = {"req": "钉钉新需求", "jira": "新 Jira 单", "build": "构建失败自愈", "res": "资源到达接力", "reopen": "QA 打回续做"}
+
+
+def cat_of(t):
+    return "reopen" if (t.get("meta") or {}).get("reopen") else t["source"]
+
+
+def needs_confirm(t):
+    """自动派的活：该类别授权为「需确认」时，先发钉钉卡片，你点确认后才开工"""
+    return bool(t.get("auto")) and S["settings"].get("start_confirm", {}).get(cat_of(t), True)
+
+
+def enqueue(t):
+    """进入排队；需确认的先挂起为 awaiting 并发确认卡片（调用方持有 lock）"""
+    if needs_confirm(t) and not t.get("start_ok"):
+        t["status"] = "awaiting"
+        t["await_since"] = now()
+        threading.Thread(target=_ask_start, args=(t["id"],), daemon=True).start()
+    else:
+        t["status"] = "queued"
+
+
+def _ask_start(tid):
+    time.sleep(0.5)
+    t = S["tasks"].get(tid)
+    ledger(tid, "await_confirm", True, f"{CATS.get(cat_of(t), cat_of(t))}：等你在钉钉确认开工")
+    agent.notify("Claude - 等你确认开工", t["title"][:40], f"{CATS.get(cat_of(t), '')} · {t.get('project') or ''}，钉钉里点「确认开工」后才执行",
+                 f"Claude 请确认：{t.get('project') or ''}有一个{CATS.get(cat_of(t), '自主任务')}等你确认开工")
+    if HOOKS.get("send_start_card"):
+        HOOKS["send_start_card"](t)
+
+
+def confirm_start(tid, go, note=""):
+    """note：你的意见。确认时追加进上下文（优先级最高），不做时记为理由并提炼项目规则"""
+    note = (note or "").strip()
+    with lock:
+        t = S["tasks"].get(tid)
+        if not t or t["status"] != "awaiting":
+            return False, "这条已经不在等待确认了"
+        if go:
+            t["start_ok"] = now()
+            if note:
+                t["start_note"] = note
+                t["context"] += f"\n\n## 开工前我的补充意见（以此为准，和上面冲突时听这里的）\n{note}\n"
+            t["status"] = "queued"
+        else:
+            t.update(status="cancelled", finished=now(), error="你没有同意开工" + (f"：{note}" if note else ""), start_note=note)
+        save()
+    ledger(tid, "start_confirm" if go else "start_reject", True, t["title"][:60] + (f"｜意见：{note[:100]}" if note else ""))
+    if note and not go and t.get("project"):
+        learn_from(t, "不做（拒绝开工）的理由", note)
+    if go:
+        return True, "已确认，开始排队执行" + ("，你的意见已带给 Claude" if note else "")
+    return True, "已取消，不会执行" + ("，理由已记下" if note else "")
+
+lock = threading.RLock()
+S = {"settings": dict(DEFAULT_SETTINGS), "tasks": {}, "baseline": {}, "waiting": {}}
+procs = {}       # task id -> Popen
+HOOKS = {}       # server 注入：snapshot, repo_path_of, me_name, jira_token, jira_base, reply_send, root
+
+
+# ---------- 存取 ----------
+
+def load():
+    global S
+    try:
+        with open(STATE_FILE, encoding="utf-8") as f:
+            S = json.load(f)
+    except Exception:
+        pass
+    st = dict(DEFAULT_SETTINGS)
+    st.update(S.get("settings") or {})
+    st["levels"] = {**DEFAULT_SETTINGS["levels"], **(st.get("levels") or {})}
+    st["start_confirm"] = {**DEFAULT_SETTINGS["start_confirm"], **(st.get("start_confirm") or {})}
+    S["settings"] = st
+    S.setdefault("tasks", {})
+    S.setdefault("baseline", {})
+    S.setdefault("waiting", {})
+    for t in S["tasks"].values():
+        if t.get("status") in ("running", "applying"):
+            t["status"], t["error"] = "error", "后台重启，执行被中断（worktree 保留，可打回让它继续）"
+
+
+def save():
+    with lock:
+        tmp = STATE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(S, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, STATE_FILE)
+
+
+def ledger(task_id, action, ok, detail=""):
+    rec = {"t": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "task": task_id, "action": action, "ok": ok,
+           "detail": str(detail)[:500]}
+    with open(LEDGER, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    with lock:
+        t = S["tasks"].get(task_id)
+        if t is not None:
+            t.setdefault("log", []).append(rec)
+
+
+def minutes_since(ts):
+    """ts: 'YYYY-mm-dd HH:MM:SS' → 距今分钟数；空返回 None"""
+    try:
+        return (datetime.now() - datetime.strptime(ts[:19], "%Y-%m-%d %H:%M:%S")).total_seconds() / 60
+    except Exception:
+        return None
+
+
+def now():
+    return datetime.now().strftime("%m-%d %H:%M:%S")
+
+
+def empty_tokens():
+    return {"input": 0, "output": 0, "cache_create": 0, "cache_read": 0, "total": 0}
+
+
+def extract_tokens(res):
+    """从 claude -p --output-format json 结果提取 Token 统计（优先 usage，回退 modelUsage）。"""
+    if not isinstance(res, dict):
+        return empty_tokens()
+    u = res.get("usage")
+    inp = out_t = cc = cr = 0
+    if isinstance(u, dict):
+        inp = int(u.get("input_tokens") or 0)
+        out_t = int(u.get("output_tokens") or 0)
+        cc = int(u.get("cache_creation_input_tokens") or 0)
+        cr = int(u.get("cache_read_input_tokens") or 0)
+    mu = res.get("modelUsage")
+    if (inp + out_t + cc + cr) == 0 and isinstance(mu, dict):
+        for v in mu.values():
+            if not isinstance(v, dict):
+                continue
+            inp += int(v.get("inputTokens") or v.get("input_tokens") or 0)
+            out_t += int(v.get("outputTokens") or v.get("output_tokens") or 0)
+            cc += int(v.get("cacheCreationInputTokens") or v.get("cache_creation_input_tokens") or 0)
+            cr += int(v.get("cacheReadInputTokens") or v.get("cache_read_input_tokens") or 0)
+    return {
+        "input": inp,
+        "output": out_t,
+        "cache_create": cc,
+        "cache_read": cr,
+        "total": inp + out_t + cc + cr,
+    }
+
+
+def add_tokens(dst, src):
+    if not isinstance(src, dict):
+        return dst
+    for k in ("input", "output", "cache_create", "cache_read"):
+        dst[k] = int(dst.get(k) or 0) + int(src.get(k) or 0)
+    dst["total"] = dst["input"] + dst["output"] + dst["cache_create"] + dst["cache_read"]
+    return dst
+
+
+def today_cost():
+    d = datetime.now().strftime("%Y-%m-%d")
+    with lock:
+        return sum(c for t in S["tasks"].values() for (day, c) in t.get("costs", []) if day == d)
+
+
+def today_tokens():
+    d = datetime.now().strftime("%Y-%m-%d")
+    tot = empty_tokens()
+    with lock:
+        for t in S["tasks"].values():
+            for entry in t.get("tokens", []):
+                if isinstance(entry, (list, tuple)) and len(entry) >= 2 and entry[0] == d:
+                    add_tokens(tot, entry[1])
+    return tot
+
+
+def payload():
+    with lock:
+        tasks = sorted(S["tasks"].values(), key=lambda t: t.get("created_ts", 0), reverse=True)[:60]
+        today = datetime.now().strftime("%Y-%m-%d")
+        led = []
+        try:
+            with open(LEDGER, encoding="utf-8") as f:
+                for line in f.readlines()[-300:]:
+                    r = json.loads(line)
+                    if r["t"].startswith(today):
+                        led.append(r)
+        except Exception:
+            pass
+        tasks = [{k: v for k, v in t.items() if k != "context"} for t in tasks]
+        waiting = sorted(S["waiting"].values(), key=lambda w: w.get("first_seen", ""), reverse=True)
+        return {"settings": S["settings"], "tasks": json.loads(json.dumps(tasks)), "waiting": json.loads(json.dumps(waiting)), "today_cost": round(today_cost(), 3),
+                "today_tokens": today_tokens(), "ledger_today": led[-80:], "action_names": ACTION_NAMES}
+
+
+def update_settings(patch):
+    with lock:
+        st = S["settings"]
+        for k, v in patch.items():
+            if k == "levels" and isinstance(v, dict):
+                for a, lv in v.items():
+                    if a in ACTIONS and lv in ("L1", "L2", "L3"):
+                        st["levels"][a] = lv
+            elif k == "start_confirm":
+                st.setdefault("start_confirm", {})
+                for c, on in (v or {}).items():
+                    if c in CATS:
+                        st["start_confirm"][c] = bool(on)
+            elif k == "compile_fix_rounds":
+                st[k] = max(0, min(5, int(v)))
+            elif k in ("ready_check", "follow_updates", "build_only_mine", "compile_check", "card_approve", "auto_reopen"):
+                st[k] = bool(v)
+            elif k == "res_settle_min":
+                st[k] = max(0, min(240, int(v)))
+            elif k == "settle_min":
+                st[k] = max(0, min(240, int(v)))
+            elif k in ("paused", "auto_req", "auto_jira", "auto_build", "auto_res"):
+                st[k] = bool(v)
+                if k in ("auto_req", "auto_jira", "auto_build", "auto_res") and v:   # 打开自动派活时只认之后出现的新单
+                    S["baseline"][k] = None
+            elif k == "projects":
+                st[k] = [str(x) for x in v or []]
+            elif k == "max_parallel":
+                st[k] = max(1, min(3, int(v)))
+            elif k in ("daily_budget",):
+                st[k] = max(0.0, float(v))
+            elif k == "timeout_min":
+                st[k] = max(5, min(180, int(v)))
+            elif k == "model":
+                st[k] = str(v or "")
+        save()
+    ledger("-", "settings", True, json.dumps(patch, ensure_ascii=False))
+    return S["settings"]
+
+
+# ---------- git ----------
+
+def git(args, cwd, timeout=120, env=None):
+    p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=timeout,
+                       env={**os.environ, **(env or {})}, stdin=subprocess.DEVNULL)
+    return p.returncode == 0, (p.stdout + p.stderr).strip()
+
+
+def is_git_repo(path):
+    return bool(path) and os.path.isdir(path) and git(["rev-parse", "--git-dir"], path)[0]
+
+
+def cleanup_worktree(t):
+    repo, wt, br = t.get("repo"), t.get("worktree"), t.get("branch")
+    if repo and wt and os.path.isdir(wt):
+        git(["worktree", "remove", "--force", wt], repo)
+        if os.path.isdir(wt):
+            shutil.rmtree(wt, ignore_errors=True)
+        git(["worktree", "prune"], repo)
+    if repo and br:
+        git(["branch", "-D", br], repo)
+
+
+# ---------- 派活 ----------
+
+def create_task(source, ref, title, project, repo, context, meta=None, auto=False):
+    """source: req / jira / manual；ref: 需求根消息 id / Jira key / 自定义；context: 交给 Claude 的需求上下文"""
+    root = HOOKS.get("root")
+    if not is_git_repo(repo) or (root and os.path.abspath(repo) == os.path.abspath(root)):
+        return False, f"项目「{project or '未识别'}」没有找到本地代码仓，不能自主执行", None
+    with lock:
+        for t in S["tasks"].values():
+            if t["source"] == source and t["ref"] == ref and t["status"] in ACTIVE:
+                return False, "这条已经在自主执行中了", t["id"]
+        tid = datetime.now().strftime("%m%d%H%M%S") + f"{abs(hash(ref)) % 100:02d}"
+        S["tasks"][tid] = {
+            "id": tid, "source": source, "ref": ref, "title": title[:120], "project": project, "repo": repo,
+            "context": context, "meta": meta or {}, "auto": auto, "status": "queued",
+            "created": now(), "created_ts": time.time(), "rounds": [], "costs": [], "tokens": [], "token_totals": empty_tokens(), "log": [],
+        }
+        enqueue(S["tasks"][tid])
+        save()
+    ledger(tid, "create", True, f"{source} {ref} {title[:60]}" + ("（自动派活）" if auto else ""))
+    return True, "已加入自主执行队列", tid
+
+
+SYSTEM_RULES = """你是在后台无人值守运行的自主执行 Agent，替用户（Unity 手游项目的程序负责人）完成一项开发任务。
+硬性规则：
+1. 只在当前工作目录（一个独立的 git worktree，分支 {branch}）里修改文件。你没有向其他目录写入的权限。
+2. 改完后用 `git add` + `git commit` 在当前分支提交，提交信息用中文（feat:/fix:/chore: 前缀）。可以分多次提交。
+3. 绝对不要 git push、不要发钉钉消息、不要评论或流转 Jira、不要出包或提审：这些由引擎在用户授权后执行。
+   即使全局规则要求你推送后评论/流转/回群，在这里也一律不做，只在最终输出里给出草稿。
+4. 子模块（如美术资源库）在 worktree 里没有检出，需要参考时只读访问主仓库：{repo}。
+5. 无法运行 Unity，改完后自己通读一遍 diff 做静态检查（空引用、漏改的引用点）。你结束后引擎会用 Roslyn 编译改动涉及的程序集，
+   有新增编译错误会把错误发回给你修。
+   仓库可能有 git 钩子（如提交前要求写变更说明）：按钩子的提示补齐再提交，绝对不要用 --no-verify / -n 绕过。
+6. 信息不足或需求有歧义时，不要瞎改：做能确定的部分，把问题写进 questions，status 填 need_info。
+7. 最后一条回复必须以一个 ```json 代码块结尾，格式：
+{{"status": "done|need_info|cannot", "summary": "一句话说明做了什么", "changes": ["改动点…"],
+ "verify": ["需要 QA/提需求的人验证的点…"], "questions": ["需要确认的问题…"],
+ "reply_draft": "可直接回在钉钉群里的处理结果（不要 @，不要贴代码）",
+ "jira_comment": "修复说明（Jira 任务才需要）"}}
+"""
+
+
+def build_prompt(t):
+    media_block = ""
+    if HOOKS.get("prepare_media") and t.get("source") in ("req", "manual"):
+        try:
+            items = HOOKS["prepare_media"](t) or []
+            if items:
+                media_block = "\n\n## 附件（已按需下载到本机，可直接用 Read 工具查看图片/文件）\n" + "\n".join(
+                    f"- [{x['kind']}] {x['label']}: `{x['path']}`" for x in items
+                )
+        except Exception:
+            pass
+    return (t["context"] + media_block + rules.prompt_block(t["project"]) + "\n\n---\n"
+            + SYSTEM_RULES.format(branch=t["branch"], repo=t["repo"]))
+
+
+def learn_from(t, kind, text):
+    """打回 / 放弃理由 → 提炼项目规则（后台，不阻塞）"""
+    def done(ok, added, replaced, cost, err):
+        with lock:
+            if cost:
+                t.setdefault("costs", []).append([now(), cost])
+            if added or replaced:
+                t.setdefault("learned", []).extend(added + [f"{n}（替换：{o}）" for o, n in replaced])
+            save()
+        if added or replaced:
+            ledger(t["id"], "rule_learn", True, f"{t['project']}：" + "；".join(added + [n for _, n in replaced]))
+            agent.notify("Claude - 学到新的项目规则", t["project"], "；".join(added + [n for _, n in replaced])[:90], None)
+        elif not ok:
+            ledger(t["id"], "rule_learn", False, err[:200])
+    rules.learn(t["project"], t["title"], t["id"], kind, text, done)
+
+
+def claude_cmd(t, prompt, resume=None):
+    wt = t["worktree"]
+    allowed = ["Read", "Grep", "Glob", "LS", "TodoWrite",
+               f"Edit(//{wt.lstrip('/')}/**)", f"Write(//{wt.lstrip('/')}/**)", f"MultiEdit(//{wt.lstrip('/')}/**)",
+               "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git add:*)",
+               "Bash(git commit:*)", "Bash(git rm:*)", "Bash(git mv:*)", "Bash(git grep:*)", "Bash(git blame:*)",
+               "Bash(ls:*)", "Bash(find:*)", "Bash(grep:*)", "Bash(rg:*)", "Bash(cat:*)", "Bash(head:*)",
+               "Bash(tail:*)", "Bash(wc:*)", "Bash(diff:*)",
+               *[f"Bash(git -C {t['repo']}/Res {c}:*)" for c in ("log", "show", "diff", "ls-tree", "grep", "cat-file", "rev-parse")],
+               "mcp__jira__jira_get_issue", "mcp__jira__jira_get_issue_images", "mcp__jira__jira_search",
+               "mcp__jira__jira_download_attachments"]
+    denied = ["Bash(git commit --no-verify:*)", "Bash(git commit -n:*)", "Bash(git push:*)", "Bash(git reset --hard:*)", "Bash(git checkout:*)", "Bash(git switch:*)",
+              "Bash(git worktree:*)", "Bash(rm -rf:*)", "Bash(dws:*)", "Bash(curl:*)",
+              "mcp__jira__jira_add_comment", "mcp__jira__jira_transition_issue", "mcp__jira__jira_update_issue"]
+    cmd = ["claude", "-p", prompt, "--output-format", "json", "--permission-mode", "default",
+           "--add-dir", t["repo"]]
+    media_dir = os.path.join(HERE, "media_cache")
+    if os.path.isdir(media_dir):
+        cmd += ["--add-dir", media_dir]
+    cmd += ["--allowedTools", *allowed, "--disallowedTools", *denied]
+    if S["settings"].get("model"):
+        cmd += ["--model", S["settings"]["model"]]
+    if resume:
+        cmd += ["--resume", resume]
+    return cmd
+
+
+def parse_final(text):
+    m = None
+    for m in re.finditer(r"```json\s*(\{.*?\})\s*```", text or "", re.S):
+        pass
+    if not m:
+        return {"status": "done", "summary": (text or "").strip().splitlines()[0][:200] if text else ""}
+    try:
+        return json.loads(m.group(1))
+    except ValueError:
+        return {"status": "done", "summary": "（结论 JSON 解析失败，见原文）"}
+
+
+def start_task(tid):
+    with lock:
+        t = S["tasks"][tid]
+        t["status"], t["started"] = "running", now()
+        save()
+    try:
+        if not t.get("worktree"):
+            rb = t["meta"].get("remote_branch")
+            if rb:      # 构建修复：基于构建所用的远端分支的最新提交
+                ok, out = git(["fetch", "origin", rb], t["repo"], timeout=600)
+                if not ok:
+                    raise RuntimeError(f"拉取远端分支 {rb} 失败：" + out[-400:])
+                base, (ok2, sha) = rb, git(["rev-parse", f"origin/{rb}"], t["repo"])
+                ok = True
+            else:
+                ok, base = git(["rev-parse", "--abbrev-ref", "HEAD"], t["repo"])
+                ok2, sha = git(["rev-parse", "HEAD"], t["repo"])
+            if not (ok and ok2):
+                raise RuntimeError("读取基线分支失败：" + base)
+            br = BRANCH_PREFIX + tid
+            wt = os.path.join(WT_ROOT, os.path.basename(t["repo"].rstrip("/")), tid)
+            os.makedirs(os.path.dirname(wt), exist_ok=True)
+            ok, out = git(["worktree", "add", "-b", br, wt, sha], t["repo"], timeout=900,
+                          env={"GIT_LFS_SKIP_SMUDGE": "1"})
+            if not ok:
+                raise RuntimeError("创建 worktree 失败：" + out[-500:])
+            with lock:
+                t.update(base_branch=base, base_sha=sha, branch=br, worktree=wt)
+                save()
+            ledger(tid, "worktree", True, f"{wt} ← {base}@{sha[:8]}")
+            try:     # 主仓库里被 gitignore 的目录软链（生成代码 / 配置导出）复制过来，Claude 才看得到
+                links = compilecheck.mirror_links(t["repo"], wt)
+                if links:
+                    ledger(tid, "mirror_links", True, f"复制 {len(links)} 个被忽略的目录软链：" + "、".join(l.split("/")[-1] for l in links[:8]))
+            except Exception as ex:
+                ledger(tid, "mirror_links", False, ex)
+            if rb and t["source"] == "build":
+                t["context"] += build_commit_ctx(t)
+            if t["source"] == "res":
+                res_bump(t, t["meta"]["res_target"], t["meta"].get("res_summary") or "")
+        run_round(tid, build_prompt(t), None, "首次执行")
+    except Exception as ex:
+        with lock:
+            t["status"], t["error"], t["finished"] = "error", str(ex), now()
+            save()
+        ledger(tid, "start", False, ex)
+        agent.notify("Claude - 自主执行失败", t["title"][:40], str(ex), None, "Basso")
+
+
+def run_round(tid, prompt, resume, label):
+    t = S["tasks"][tid]
+    timeout = S["settings"]["timeout_min"] * 60
+    p = subprocess.Popen(claude_cmd(t, prompt, resume), cwd=t["worktree"], stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True, env=agent.child_env(), stdin=subprocess.DEVNULL,
+                         start_new_session=True)
+    procs[tid] = p
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGTERM)
+        out, err = p.communicate()
+        raise RuntimeError(f"超时（{timeout // 60} 分钟），已终止；worktree 保留，可打回让它继续")
+    finally:
+        procs.pop(tid, None)
+    if t.get("status") == "cancelled":
+        return
+    try:
+        res = json.loads(out)
+    except ValueError:
+        raise RuntimeError(agent.friendly_error((err or out or "无输出").strip()[-800:]))
+    text = res.get("result") or ""
+    cost = res.get("total_cost_usd") or 0
+    tok = extract_tokens(res)
+    day_key = datetime.now().strftime("%Y-%m-%d")
+    final = parse_final(text)
+    # 兜底：没提交的改动由引擎提交
+    commit_leftovers(t)
+    _, stat = git(["diff", "--stat", f"{t['base_sha']}..HEAD"], t["worktree"])
+    _, commits = git(["log", "--oneline", f"{t['base_sha']}..HEAD"], t["worktree"])
+    _, patch = git(["diff", f"{t['base_sha']}..HEAD"], t["worktree"], timeout=60)
+    os.makedirs(DIFF_DIR, exist_ok=True)
+    with open(os.path.join(DIFF_DIR, tid + ".patch"), "w", encoding="utf-8") as f:
+        f.write(patch)
+    with lock:
+        t["session_id"] = res.get("session_id") or t.get("session_id")
+        t["costs"].append([day_key, cost])
+        t.setdefault("tokens", []).append([day_key, tok])
+        t["token_totals"] = add_tokens(dict(t.get("token_totals") or empty_tokens()), tok)
+        t["rounds"].append({"label": label, "at": now(), "text": text[-6000:], "cost": cost,
+                            "tokens": tok, "duration_ms": res.get("duration_ms"), "num_turns": res.get("num_turns"),
+                            "is_error": bool(res.get("is_error"))})
+        t.update(final=final, diff_stat=stat[-3000:], commits=commits[-2000:], diff_size=len(patch),
+                 status="error" if res.get("is_error") else "review", finished=now(), error=None)
+        if res.get("is_error"):
+            t["error"] = agent.friendly_error(text)
+        save()
+    tok_note = f" | {tok['total']} tok (in {tok['input']}/out {tok['output']}/cache {tok['cache_read']+tok['cache_create']})" if tok["total"] else ""
+    ledger(tid, "round", not res.get("is_error"), f"{label}：{final.get('status')} {final.get('summary', '')[:100]}{tok_note}")
+    if t["status"] != "review":
+        agent.notify("Claude - 自主执行失败", t["title"][:40], t.get("error") or "", None, "Basso")
+        return
+    # 改完先编译：有新增编译错误 → 发回给 Claude 修（最多 compile_fix_rounds 轮）
+    if S["settings"].get("compile_check", True) and final.get("status") == "done":
+        with lock:
+            t["status"], t["note"] = "running", "改完先编译：正在编译改动涉及的程序集…"
+            save()
+        try:
+            cres = compilecheck.check(t["repo"], t["worktree"], t["base_sha"])
+        except Exception as ex:
+            cres = {"status": "skip", "summary": f"编译检查出错：{ex!r}"[:300]}
+        with lock:
+            t.pop("note", None)
+            t["compile"] = {k: cres.get(k) for k in ("status", "summary", "new_errors", "seconds")}
+            t["status"] = "cancelled" if t.get("status") == "cancelled" else "review"
+            save()
+        ledger(tid, "compile", cres["status"] != "fail", cres["summary"][:300])
+        if t["status"] == "cancelled":
+            return
+        n = t.get("compile_fixes", 0)
+        if cres["status"] == "fail" and n < S["settings"].get("compile_fix_rounds", 2):
+            with lock:
+                t["compile_fixes"] = n + 1
+                t["status"] = "running"
+                save()
+            return run_round(tid, f"引擎用 Roslyn 编译检查发现，你的改动引入了以下编译错误（只列改动后新增的，"
+                                  f"共 {len(cres.get('new_errors') or [])} 个）：\n{compilecheck.errors_text(cres)}\n\n"
+                                  "请修复并提交。规则不变，最后同样以 ```json 结论块结尾。",
+                             t.get("session_id"), f"编译修复（第 {n + 1} 轮）")
+    if t["source"] == "res" and t["meta"].get("res_pending") and not t.get("applied"):
+        head = t["meta"].pop("res_pending")
+        ledger(tid, "res_update", True, f"执行期间美术库又有新提交 → {head[:9]}，自动续查")
+        res_bump(t, head, "追加资源")
+        threading.Thread(target=feedback, args=(tid, f"执行期间美术库又推了新提交，引擎已把 Res 指针更新到 {head[:9]}，"
+                         "请检查新增部分对程序侧的影响，最后同样以 ```json 结论块结尾。"), kwargs={"raw": True, "label": "追加资源续查"},
+                         daemon=True).start()
+        return
+    if t.get("pending_updates") and S["settings"]["follow_updates"]:
+        ledger(tid, "follow_update", True, f"执行期间需求有 {len(t['pending_updates'])} 条追加消息，自动续改")
+        threading.Thread(target=flush_updates, args=(tid,), daemon=True).start()
+        return
+    has_commit = bool(commits.strip())
+    cfail = (t.get("compile") or {}).get("status") == "fail"
+    say = {"done": "做完了，等你审核" + ("，但编译没过" if cfail else ""), "need_info": "需要你确认问题", "cannot": "处理不了"}.get(final.get("status"), "等你审核")
+    agent.notify("Claude - 自主执行待审核", t["title"][:40],
+                 f"{final.get('summary') or ''}（{len(commits.splitlines())} 个提交）",
+                 f"Claude 请确认：{t.get('project') or ''}任务{say}")
+    # L1 自动动作（严格尊重前置依赖：有提交时，jira / reply / rebuild 必须等合并与推送完成后才能自动执行）
+    runnable, deferred = auto_eligible_actions(t, S["settings"], has_commit, cfail)
+    if cfail and (runnable or deferred):
+        ledger(tid, "auto_apply", False, "编译没通过，L1 自动动作不执行，等你审核")
+    elif final.get("status") == "done" and has_commit:
+        if deferred:
+            ledger(tid, "auto_apply_wait", True,
+                   "L1 暂缓（等待前置合并/推送）：" + "、".join(ACTION_NAMES[a] for a in deferred))
+        if runnable:
+            ledger(tid, "auto_apply", True, "L1 自动执行：" + "、".join(ACTION_NAMES[a] for a in runnable))
+            apply(tid, {a: True for a in runnable}, auto=True)
+
+
+JUNK = (".serena/", ".claude/", ".DS_Store")
+
+
+def commit_leftovers(t):
+    """Claude 漏提交的改动由引擎补提交；工具生成的目录（.serena/ 等）不提交"""
+    wt = t["worktree"]
+    git(["add", "-u"], wt)
+    _, others = git(["ls-files", "--others", "--exclude-standard"], wt)
+    keep = [f for f in others.splitlines() if f and not f.startswith(JUNK) and not f.endswith(".DS_Store")]
+    if keep:
+        git(["add", "--", *keep], wt)
+    ok, staged = git(["diff", "--cached", "--name-only"], wt)
+    if staged.strip():
+        ok, out = git(["commit", "-m", f"chore: Claude 自主执行未提交的改动（{t['title'][:40]}）"], wt)
+        t["commit_blocked"] = None if ok else out[-600:]
+        if not ok:
+            ledger(t["id"], "commit_leftovers", False, "补提交被仓库钩子拦下：" + out[-200:])
+
+
+def recent_auto_rebuilds(key, hours=6):
+    with lock:
+        return sum(1 for ts, k in S.get("rebuilds", []) if k == key and time.time() - ts < hours * 3600)
+
+
+BUILD_RULES = """
+这是一次 Jenkins 构建失败的自动修复。要求：
+- 先根据日志摘录（完整日志可以用 Read / grep 读：{log}）确认根因，再看「上次成功构建 → 本次失败」之间的提交，找出引入问题的提交；
+- 如果根因其实是环境问题（构建机离线、网络/代理/S3 超时、证书、磁盘、License），不要改代码，status 填 cannot，summary 写清楚是什么环境问题、建议谁处理；
+- 远端分支在失败之后如果已经有新提交，先检查是不是已经被人修好了；修好了就不要改，status 填 cannot 并说明；
+- 代码/工程问题：做最小修复并提交（不要顺手重构），summary 写清楚根因和引入它的提交（作者）；
+- reply_draft 写一段可以发到打包群的说明（根因、修复提交、需要谁注意什么）。
+"""
+
+
+def build_commit_ctx(t):
+    m = t["meta"]
+    wt = t["worktree"]
+    parts = []
+    if m.get("ok_sha"):
+        ok, log = git(["log", "--oneline", "--no-merges", f'{m["ok_sha"]}..{m["sha"]}'], wt)
+        parts.append(f'上次成功构建 #{m.get("ok_number")}（{m["ok_sha"][:8]}）→ 本次失败（{m["sha"][:8]}）之间的提交：\n'
+                     + (log[-4000:] if ok and log.strip() else "（取不到，可能上次成功的提交不在这个分支上）"))
+    if m.get("sha") and t.get("base_sha") and t["base_sha"] != m["sha"]:
+        ok, log = git(["log", "--oneline", f'{m["sha"]}..{t["base_sha"]}'], wt)
+        parts.append("失败之后远端分支又有了这些新提交（先检查是否已被修复）：\n" + (log[-3000:] if ok else ""))
+    return "\n\n" + "\n\n".join(parts) + "\n" + BUILD_RULES.format(log=m.get("log_path"))
+
+
+def create_build_task(b, project, repo, auto=False):
+    """构建失败：先诊断（拉日志、摘录根因、分类），环境问题出重试卡片，代码问题派修复任务"""
+    key = f'{b["key"]}#{b["number"]}'
+    with lock:
+        for t in S["tasks"].values():
+            if t["source"] == "build" and t["meta"].get("build_key") == b["key"] and t["status"] in ACTIVE:
+                return False, "这个构建任务已经在处理中", t["id"]
+        tid = datetime.now().strftime("%m%d%H%M%S") + f"{abs(hash(key)) % 100:02d}"
+        S["tasks"][tid] = {
+            "id": tid, "source": "build", "ref": key, "title": f'{b["job"]} #{b["number"]} 构建失败',
+            "project": project, "repo": repo, "context": "", "auto": auto, "status": "diagnosing",
+            "meta": {"build_key": b["key"], "job": b["job"], "number": b["number"], "by": b.get("by")},
+            "created": now(), "created_ts": time.time(), "rounds": [], "costs": [], "log": []}
+        save()
+    ledger(tid, "create", True, f"构建失败 {key}" + ("（自动）" if auto else ""))
+    threading.Thread(target=diagnose_build, args=(tid, b), daemon=True).start()
+    return True, "正在诊断构建失败", tid
+
+
+def diagnose_build(tid, b):
+    t = S["tasks"][tid]
+    m = t["meta"]
+    try:
+        jurl = jenkins.job_url(b)
+        info = jenkins.build_info(jurl, b["number"])
+        text, path = jenkins.fetch_log(jurl, b["number"], b["job"])
+        ex = jenkins.excerpt(text)
+        cat = jenkins.classify(ex)
+        sa = jenkins.success_around(jurl, b["number"])
+        m.update(job_url=jurl, params=info["params"], sha=info["sha"], remote_branch=info["branch"],
+                 ok_sha=sa["ok_sha"], ok_number=sa["ok_number"], later_success=sa["later_success"], log_path=path, stage=ex["stage"], root=ex["root"], category=cat)
+        excerpt_path = path[:-4] + ".excerpt.txt"
+        with open(excerpt_path, "w", encoding="utf-8") as f:
+            f.write(ex["excerpt"])
+        m["excerpt_path"] = excerpt_path
+        ledger(tid, "diagnose", True, f'{jenkins.CAT_NAMES[cat]}｜阶段 {ex["stage"]}｜{ex["root"][:150]}')
+        if t["status"] == "cancelled":
+            return
+        repo_ok = is_git_repo(t["repo"]) and not (HOOKS.get("root") and os.path.abspath(t["repo"]) == os.path.abspath(HOOKS["root"]))
+        later = sa["later_success"]
+        if cat == "env" or not repo_ok or not info["branch"] or later:
+            why = (f"（之后的 #{later} 已构建成功，可能已被修好或重试成功，不再自动修复）" if later and cat != "env"
+                   else "" if cat == "env" else
+                   "（没找到本地代码仓，无法自动修复）" if not repo_ok else "（取不到构建分支，无法自动修复）")
+            with lock:
+                m["diagnose_only"] = True
+                t.update(status="review", finished=now(), final={
+                    "status": "env" if cat == "env" else "cannot",
+                    "summary": f'{jenkins.CAT_NAMES[cat]}{why}：失败阶段「{ex["stage"] or "未知"}」，{ex["root"] or "见日志摘录"}',
+                    "changes": [], "questions": [], "verify": []})
+                save()
+            auto_ok = (S["settings"]["levels"].get("rebuild") == "L1" and cat == "env" and not later
+                       and recent_auto_rebuilds(b["key"]) == 0)
+            agent.notify("Claude - 构建失败诊断", t["title"][:40], t["final"]["summary"][:80],
+                         None if auto_ok else f'Claude 请确认：{b["job"]} 构建失败，是{jenkins.CAT_NAMES[cat]}')
+            if auto_ok:
+                ledger(tid, "auto_apply", True, "L1 自动重试构建（同一任务 6 小时内只自动重试一次）")
+                apply(tid, {"rebuild": True}, auto=True)
+            return
+        with lock:
+            t["context"] = f"""Jenkins 构建失败，请修复。
+任务：{b["job"]} #{b["number"]}（{jurl}/{b["number"]}/）
+构建分支：{info["branch"]}    失败提交：{info["sha"]}    触发人：{b.get("by") or ""}
+构建参数：{json.dumps(info["params"], ensure_ascii=False)}
+规则初判：{jenkins.CAT_NAMES[cat]}；失败阶段：{ex["stage"] or "未知"}
+根因行：{ex["root"] or "（规则没找到，需要你读日志判断）"}
+
+日志摘录（已去掉 Licensing / usbmuxd 等常态噪声）：
+{ex["excerpt"]}
+"""
+            enqueue(t)
+            save()
+    except Exception as ex:
+        with lock:
+            t.update(status="error", error=f"诊断失败：{ex!r}", finished=now())
+            save()
+        ledger(tid, "diagnose", False, ex)
+
+
+RES_RULES = """
+这是一次「美术资源到达」的自动接力。worktree 里已经由引擎提交了 Res 指针更新（美术库子模块没有检出）。
+- 美术库改动只读查看：git -C {repo}/Res log / show / diff / ls-tree / grep（old={old}，new={new}）；不要修改美术库里的任何东西；
+- 检查程序侧要不要跟着改：主仓库代码 / prefab / 配置里引用的被删资源或路径（按 GUID 或路径 grep 主仓库，不含 Res）、
+  新加的物品组 / 关卡 / 多语言 key 程序侧有没有对应的配置或代码、资源目录变化是否影响打包收集（Addressables / 资源清单）；
+- 需要改就在主仓库做最小改动并提交；不需要改就只保留指针提交，status 填 done；
+- 发现美术侧问题（缺图、命名不规范、配置没导出、和竞品相似风险等）写进 questions，并在 reply_draft 里点名需要谁处理；
+- reply_draft：一段回到群里的话，说明资源已接入哪个分支、测试包会出、需要美术/策划验证什么；有问题就说清楚。
+"""
+
+
+def res_bump(t, sha, summary=""):
+    """在 worktree 里把 Res 指针更新到 sha 并提交（不检出子模块）"""
+    wt = t["worktree"]
+    ok, out = git(["update-index", "--cacheinfo", f"160000,{sha},Res"], wt)
+    if not ok:
+        raise RuntimeError("更新 Res 指针失败：" + out[-300:])
+    msg = f'chore({t["meta"]["remote_branch"]}): 更新美术库指针 → {sha[:9]}' + (f"（{summary[:60]}）" if summary else "")
+    ok, out = git(["commit", "-m", msg], wt)
+    if not ok and "nothing to commit" not in out:
+        raise RuntimeError("提交 Res 指针失败：" + out[-300:])
+    with lock:
+        t["meta"]["res_target"] = sha
+        save()
+    ledger(t["id"], "res_bump", True, msg)
+
+
+def create_res_task(project, repo, msg=None, hint="", auto=False):
+    """资源到达接力：msg = 触发消息 {ids, when, chat, sender, content}，手动派活时可为空"""
+    if not resrelay.res_dir(repo):
+        return False, f"项目「{project}」的本地仓库（{repo}）没有 Res 美术库子模块：{resrelay.LAST_ERR.get(repo, '')}", None
+    msg = msg or {}
+    with lock:
+        for t in S["tasks"].values():
+            if t["source"] == "res" and t["project"] == project and t["status"] in ACTIVE:
+                if msg.get("ids"):   # 同一波资源的多条消息并到一个任务
+                    t["meta"]["ids"] = list(dict.fromkeys((t["meta"].get("ids") or []) + msg["ids"]))
+                    save()
+                return False, "这个项目已经有资源接力在进行中（新消息已并入）", t["id"]
+        tid = datetime.now().strftime("%m%d%H%M%S") + f"{abs(hash(project)) % 100:02d}"
+        S["tasks"][tid] = {
+            "id": tid, "source": "res", "ref": f'{project}@{msg.get("when") or now()}',
+            "title": f'{project} 资源到达接力' + (f'（{msg.get("sender")}：{(msg.get("content") or "")[:30]}）' if msg else ""),
+            "project": project, "repo": repo, "context": "", "auto": auto, "status": "diagnosing",
+            "meta": {"ids": msg.get("ids") or [], "chat": msg.get("chat"), "msg_when": msg.get("when"), "hint": hint},
+            "created": now(), "created_ts": time.time(), "rounds": [], "costs": [], "log": []}
+        save()
+    ledger(tid, "create", True, f"资源接力 {project}" + ("（自动）" if auto else ""))
+    threading.Thread(target=diagnose_res, args=(tid,), daemon=True).start()
+    return True, "正在检查美术库", tid
+
+
+def diagnose_res(tid):
+    t = S["tasks"][tid]
+    m, repo = t["meta"], t["repo"]
+    try:
+        ok, out = resrelay.fetch(repo)
+        if not ok:
+            raise RuntimeError("拉取主仓库 / 美术库远端失败：" + out[-300:])
+        br = resrelay.pick_branch(repo, m.get("msg_when") or datetime.now().strftime("%Y-%m-%d %H:%M:%S"), m.get("hint") or "")
+        if not br and t.get("auto"):      # 自动识别的消息但美术库没有新提交：多半是误识别，安静结束
+            with lock:
+                t.update(status="cancelled", closed=now(), note="美术库近 6 小时没有新提交，判为误识别")
+                save()
+            ledger(tid, "res_dismiss", True, "美术库近 6 小时没有新提交，自动结束")
+            return
+        if not br:
+            return res_card(t, "cannot", "最近 6 小时美术库没有任何分支有新提交（且主仓库有同名分支），资源可能还没推上来", blocker=True)
+        m["remote_branch"] = br
+        # 等这一波推完：美术库该分支安静 res_settle_min 分钟
+        for _ in range(48):
+            quiet = minutes_since(resrelay.last_res_commit_time(repo, br))
+            if t["status"] == "cancelled":
+                return
+            if quiet is None or quiet >= S["settings"]["res_settle_min"]:
+                break
+            with lock:
+                t["note"] = f"美术库 {br} {quiet:.0f} 分钟前还有新提交，等这一波推完…"
+                save()
+            time.sleep(150)
+            resrelay.fetch(repo)
+        t.pop("note", None)
+        rep = resrelay.precheck(repo, br)
+        m.update(report=resrelay.report_text(rep), res_target=rep.get("res_head"), res_old=rep.get("pointer"),
+                 res_summary=(rep.get("subjects") or [""])[0] + (f" 等 {rep.get('n_commits')} 个提交" if (rep.get("n_commits") or 0) > 1 else ""))
+        try:
+            folder = HOOKS["build_folder"](t["project"])
+            m["rebuild_jobs"] = resrelay.debug_jobs(jenkins, folder, br) if folder else []
+        except Exception as ex:
+            m["rebuild_jobs"] = []
+            ledger(tid, "jobs", False, ex)
+        ledger(tid, "diagnose", True, m["report"].splitlines()[0])
+        if t["status"] == "cancelled":
+            return
+        if rep.get("blocker"):
+            return res_card(t, "need_info", "资源有问题，先别接：" + "；".join(rep["issues"]), blocker=True,
+                            reply="资源检查没通过，麻烦先处理一下：\n" + "\n".join(f"- {i}" for i in rep["issues"]))
+        if rep.get("synced"):
+            return res_card(t, "done", f"主仓库 {br} 的 Res 指针已经是美术库最新（{(rep.get('res_head') or '')[:9]}），无需接力，可以直接出测试包",
+                            reply=f"资源已经在 {br} 分支上了，测试包出来后请验证一下。")
+        with lock:
+            t["context"] = (f"美术资源到达：项目 {t['project']}，分支 {br}。\n"
+                            + (f"触发消息（{m.get('chat')}）：{t['title']}\n" if m.get("ids") else "")
+                            + "\n引擎预检报告：\n" + m["report"] + "\n"
+                            + RES_RULES.format(repo=repo, old=rep.get("pointer"), new=rep.get("res_head")))
+            enqueue(t)
+            save()
+    except Exception as ex:
+        with lock:
+            t.update(status="error", error=f"资源检查失败：{ex!r}", finished=now())
+            save()
+        ledger(tid, "diagnose", False, ex)
+
+
+def res_card(t, status, summary, blocker=False, reply=""):
+    with lock:
+        t["meta"]["diagnose_only"] = True
+        t.update(status="review", finished=now(), final={"status": status, "summary": summary, "changes": [],
+                                                         "questions": [], "verify": [], "reply_draft": reply})
+        if blocker:
+            t["meta"]["rebuild_jobs"] = []
+        save()
+    agent.notify("Claude - 资源接力", t["title"][:40], summary[:80],
+                 f"Claude 请确认：{t['project']} 的资源{'有问题' if blocker else '检查完了'}")
+
+
+def res_follow():
+    """进行中的资源接力：美术库又有新提交 → 待审中（未执行动作）就更新指针并让 Claude 接着检查，执行中等本轮结束"""
+    for t in list(S["tasks"].values()):
+        if t["source"] != "res" or t["status"] not in ("review", "running") or t["meta"].get("diagnose_only"):
+            continue
+        m = t["meta"]
+        resrelay.fetch(t["repo"])
+        ok, head = resrelay.git(["rev-parse", f'origin/{m["remote_branch"]}'], resrelay.res_dir(t["repo"]))
+        if not ok or head == m.get("res_target") or head == m.get("res_pending"):
+            continue
+        quiet = minutes_since(resrelay.last_res_commit_time(t["repo"], m["remote_branch"]))
+        if quiet is not None and quiet < S["settings"]["res_settle_min"]:
+            continue
+        ok, log = resrelay.git(["log", "--format=%h %an %s", f'{m["res_target"]}..{head}'], resrelay.res_dir(t["repo"]))
+        ledger(t["id"], "res_update", True, f"美术库又有新提交 → {head[:9]}")
+        if t["status"] == "review" and not t.get("applied"):
+            res_bump(t, head, "追加资源")
+            feedback(t["id"], f"美术库在你检查之后又推了新提交，引擎已把 Res 指针更新到 {head[:9]}：\n{log}\n\n"
+                              "请同样检查程序侧影响，最后同样以 ```json 结论块结尾。", raw=True, label="追加资源续查")
+        else:
+            with lock:
+                m["res_pending"] = head
+                save()
+            agent.notify("Claude - 美术库有新提交", t["title"][:40], "执行中，这一轮结束后请留意", None)
+
+
+def required_deps(t, a, has_commit=None):
+    """动作 a 的前置依赖列表。有代码提交的任务，外部通知/关单/重构建必须等代码推送完成。"""
+    if has_commit is None:
+        has_commit = bool((t.get("commits") or "").strip())
+    src = t.get("source")
+    if a == "push":
+        return [] if src in ("build", "res") else ["merge"]
+    if a in ("jira", "reply", "rebuild"):
+        # 纯诊断型（环境构建失败、资源预检阻断）没有本地提交，可直接执行对应动作
+        if (t.get("meta") or {}).get("diagnose_only"):
+            return []
+        if has_commit and applicable(t, "push"):
+            return ["push"]
+    return []
+
+
+def auto_eligible_actions(t, settings, has_commit, cfail=False):
+    """计算 L1 可立即自动执行的动作和被前置依赖暂缓的动作。返回 (runnable, deferred)。"""
+    levels = settings.get("levels") or {}
+    done = t.get("applied") or {}
+    cand = [a for a in ACTIONS if levels.get(a) == "L1" and applicable(t, a) and not done.get(a)]
+    if cfail or not has_commit:
+        return [], cand
+    runnable = []
+    changed = True
+    while changed:
+        changed = False
+        for a in cand:
+            if a in runnable:
+                continue
+            deps = required_deps(t, a, has_commit=has_commit)
+            if all(done.get(d) or d in runnable for d in deps):
+                runnable.append(a)
+                changed = True
+    deferred = [a for a in cand if a not in runnable]
+    return runnable, deferred
+
+
+def applicable(t, a):
+    if t["source"] == "res":
+        m = t["meta"]
+        return ((a == "push" and not m.get("diagnose_only")) or (a == "rebuild" and bool(m.get("rebuild_jobs")))
+                or (a == "reply" and bool(m.get("ids"))))
+    if t["source"] == "build":
+        return a == "rebuild" or (a == "push" and not t["meta"].get("diagnose_only"))
+    if a == "rebuild":
+        return False
+    if a == "jira":
+        return t["source"] == "jira"
+    if a == "reply":
+        return t["source"] == "req"
+    return True
+
+
+# ---------- 审核动作 ----------
+
+def update_prompt(msgs):
+    body = "\n".join(f'[{m.get("when", "")[5:16]}] {m.get("sender", "")}：{m.get("content", "")}' for m in msgs)
+    return ("你开始处理之后，群里围绕这个需求又有了新消息（可能补充、修改甚至推翻了之前的要求）：\n" + body +
+            "\n\n请以最新结论为准，检查已有提交是否还符合要求：需要改就在当前 worktree 里接着改并提交，"
+            "不需要改就说明理由。最后同样以 ```json 结论块结尾（reply_draft 要反映最新结论）。")
+
+
+def flush_updates(tid):
+    with lock:
+        t = S["tasks"].get(tid)
+        msgs = (t or {}).pop("pending_updates", None)
+        save()
+    if t and msgs:
+        feedback(tid, update_prompt(msgs), raw=True, label="需求更新续改")
+
+
+def feedback(tid, text, raw=False, label="打回修改"):
+    with lock:
+        t = S["tasks"].get(tid)
+        if not t or t["status"] not in ("review", "error"):
+            return False, "当前状态不能打回"
+        if not t.get("worktree") or not os.path.isdir(t["worktree"]):
+            return False, "worktree 已不存在"
+        t["status"], t["started"] = "running", now()
+        save()
+    ledger(tid, "feedback", True, text[:300])
+    t["compile_fixes"] = 0
+    if not raw:
+        learn_from(t, "打回修改意见", text)
+
+    def work():
+        try:
+            prompt = text if raw else (f"用户审核后打回，意见如下，请在当前 worktree 里接着改并提交：\n{text}\n\n"
+                                       "规则不变，最后同样以 ```json 结论块结尾。")
+            pend = None if raw else t.pop("pending_updates", None)
+            if pend:
+                prompt = update_prompt(pend) + "\n\n另外，" + prompt
+            if t.get("session_id"):
+                run_round(tid, prompt, t["session_id"], label)
+            else:
+                run_round(tid, build_prompt(t) + "\n\n" + prompt, None, label)
+        except Exception as ex:
+            with lock:
+                t["status"], t["error"], t["finished"] = "error", str(ex), now()
+                save()
+            ledger(tid, "feedback_round", False, ex)
+    threading.Thread(target=work, daemon=True).start()
+    return True, "已打回，Claude 正在接着改"
+
+
+def jira_call(method, path, body=None):
+    token = HOOKS["jira_token"]()
+    req = urllib.request.Request(HOOKS["jira_base"] + path, method=method,
+                                 data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Authorization": f"Bearer {token}", "Accept": "application/json",
+                                          "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        raw = r.read()
+        return json.loads(raw) if raw else {}
+
+
+def apply(tid, actions, reply_text=None, jira_text=None, auto=False):
+    """按顺序执行 merge → push → jira → reply；任一步失败即停止"""
+    with lock:
+        t = S["tasks"].get(tid)
+        if not t or t["status"] not in ("review",):
+            return False, "当前状态不能执行"
+        t["status"] = "applying"
+        save()
+    lv = S["settings"]["levels"]
+    final = t.get("final") or {}
+    steps = [a for a in ACTIONS if actions.get(a) and lv.get(a) != "L3" and applicable(t, a)]
+    done = t.setdefault("applied", {})
+    repo, base = t["repo"], t["base_branch"]
+    try:
+        for a in steps:
+            if done.get(a):
+                continue
+            missing = [d for d in required_deps(t, a) if not done.get(d)]
+            if missing:
+                names = "、".join(ACTION_NAMES[d] for d in missing)
+                raise RuntimeError(f"还没完成前置步骤（{names}），不能执行「{ACTION_NAMES[a]}」")
+            if a == "merge":
+                ok, cur = git(["rev-parse", "--abbrev-ref", "HEAD"], repo)
+                if cur != base:
+                    raise RuntimeError(f"主仓库当前在 {cur}，不是任务基线分支 {base}，请先切回再合并")
+                ok, out = git(["merge", "--ff-only", t["branch"]], repo)
+                if not ok:
+                    ok, out = git(["merge", "--no-ff", "-m", f"合并 Claude 自主任务：{t['title'][:50]}", t["branch"]], repo)
+                    if not ok:
+                        git(["merge", "--abort"], repo)
+                        raise RuntimeError("合并失败（已回滚）：" + out[-400:])
+                ledger(tid, "merge", True, out[-200:])
+            elif a == "push" and t["source"] in ("build", "res"):
+                rb = t["meta"]["remote_branch"]
+                ok, out = git(["push", "origin", f"HEAD:refs/heads/{rb}"], t["worktree"], timeout=300)
+                if not ok:
+                    raise RuntimeError(f"推送到 {rb} 失败（远端有新提交时会拒绝非快进推送，打回让它基于最新再改）：" + out[-400:])
+                _, sha = git(["rev-parse", "--short", "HEAD"], t["worktree"])
+                t["pushed_sha"] = sha
+                ledger(tid, "push", True, f"{rb} @ {sha}")
+            elif a == "rebuild":
+                m = t["meta"]
+                jobs = m.get("rebuild_jobs") or [{"job": m.get("job"), "job_url": m["job_url"], "params": m.get("params") or {}}]
+                for j in jobs:
+                    jenkins.trigger(j["job_url"], j.get("params") or {})
+                    ledger(tid, "rebuild", True, f'{j["job"]}（{json.dumps(j.get("params") or {}, ensure_ascii=False)[:200]}）')
+                with lock:
+                    S.setdefault("rebuilds", []).append([time.time(), m.get("build_key") or t["ref"]])
+            elif a == "push":
+                if not done.get("merge"):
+                    raise RuntimeError("还没合并，不能推送")
+                ok, out = git(["push", "origin", base], repo, timeout=300)
+                if not ok:
+                    raise RuntimeError("推送失败：" + out[-400:])
+                _, sha = git(["rev-parse", "--short", "HEAD"], repo)
+                t["pushed_sha"] = sha
+                ledger(tid, "push", True, f"{base} @ {sha}")
+            elif a == "jira":
+                text = jira_text or final.get("jira_comment") or final.get("summary") or ""
+                if t.get("pushed_sha"):
+                    text += f"\n\n分支 {base}，提交 {t['pushed_sha']}"
+                jira_call("POST", f"/rest/api/2/issue/{t['ref']}/comment", {"body": text})
+                trs = jira_call("GET", f"/rest/api/2/issue/{t['ref']}/transitions").get("transitions", [])
+                tr = next((x for x in trs if re.search(r"已解决|解决|Resolve", x.get("name", ""))), None)
+                if tr:
+                    jira_call("POST", f"/rest/api/2/issue/{t['ref']}/transitions", {"transition": {"id": tr["id"]}})
+                back = (t["meta"].get("reopen") or {}).get("assign_back")
+                if back:        # 返工：解决后指派回打回的人（和手工处理的习惯一致）
+                    try:
+                        jira_call("PUT", f"/rest/api/2/issue/{t['ref']}/assignee", {"name": back})
+                    except Exception as ex:
+                        ledger(tid, "jira_assign", False, f"指派回 {back} 失败：{ex}")
+                ledger(tid, "jira", True, f"评论 + {'流转 ' + tr['name'] if tr else '没找到「已解决」流转'}" + (f" + 指派回 {back}" if back else ""))
+            elif a == "reply":
+                text = reply_text or final.get("reply_draft") or ""
+                if not text.strip():
+                    raise RuntimeError("回群内容为空")
+                ok, msg = HOOKS["reply_send"](t["meta"].get("ids") or [t["ref"]], text)
+                if not ok:
+                    raise RuntimeError("回群失败：" + msg)
+                ledger(tid, "reply", True, msg)
+            done[a] = now()
+            save()
+    except Exception as ex:
+        with lock:
+            t["status"], t["apply_error"] = "review", str(ex)
+            save()
+        ledger(tid, "apply", False, ex)
+        agent.notify("Claude - 自主执行动作失败", t["title"][:40], str(ex), None, "Basso")
+        return False, str(ex)
+    with lock:
+        t["apply_error"] = None
+        finished = done.get("merge") or (t["source"] in ("build", "res") and (done.get("push") or (
+            t["meta"].get("diagnose_only") and (done.get("rebuild") or done.get("reply")))))
+        if finished:
+            t["status"], t["closed"] = "done", now()
+            cleanup_worktree(t)
+        else:
+            t["status"] = "review"
+        save()
+    if auto:
+        agent.notify("Claude - 已自动执行", t["title"][:40], "、".join(ACTION_NAMES[a] for a in steps),
+                     f"Claude 任务完成：{t.get('project') or ''}的任务已自动{ '、'.join(ACTION_NAMES[a] for a in steps)}")
+    return True, "已执行：" + ("、".join(ACTION_NAMES[a] for a in steps) or "无")
+
+
+def reject(tid, reason=""):
+    t0 = S["tasks"].get(tid)
+    if t0 and reason.strip():
+        learn_from(t0, "放弃任务的理由", reason)
+    with lock:
+        t = S["tasks"].get(tid)
+        if not t:
+            return False, "找不到任务"
+        if t["status"] == "running":
+            return cancel(tid)
+        cleanup_worktree(t)
+        t["status"], t["closed"] = "rejected", now()
+        save()
+    ledger(tid, "reject", True, reason[:300])
+    return True, "已放弃，worktree 和分支已删除"
+
+
+def cancel(tid):
+    with lock:
+        t = S["tasks"].get(tid)
+        if not t:
+            return False, "找不到任务"
+        prev = t["status"]
+        t["status"], t["closed"] = "cancelled", now()
+        save()
+    p = procs.get(tid)
+    if p:
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+        except Exception:
+            pass
+    cleanup_worktree(t)
+    ledger(tid, "cancel", True, f"从 {prev} 停止")
+    return True, "已停止并清理"
+
+
+def stop_all():
+    with lock:
+        S["settings"]["paused"] = True
+        ids = [i for i, t in S["tasks"].items() if t["status"] in ("running", "queued")]
+        save()
+    for i in ids:
+        cancel(i)
+    ledger("-", "stop_all", True, f"停止 {len(ids)} 个")
+    return True, f"已暂停引擎并停止 {len(ids)} 个任务"
+
+
+def takeover(tid):
+    t = S["tasks"].get(tid) or {}
+    if not t.get("session_id"):
+        return False, "这个任务还没有会话"
+    ok = agent.open_desktop("claude://resume?" + urllib.parse.urlencode({"session": t["session_id"]}))
+    ledger(tid, "takeover", ok)
+    return ok, "已在桌面版打开会话" if ok else "打开失败"
+
+
+def diff_text(tid):
+    try:
+        with open(os.path.join(DIFF_DIR, tid + ".patch"), encoding="utf-8") as f:
+            return f.read()[:400_000]
+    except Exception:
+        return ""
+
+
+# ---------- 调度 ----------
+
+def scheduler_loop():
+    while True:
+        time.sleep(4)
+        try:
+            st = S["settings"]
+            if st["paused"]:
+                continue
+            with lock:
+                running = sum(1 for t in S["tasks"].values() if t["status"] == "running")
+                queued = sorted((t for t in S["tasks"].values() if t["status"] == "queued"),
+                                key=lambda t: t["created_ts"])
+            if not queued or running >= st["max_parallel"]:
+                continue
+            if st["daily_budget"] and today_cost() >= st["daily_budget"]:
+                continue
+            threading.Thread(target=start_task, args=(queued[0]["id"],), daemon=True).start()
+            time.sleep(2)
+        except Exception as ex:
+            ledger("-", "scheduler", False, ex)
+
+
+def auto_pick_loop(build_req_ctx, build_jira_ctx):
+    """自动接单：只认打开开关之后新出现的需求 / Jira，且项目在白名单里"""
+    while True:
+        time.sleep(30)
+        try:
+            st = S["settings"]
+            if st["paused"]:
+                continue
+            data = HOOKS["snapshot"]()
+            allow = set(st["projects"])
+            groups = {}
+            for r in data.get("requirements", []):
+                if r.get("show") and r.get("ai"):
+                    groups.setdefault(r.get("req_root") or r["message_id"], []).append(r)
+            track_updates(groups)
+            if (data.get("jira") or {}).get("mine") is not None:
+                check_reassigned()
+            groups = {k: v for k, v in groups.items() if not any(r.get("handled") for r in v)
+                      and HOOKS["req_assigned"](v)}      # 只处理明确指派给我的需求
+            if st["auto_req"]:
+                pick(groups, "auto_req", "req", allow, build_req_ctx, wait=True)
+                check_waiting(groups, build_req_ctx)
+            if st["auto_build"]:
+                pool = {}
+                for b in data.get("builds", []):
+                    if b.get("status") == "failure" and b.get("number") and (minutes_since(b.get("time") or "") or 1e9) < 6 * 60:
+                        if not HOOKS["build_assigned"](b):     # 只处理我触发的构建（硬规则，不可关）
+                            continue
+                        pool[f'{b["key"]}#{b["number"]}'] = [b]
+                pick_builds(pool, allow)
+            if st["auto_res"]:
+                pick_res(allow)
+            if time.time() - S.get("_res_follow_at", 0) > 300:
+                S["_res_follow_at"] = time.time()
+                res_follow()
+            if st["auto_jira"]:
+                pool = {i["key"]: [i] for i in (data.get("jira") or {}).get("mine") or []}
+                pick(pool, "auto_jira", "jira", allow, build_jira_ctx)
+        except Exception as ex:
+            ledger("-", "auto_pick", False, ex)
+
+
+def pick(groups, key, source, allow, builder, wait=False):
+    with lock:
+        base = S["baseline"].get(key)
+        if base is None:                       # 首轮只建立基线
+            S["baseline"][key] = list(groups)
+            save()
+            return
+        new = [k for k in groups if k not in base]
+        S["baseline"][key] = list(dict.fromkeys(base + new))[-2000:]
+        save()
+    for k in new:
+        if wait:     # 钉钉需求：先进等待队列，等讨论安静 + 定稿研判通过再派活
+            items = groups[k]
+            proj = next((r.get("project") for r in items if r.get("project")), "")
+            if proj not in allow:
+                continue
+            a = (items[0].get("ai") or {})
+            a = {**a, **(a.get("merged") or {})}
+            with lock:
+                S["waiting"][k] = {"root": k, "project": proj, "chat": items[0].get("chat"),
+                                   "title": a.get("title") or (items[0].get("clean_content") or "")[:60],
+                                   "first_seen": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "state": "settling"}
+                save()
+            ledger("-", "wait", True, f"{proj} {S['waiting'][k]['title'][:50]}：等讨论结束")
+            continue
+        spec = builder(k, groups[k])
+        if not spec or (spec["project"] not in allow):
+            continue
+        if source == "jira" and not HOOKS["jira_assigned"](k):
+            continue
+        create_task(source, k, spec["title"], spec["project"], spec["repo"], spec["context"], spec.get("meta"), auto=True)
+
+
+READY_PROMPT = """你在帮一位 Unity 手游项目的程序负责人判断：钉钉群里的这个需求，讨论是否已经有了结论、信息是否足够让程序直接动手。
+注意：群里经常边讨论边改方案（先说 A，后来说"那就这个吧"改成 B；或者"先过审，关卡先不改"），也可能还在等别人给资源、尺寸、确认。
+
+AI 提炼的需求：{title}
+{summary}
+
+会话「{chat}」的讨论原文（按时间顺序）：
+{transcript}
+
+只输出一个 JSON：{{"ready": true/false, "reason": "一句话理由", "missing": ["还缺什么/还在等谁确认…"], "final": "如果 ready，用一两句话写出最终结论"}}
+判 ready=false 的情况：还有未回答的关键问题、明确说了"等等/我再想想/晚点给你"、需要的资源或数值还没给、最后几条消息还在争论方案。
+"""
+
+
+def pick_res(allow):
+    msgs = HOOKS["recent_messages"](30)
+    me = HOOKS["me_name"]()
+    pool = {}
+    for e in msgs:
+        if not resrelay.is_arrival(e, me) or not HOOKS["msg_assigned"](e):   # 必须是单聊 / @我 / 点名 / 引用我
+            continue
+        pool[e["message_id"]] = [e]
+    with lock:
+        base = S["baseline"].get("auto_res")
+        if base is None:
+            S["baseline"]["auto_res"] = list(pool)
+            save()
+            return
+        new = [k for k in pool if k not in base]
+        S["baseline"]["auto_res"] = list(dict.fromkeys(base + new))[-2000:]
+        save()
+    for k in new:
+        e = pool[k][0]
+        proj = e.get("project") or ""
+        if proj not in allow:
+            ledger("-", "res_skip", True, f"{e.get('chat')}：{e.get('content', '')[:40]}（项目 {proj or '未识别'} 不在白名单）")
+            continue
+        repo = HOOKS["repo_path_of"](proj)
+        hint = resrelay.branch_hint(repo, HOOKS["chat_text"](e)) if resrelay.res_dir(repo) else ""
+        create_res_task(proj, repo, {"ids": [e["message_id"]], "when": e.get("when"), "chat": e.get("chat"),
+                                     "sender": e.get("sender"), "content": e.get("content")}, hint, auto=True)
+
+
+def pick_builds(pool, allow):
+    with lock:
+        base = S["baseline"].get("auto_build")
+        if base is None:
+            S["baseline"]["auto_build"] = list(pool)
+            save()
+            return
+        new = [k for k in pool if k not in base]
+        S["baseline"]["auto_build"] = list(dict.fromkeys(base + new))[-2000:]
+        save()
+    for k in new:
+        b = pool[k][0]
+        proj = b.get("project") or ""
+        if proj in allow:
+            create_build_task(b, proj, HOOKS["repo_path_of"](proj), auto=True)
+
+
+def check_waiting(groups, builder):
+    st = S["settings"]
+    for k, w in list(S["waiting"].items()):
+        items = groups.get(k)
+        if not items:      # 已处理 / 被否决 / 被合并到别的需求
+            with lock:
+                S["waiting"].pop(k, None)
+                save()
+            continue
+        if (minutes_since(w["first_seen"]) or 0) > 48 * 60:
+            with lock:
+                w["state"] = "expired"
+                S["waiting"].pop(k, None)
+                save()
+            ledger("-", "wait_expire", True, f"{w['title'][:50]}：48 小时仍未定稿，不再自动派活")
+            continue
+        msgs, last = HOOKS["req_discussion"](items)
+        last = max([last] + [r.get("when") or "" for r in items])
+        quiet = minutes_since(last)
+        with lock:
+            w["last_activity"] = last
+        if quiet is not None and quiet < st["settle_min"]:
+            with lock:
+                w["state"] = "settling"
+            continue
+        if st["ready_check"]:
+            if w.get("checked_activity") == last:     # 判过「未定稿」且之后没有新消息：继续等
+                continue
+            a = items[0].get("ai") or {}
+            a = {**a, **(a.get("merged") or {})}
+            ok, text, _, _ = agent.call_claude(READY_PROMPT.format(
+                title=a.get("title") or "", summary=a.get("summary") or "", chat=w["chat"],
+                transcript=HOOKS["transcript_text"](msgs)[-12000:]), HOOKS.get("root") or HERE,
+                tools=False, timeout=240, model="sonnet")
+            try:
+                v = json.loads(re.search(r"\{.*\}", text, re.S).group(0)) if ok else None
+            except Exception:
+                v = None
+            with lock:
+                w["checked_activity"] = last
+                if v is None:
+                    w.update(state="check_error", reason=text[:200])
+                    save()
+                    continue
+                w.update(reason=v.get("reason"), missing=v.get("missing") or [], final=v.get("final"))
+                if not v.get("ready"):
+                    w["state"] = "not_ready"
+                    save()
+                    ledger("-", "wait_not_ready", True, f"{w['title'][:40]}：{v.get('reason')}")
+                    continue
+                save()
+        dispatch_waiting(k, items, builder, w.get("final"))
+
+
+def dispatch_waiting(k, items, builder, final=None):
+    if not HOOKS["req_assigned"](items):
+        with lock:
+            S["waiting"].pop(k, None)
+            save()
+        ledger("-", "not_mine", True, f"等待队列里的需求不再是指派给我的，移除：{k}")
+        return False, "不是指派给我的需求"
+    spec = builder(k, items)
+    if final:
+        spec["context"] += "\n\n定稿研判给出的最终结论：" + final
+    ok, msg, tid = create_task("req", k, spec["title"], spec["project"], spec["repo"], spec["context"],
+                               spec.get("meta"), auto=True)
+    with lock:
+        S["waiting"].pop(k, None)
+        save()
+    ledger(tid or "-", "wait_dispatch", ok, msg)
+    return ok, msg
+
+
+def waiting_go(k):
+    """等待队列里的需求：不等了，立即派活"""
+    data = HOOKS["snapshot"]()
+    items = [r for r in data.get("requirements", []) if (r.get("req_root") or r["message_id"]) == k]
+    if not items:
+        return False, "找不到这条需求"
+    w = S["waiting"].get(k) or {}
+    return dispatch_waiting(k, items, HOOKS["build_req_ctx"], w.get("final"))
+
+
+def waiting_drop(k):
+    with lock:
+        w = S["waiting"].pop(k, None)
+        save()
+    ledger("-", "wait_drop", True, (w or {}).get("title", k))
+    return True, "已移出等待队列，不会自动派活"
+
+
+def check_reassigned():
+    """进行中的 Jira 任务被改派给别人：停止执行，不再处理"""
+    for t in list(S["tasks"].values()):
+        if t["source"] == "jira" and t["status"] in ("awaiting", "queued", "running", "review") and not t.get("applied") \
+                and not HOOKS["jira_assigned"](t["ref"]):
+            ledger(t["id"], "not_mine", True, f"{t['ref']} 已改派给别人，停止")
+            cancel(t["id"])
+            agent.notify("Claude - 已停止自主任务", t["title"][:40], "工单已改派给别人，不再处理", None)
+
+
+def track_updates(groups):
+    """进行中的需求任务：同一需求有新的追加消息时——
+       排队中：直接并进上下文；执行中：记下来，本轮结束后自动续改；
+       待审中（还没执行任何动作）：立即自动续改；已执行过动作 / 已完成：只提醒你看。"""
+    st = S["settings"]
+    for t in list(S["tasks"].values()):
+        if t["source"] != "req" or t["status"] not in ACTIVE + ("done",):
+            continue
+        known = set(t["meta"].get("ids") or [])
+        new = [r for r in groups.get(t["ref"]) or [] if r["message_id"] not in known]
+        if not new:
+            continue
+        msgs = [{"when": r.get("when") or "", "sender": r.get("sender") or "", "message_id": r["message_id"],
+                 "content": r.get("clean_content") or r.get("content") or ""} for r in new]
+        lines = "\n".join(f'[{m["when"][5:16]}] {m["sender"]}：{m["content"]}' for m in msgs)
+        with lock:
+            t["meta"]["ids"] = list(known) + [m["message_id"] for m in msgs]
+            t.setdefault("updates", []).extend(msgs)
+            status = t["status"]
+            if status == "queued":
+                t["context"] += "\n\n派活后群里又有追加消息，以最新为准：\n" + lines
+            elif status == "running" or (status == "review" and not t.get("applied")):
+                t.setdefault("pending_updates", []).extend(msgs)
+            save()
+        ledger(t["id"], "req_update", True, f"需求有 {len(msgs)} 条追加消息（{status}）")
+        if status == "review" and not t.get("applied") and st["follow_updates"]:
+            agent.notify("Claude - 需求有更新", t["title"][:40], "带上新消息自动续改", None)
+            threading.Thread(target=flush_updates, args=(t["id"],), daemon=True).start()
+        elif status == "done" and st.get("auto_reopen", True) and HOOKS.get("judge_rework"):
+            threading.Thread(target=HOOKS["judge_rework"], args=(t, msgs), daemon=True).start()
+        elif status in ("review", "applying", "done") or not st["follow_updates"]:
+            agent.notify("Claude - 需求有更新", t["title"][:40],
+                         "已执行过动作 / 已完成，请看一下新消息是否要返工" if (t.get("applied") or status == "done")
+                         else "请在待审卡片里查看新消息",
+                         f"Claude 请确认：{t.get('project') or ''}的需求在群里有更新")
+
+
+def tid_of(t):
+    return t["id"]
+
+
+def init(**hooks):
+    HOOKS.update(hooks)
+    load()
+    threading.Thread(target=scheduler_loop, daemon=True).start()
+    threading.Thread(target=auto_pick_loop, args=(hooks["build_req_ctx"], hooks["build_jira_ctx"]), daemon=True).start()
