@@ -364,87 +364,83 @@ test('assistant-host: runDwsLogin 去掉 --recommend 并在已知报错时提示
   assert.ok(res.error.includes('设备码登录'));
 });
 
-test('assistant-host: loginJiraWithAccount 通过登录会话自动签发 PAT、加密保存并清理临时会话', async () => {
-  let clearedStorage = false;
-  let capturedPatBody = null;
-  const jiraServer = http.createServer((req, res) => {
-    if (req.url === '/rest/api/2/myself') {
-      const auth = req.headers.authorization || '';
-      const cookie = req.headers.cookie || '';
-      if (auth === 'Bearer MINTED_PAT_XYZ' || cookie.includes('JSESSIONID=VALID_SESS')) {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ name: 'lisi', displayName: '李四', emailAddress: 'lisi@example.com' }));
-        return;
-      }
-      res.writeHead(401);
-      res.end('{}');
-      return;
-    }
-    if (req.method === 'POST' && req.url === '/rest/pat/latest/tokens') {
-      let body = '';
-      req.on('data', c => { body += c; });
-      req.on('end', () => {
-        capturedPatBody = JSON.parse(body || '{}');
-        res.writeHead(201, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ id: 9, name: capturedPatBody.name, rawToken: 'MINTED_PAT_XYZ' }));
-      });
-      return;
-    }
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-    res.end('<html><body>login</body></html>');
-  });
-  await new Promise(r => jiraServer.listen(0, '127.0.0.1', r));
-  const jiraBase = `http://127.0.0.1:${jiraServer.address().port}`;
+test('assistant-host: 清除授权后不继承宿主机 env 中的 JIRA/JENKINS Token，且同步清理 profile.json', async () => {
+  const prevJira = process.env.JIRA_API_TOKEN;
+  const prevJenkins = process.env.JENKINS_TOKEN;
+  const prevMcpJenkins = process.env.MCP_JENKINS_API_TOKEN;
+  process.env.JIRA_API_TOKEN = 'INHERITED_SHELL_JIRA_TOKEN';
+  process.env.JENKINS_TOKEN = 'INHERITED_SHELL_JENKINS_TOKEN';
+  process.env.MCP_JENKINS_API_TOKEN = 'INHERITED_MCP_JENKINS_TOKEN';
 
-  class FakeLoginWin extends EventEmitter {
-    constructor(opts) {
-      super();
-      this.opts = opts;
-      this.destroyed = false;
-      this.webContents = Object.assign(new EventEmitter(), {
-        session: {
-          cookies: {
-            get: async () => [{ name: 'JSESSIONID', value: 'VALID_SESS' }]
-          },
-          clearStorageData: async () => { clearedStorage = true; }
-        }
-      });
-    }
-    isDestroyed() { return this.destroyed; }
-    loadURL() {
-      // 模拟用户登录完成跳转回首页
-      setImmediate(() => this.webContents.emit('did-navigate', {}, `${jiraBase}/secure/Dashboard.jspa`));
-      return Promise.resolve();
-    }
-    destroy() { this.destroyed = true; this.emit('closed'); }
-  }
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'csm-ah-envclr-'));
+  const assistantDataDir = path.join(dataDir, 'dingtalk-assistant');
+  fs.mkdirSync(assistantDataDir, { recursive: true });
+  const profileFile = path.join(assistantDataDir, 'profile.json');
+  fs.writeFileSync(profileFile, JSON.stringify({
+    user_name: '张三',
+    user_id: 'u1',
+    corp_id: 'c1',
+    corp_name: '测试公司',
+    dws_authenticated: true,
+    dws_refresh_expires_at: '2027-01-01T00:00:00Z',
+    jira_username: 'zhang.san',
+    jira_display_name: '张三',
+    jira_email: 'zhang.san@example.com'
+  }, null, 2));
 
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'csm-ah-jira-'));
+  const spawnedEnvs = [];
+  const { MockBrowserWindow } = createMockWindowFactory();
   const host = createAssistantHost({
-    BrowserWindow: FakeLoginWin,
+    BrowserWindow: MockBrowserWindow,
     safeStorage: createMockSafeStorage(true),
     dataDir,
     assistantDir: path.join(__dirname, '..', 'assistant'),
+    preferredPort: 59990,
+    readyTimeoutMs: 250,
     shell: { openExternal: () => {} },
     dialog: { showOpenDialog: async () => ({ canceled: true }) },
     Notification: { isSupported: () => false },
+    spawnImpl: (_bin, args, opts) => {
+      spawnedEnvs.push({ args, env: opts && opts.env });
+      const proc = createMockChild();
+      if (args && args.includes('logout')) {
+        setImmediate(() => proc.emit('close', 0));
+      }
+      return proc;
+    },
+    killTreeImpl: proc => proc.kill(),
     log: () => {}
   });
+
   try {
-    const res = await host.loginJiraWithAccount({ jiraBase });
-    assert.strictEqual(res.ok, true);
-    assert.strictEqual(res.user.name, 'lisi');
-    assert.strictEqual(res.user.displayName, '李四');
-    assert.strictEqual(host.getSecret('jira_token'), 'MINTED_PAT_XYZ');
-    assert.strictEqual(host.getSecret('jira_base'), jiraBase);
-    assert.strictEqual(clearedStorage, true);
-    assert.ok(capturedPatBody && String(capturedPatBody.name).startsWith('CSM-Assistant-'));
-    // 确认落盘密文不含明文 PAT
-    const rawSecrets = fs.readFileSync(path.join(dataDir, 'dingtalk-assistant', 'secrets.json'), 'utf8');
-    assert.strictEqual(rawSecrets.includes('MINTED_PAT_XYZ'), false);
+    host.saveSecret('jira_token', 'SAVED_PAT');
+    await host.clearJiraAuth();
+    // openWindow 会调用 spawnImpl 启动 server.py，检查其 env 不含继承的 JIRA/JENKINS Token
+    await host.openWindow({ forceIsolated: true });
+    const srvSpawn = spawnedEnvs.find(s => s.env && s.env.CSM_ASSISTANT_PORT);
+    assert.ok(srvSpawn, '应当尝试启动 server.py');
+    assert.strictEqual(srvSpawn.env.JIRA_API_TOKEN, undefined);
+    assert.strictEqual(srvSpawn.env.JENKINS_TOKEN, undefined);
+    assert.strictEqual(srvSpawn.env.MCP_JENKINS_API_TOKEN, undefined);
+
+    const profAfterJira = JSON.parse(fs.readFileSync(profileFile, 'utf8'));
+    assert.strictEqual(profAfterJira.jira_username, '');
+    assert.strictEqual(profAfterJira.jira_display_name, '');
+    assert.strictEqual(profAfterJira.jira_email, '');
+    assert.strictEqual(profAfterJira.dws_authenticated, true);
+    assert.strictEqual(profAfterJira.user_name, '张三');
+
+    const out = await host.logoutDws();
+    assert.strictEqual(out.ok, true);
+    const profAfterDws = JSON.parse(fs.readFileSync(profileFile, 'utf8'));
+    assert.strictEqual(profAfterDws.dws_authenticated, false);
+    assert.strictEqual(profAfterDws.user_name, '');
+    assert.strictEqual(profAfterDws.user_id, '');
   } finally {
     host.dispose();
-    await new Promise(r => jiraServer.close(r));
+    if (prevJira === undefined) delete process.env.JIRA_API_TOKEN; else process.env.JIRA_API_TOKEN = prevJira;
+    if (prevJenkins === undefined) delete process.env.JENKINS_TOKEN; else process.env.JENKINS_TOKEN = prevJenkins;
+    if (prevMcpJenkins === undefined) delete process.env.MCP_JENKINS_API_TOKEN; else process.env.MCP_JENKINS_API_TOKEN = prevMcpJenkins;
   }
 });
 

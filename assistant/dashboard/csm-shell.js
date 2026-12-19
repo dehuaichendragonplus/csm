@@ -172,7 +172,6 @@
     const jiraBase = (st && st.jira_base) || 'https://jira.dragonplus.vip';
     const safeBase = safeHttpUrl(jiraBase);
     const patUrl = safeBase ? safeHttpUrl(`${safeBase.replace(/\/+$/, '')}/secure/ViewProfile.jspa?selectedTab=com.atlassian.pats.pats-plugin:jira-user-personal-access-tokens`) : '';
-    const profileUrl = safeBase ? safeHttpUrl(`${safeBase.replace(/\/+$/, '')}/secure/ViewProfile.jspa`) : '';
 
     bd.innerHTML = `
       ${hostSt && hostSt.externalDetected ? `<div class="csm-card" style="border-color:rgba(245,158,11,.4)"><div class="csm-row"><span>检测到外部已在运行旧版钉钉私人助手（${esc(hostSt.url || '')}）</span><button class="csm-btn primary" id="csm-switch-isolated">切换独立端口托管</button></div></div>` : ''}
@@ -199,23 +198,16 @@
       </div>
       <div class="csm-card">
         <div class="csm-row"><strong>3. 连接 Jira（可选，用于个人工单跟进）</strong><span class="csm-badge ${st && st.jira_configured ? 'ok' : ''}">${st && st.jira_configured ? '已加密配置' : '未配置'}</span></div>
-        <div class="csm-muted" style="margin-top:6px">直接使用<b>电脑默认浏览器</b>复用已有的 Jira 登录态，无需再输账号密码：点击打开 Token 页 → Create token → 复制 → 回来点「从剪贴板导入」。</div>
+        <div class="csm-muted" style="margin-top:6px">在默认浏览器中打开 Jira 个人令牌页，新建 Personal Access Token 并复制，然后粘贴到下方输入框（仅保存在本机系统加密存储中）。</div>
         <div class="csm-row" style="margin-top:10px;justify-content:flex-start">
-          <input class="csm-input" id="csm-jira-base" value="${esc(jiraBase)}" placeholder="Jira 地址" style="flex:1 1 200px;min-width:160px">
-          ${patUrl ? `<a class="csm-btn primary" href="${esc(patUrl)}" target="_blank" rel="noopener">1. 默认浏览器打开 Jira ↗</a>` : ''}
-          <button class="csm-btn primary" id="csm-jira-clipboard">2. 从剪贴板导入并授权</button>
+          <input class="csm-input" id="csm-jira-base" value="${esc(jiraBase)}" placeholder="Jira 地址" style="flex:1 1 220px;min-width:160px">
+          ${patUrl ? `<a class="csm-btn" href="${esc(patUrl)}" target="_blank" rel="noopener">1. 打开 Jira 令牌页 ↗</a>` : ''}
+        </div>
+        <div class="csm-row" style="margin-top:8px;justify-content:flex-start">
+          <input class="csm-input" id="csm-jira-tok" type="password" placeholder="2. 粘贴新建的 Personal Access Token" style="flex:2 1 220px;min-width:180px">
+          <button class="csm-btn primary" id="csm-jira-save">校验并加密保存</button>
           ${st && st.jira_configured ? '<button class="csm-btn danger" id="csm-jira-clear">清除授权</button>' : ''}
         </div>
-        <details style="margin-top:10px">
-          <summary class="csm-muted" style="cursor:pointer">其他方式：手动粘贴 / 内置窗口登录 / 管理员 OAuth 2.0 说明</summary>
-          <div class="csm-row" style="margin-top:8px;justify-content:flex-start">
-            <input class="csm-input" id="csm-jira-tok" type="password" placeholder="粘贴 Jira Personal Access Token" style="flex:2 1 220px;min-width:180px">
-            <button class="csm-btn" id="csm-jira-save">校验并加密保存</button>
-            <button class="csm-btn" id="csm-jira-login">内置窗口登录自动签发</button>
-            ${profileUrl ? `<a class="csm-btn" href="${esc(profileUrl)}" target="_blank" rel="noopener">个人资料页 ↗</a>` : ''}
-          </div>
-          <div class="csm-muted" style="margin-top:8px">如需像钉钉/Google 一样<b>全自动浏览器点「允许」回调授权</b>，需请 Jira 管理员一次性登记 Application Link（Incoming / External application / Redirect URL: <code>http://127.0.0.1:17322/jira/callback</code> / 权限 Read），拿到 <code>client_id</code> 后即可接入标准 OAuth 2.0。</div>
-        </details>
         <div class="csm-muted" id="csm-jira-msg" style="margin-top:6px"></div>
       </div>
       <div class="csm-card">
@@ -290,19 +282,27 @@
       dwsLogoutBtn.onclick = async () => {
         if (!confirm('确定清除本机钉钉账号授权？（将停止消息监控）')) return;
         dwsLogoutBtn.disabled = true;
+        let ok = true;
         if (bridge && bridge.dwsLogout) {
           const r = await bridge.dwsLogout();
-          if (!r || !r.ok) appendLog(`\n❌ 清除钉钉授权失败：${(r && (r.error || r.output)) || ''}\n`);
+          ok = Boolean(r && r.ok);
+          if (!ok) {
+            appendLog(`\n❌ 清除钉钉授权失败：${(r && (r.error || r.output)) || ''}\n`);
+            dwsLogoutBtn.disabled = false;
+            return;
+          }
         }
         await api('/api/identity', { method: 'POST', body: { clear: 'dws' } }).catch(() => {});
         clearDwsLogSub();
         await renderSetup(bd);
       };
     }
-    const saveJiraTokenValue = async (base, token) => {
+    bd.querySelector('#csm-jira-save').onclick = async () => {
       const msg = bd.querySelector('#csm-jira-msg');
+      const base = bd.querySelector('#csm-jira-base').value.trim();
+      const token = bd.querySelector('#csm-jira-tok').value.trim();
       if (!token) {
-        msg.textContent = '❌ 剪贴板或输入框中没有检测到 Token，请先在默认浏览器中创建并复制。';
+        msg.textContent = '❌ 请先粘贴 Jira Personal Access Token。';
         return;
       }
       msg.textContent = '正在校验…';
@@ -321,57 +321,13 @@
         msg.textContent = r.ok ? `✅ 校验通过：${r.display_name || r.name}（纯浏览器模式请通过环境变量注入保存）` : `❌ ${r.error || '校验失败'}`;
       }
     };
-    const jiraClipBtn = bd.querySelector('#csm-jira-clipboard');
-    if (jiraClipBtn) {
-      jiraClipBtn.onclick = async () => {
-        const base = bd.querySelector('#csm-jira-base').value.trim();
-        let text = '';
-        if (bridge && bridge.readClipboard) {
-          text = await bridge.readClipboard().catch(() => '');
-        } else if (navigator.clipboard && navigator.clipboard.readText) {
-          text = await navigator.clipboard.readText().catch(() => '');
-        }
-        await saveJiraTokenValue(base, String(text || '').trim());
-      };
-    }
-    const jiraLoginBtn = bd.querySelector('#csm-jira-login');
-    if (jiraLoginBtn) {
-      jiraLoginBtn.onclick = async () => {
-        const msg = bd.querySelector('#csm-jira-msg');
-        const base = bd.querySelector('#csm-jira-base').value.trim();
-        if (!bridge || !bridge.jiraLogin) {
-          msg.textContent = '请在 CSM 桌面客户端中使用 Jira 账号登录授权，或展开下方手动粘贴 Token。';
-          return;
-        }
-        jiraLoginBtn.disabled = true;
-        msg.textContent = '已弹出 Jira 登录窗口，请使用你自己的 Jira 账号完成登录…';
-        try {
-          const r = await bridge.jiraLogin({ jiraBase: base });
-          if (r && r.ok) {
-            msg.textContent = `✅ 授权成功并已加密保存：${(r.user && (r.user.displayName || r.user.name)) || ''}`;
-            await api('/api/identity', { method: 'POST', body: { refresh: true } }).catch(() => {});
-            clearDwsLogSub();
-            await renderSetup(bd);
-          } else {
-            msg.textContent = `❌ ${(r && r.error) || 'Jira 授权未完成'}`;
-          }
-        } finally {
-          jiraLoginBtn.disabled = false;
-        }
-      };
-    }
-    bd.querySelector('#csm-jira-save').onclick = async () => {
-      const base = bd.querySelector('#csm-jira-base').value.trim();
-      const token = bd.querySelector('#csm-jira-tok').value.trim();
-      await saveJiraTokenValue(base, token);
-    };
     const clrBtn = bd.querySelector('#csm-jira-clear');
     if (clrBtn) {
       clrBtn.onclick = async () => {
         if (!confirm('确定清除本机 Jira 授权？')) return;
         clrBtn.disabled = true;
-        if (bridge && bridge.clearJira) await bridge.clearJira();
         await api('/api/identity', { method: 'POST', body: { clear: 'jira' } }).catch(() => {});
+        if (bridge && bridge.clearJira) await bridge.clearJira();
         clearDwsLogSub();
         await renderSetup(bd);
       };

@@ -181,6 +181,7 @@ function createAssistantHost({
 }) {
   const assistantDataDir = path.join(dataDir, 'dingtalk-assistant');
   const secretsFile = path.join(assistantDataDir, 'secrets.json');
+  const profileFile = path.join(assistantDataDir, 'profile.json');
   const boundsFile = path.join(assistantDataDir, 'window-bounds.json');
   const serverScript = path.join(assistantDir, 'dashboard', 'server.py');
   const monitorScript = path.join(assistantDir, 'monitor_dws.py');
@@ -198,7 +199,6 @@ function createAssistantHost({
   let secretsCorrupt = false;
   let userStoppedMonitor = false;
   let boundsTimer = null;
-  let jiraLoginWin = null;
 
   function ensureDataDir() {
     fs.mkdirSync(assistantDataDir, { recursive: true });
@@ -265,6 +265,24 @@ function createAssistantHost({
       return { ok: true };
     } catch (err) {
       return { ok: false, error: err && err.message || '清除失败' };
+    }
+  }
+
+  function patchProfileFile(mutator) {
+    try {
+      let prof = {};
+      if (fs.existsSync(profileFile)) {
+        const parsed = JSON.parse(fs.readFileSync(profileFile, 'utf8'));
+        if (parsed && typeof parsed === 'object') prof = parsed;
+      }
+      mutator(prof);
+      ensureDataDir();
+      const tmp = `${profileFile}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(prof, null, 2) + '\n', 'utf8');
+      fs.renameSync(tmp, profileFile);
+      return true;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -347,14 +365,19 @@ function createAssistantHost({
     };
     const jiraTok = getSecret('jira_token');
     if (jiraTok) env.JIRA_API_TOKEN = jiraTok;
+    else delete env.JIRA_API_TOKEN;
     const jiraBase = getSecret('jira_base');
     if (jiraBase) env.JIRA_BASE = jiraBase;
+    else delete env.JIRA_BASE;
     const jenkinsTok = getSecret('jenkins_token');
     if (jenkinsTok) env.JENKINS_TOKEN = jenkinsTok;
+    else { delete env.JENKINS_TOKEN; delete env.MCP_JENKINS_API_TOKEN; }
     const jenkinsUrl = getSecret('jenkins_url');
     if (jenkinsUrl) env.JENKINS_URL = jenkinsUrl;
+    else { delete env.JENKINS_URL; delete env.MCP_JENKINS_URL; }
     const jenkinsUser = getSecret('jenkins_user');
     if (jenkinsUser) env.JENKINS_USER = jenkinsUser;
+    else { delete env.JENKINS_USER; delete env.MCP_JENKINS_USER; }
     return env;
   }
 
@@ -700,13 +723,24 @@ function createAssistantHost({
       proc.stdout && proc.stdout.on('data', d => { output += String(d); });
       proc.stderr && proc.stderr.on('data', d => { output += String(d); });
       proc.on('error', err => resolve({ ok: false, error: err && err.message || 'dws 退出登录失败', output }));
-      proc.on('close', code => resolve({ ok: code === 0, code, output }));
+      proc.on('close', code => {
+        if (code === 0) {
+          patchProfileFile(prof => {
+            for (const k of ['user_name', 'user_id', 'corp_id', 'corp_name', 'dws_refresh_expires_at']) prof[k] = '';
+            prof.dws_authenticated = false;
+          });
+        }
+        resolve({ ok: code === 0, code, output });
+      });
     });
   }
 
   async function clearJiraAuth() {
     clearSecret('jira_token');
     clearSecret('jira_base');
+    patchProfileFile(prof => {
+      for (const k of ['jira_username', 'jira_display_name', 'jira_email']) prof[k] = '';
+    });
     if (serverProc) await restartBackend();
     return { ok: true };
   }
@@ -739,136 +773,6 @@ function createAssistantHost({
     });
   }
 
-  async function loginJiraWithAccount({ jiraBase }) {
-    const rawBase = String(jiraBase || '').trim().replace(/\/+$/, '');
-    let parsedBase;
-    try {
-      parsedBase = new URL(rawBase);
-    } catch (_) {
-      return { ok: false, error: '请输入有效的 Jira 地址' };
-    }
-    if (parsedBase.protocol !== 'http:' && parsedBase.protocol !== 'https:') {
-      return { ok: false, error: 'Jira 地址必须以 http:// 或 https:// 开头' };
-    }
-    const cleanBase = `${parsedBase.protocol}//${parsedBase.host}`;
-    if (jiraLoginWin && !jiraLoginWin.isDestroyed()) {
-      try { jiraLoginWin.focus && jiraLoginWin.focus(); } catch (_) {}
-      return { ok: false, error: 'Jira 登录窗口已打开，请在弹出窗口中完成登录' };
-    }
-
-    return new Promise(resolve => {
-      let settled = false;
-      let minting = false;
-      const parent = childWindow && !childWindow.isDestroyed() ? childWindow : undefined;
-      const win = new BrowserWindow({
-        width: 560,
-        height: 700,
-        minWidth: 420,
-        minHeight: 520,
-        parent,
-        title: '登录 Jira 账号授权',
-        backgroundColor: '#ffffff',
-        show: true,
-        webPreferences: {
-          contextIsolation: true,
-          nodeIntegration: false,
-          sandbox: true,
-          partition: 'jira-login-temp'
-        }
-      });
-      jiraLoginWin = win;
-
-      const ses = win.webContents && win.webContents.session;
-      const cleanupAndResolve = async payload => {
-        if (settled) return;
-        settled = true;
-        if (ses && typeof ses.clearStorageData === 'function') {
-          try { await ses.clearStorageData(); } catch (_) {}
-        }
-        jiraLoginWin = null;
-        if (!win.isDestroyed()) {
-          try { win.destroy(); } catch (_) {}
-        }
-        resolve(payload);
-      };
-
-      const tryMintPat = async () => {
-        if (settled || minting || !ses || !ses.cookies) return;
-        minting = true;
-        try {
-          const cookies = await ses.cookies.get({ url: cleanBase });
-          const cookieHeader = (cookies || []).map(c => `${c.name}=${c.value}`).join('; ');
-          if (!cookieHeader) { minting = false; return; }
-
-          const meResp = await fetch(`${cleanBase}/rest/api/2/myself`, {
-            headers: { Accept: 'application/json', Cookie: cookieHeader },
-            signal: AbortSignal.timeout(8000)
-          });
-          if (!meResp.ok) { minting = false; return; }
-
-          const d = new Date();
-          const pad = n => String(n).padStart(2, '0');
-          const patName = `CSM-Assistant-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
-          const patResp = await fetch(`${cleanBase}/rest/pat/latest/tokens`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Accept: 'application/json',
-              'X-Atlassian-Token': 'no-check',
-              Cookie: cookieHeader
-            },
-            body: JSON.stringify({ name: patName, expirationDuration: 90 }),
-            signal: AbortSignal.timeout(10000)
-          });
-          if (!patResp.ok) {
-            return cleanupAndResolve({
-              ok: false,
-              error: `已检测到登录，但自动创建个人 Token 失败（HTTP ${patResp.status}），请展开下方「手动粘贴 Token」完成授权。`
-            });
-          }
-          const patJson = await patResp.json();
-          const rawToken = String((patJson && (patJson.rawToken || patJson.token)) || '').trim();
-          if (!rawToken) {
-            return cleanupAndResolve({
-              ok: false,
-              error: 'Jira 未返回个人 Token，请展开下方「手动粘贴 Token」完成授权。'
-            });
-          }
-          const saved = await verifyAndSaveJiraToken({ jiraBase: cleanBase, token: rawToken });
-          return cleanupAndResolve(saved);
-        } catch (err) {
-          minting = false;
-          log(`[assistant] jira account login probe error: ${err && err.message}`);
-        }
-      };
-
-      win.webContents.on('did-navigate', (_e, url) => {
-        try {
-          const u = new URL(String(url || ''));
-          if (u.origin === cleanBase && !/\/login\.jsp|\/ForgotLoginDetails/i.test(u.pathname)) {
-            tryMintPat();
-          }
-        } catch (_) { /* ignore */ }
-      });
-      win.webContents.on('did-finish-load', () => {
-        try {
-          const url = typeof win.webContents.getURL === 'function' ? win.webContents.getURL() : '';
-          if (!url) return;
-          const u = new URL(url);
-          if (u.origin === cleanBase && !/\/login\.jsp|\/ForgotLoginDetails/i.test(u.pathname)) {
-            tryMintPat();
-          }
-        } catch (_) { /* ignore */ }
-      });
-      win.on('closed', () => {
-        if (!settled) cleanupAndResolve({ ok: false, cancelled: true, error: '已取消 Jira 登录授权' });
-      });
-      win.loadURL(`${cleanBase}/login.jsp`).catch(err => {
-        cleanupAndResolve({ ok: false, error: `打开 Jira 登录页失败：${err && err.message || '网络错误'}` });
-      });
-    });
-  }
-
   async function verifyAndSaveJiraToken({ jiraBase, token }) {
     const cleanBase = String(jiraBase || '').trim().replace(/\/+$/, '');
     const cleanTok = String(token || '').trim();
@@ -885,6 +789,11 @@ function createAssistantHost({
       const saved = saveSecret('jira_token', cleanTok);
       if (!saved.ok) return saved;
       saveSecret('jira_base', cleanBase);
+      patchProfileFile(prof => {
+        prof.jira_username = user.name || '';
+        prof.jira_display_name = user.displayName || '';
+        prof.jira_email = user.emailAddress || '';
+      });
       if (serverProc) await restartBackend();
       return {
         ok: true,
@@ -928,10 +837,6 @@ function createAssistantHost({
   }
 
   function dispose() {
-    if (jiraLoginWin && !jiraLoginWin.isDestroyed()) {
-      try { jiraLoginWin.destroy(); } catch (_) { /* ignore */ }
-      jiraLoginWin = null;
-    }
     if (dwsLoginProc) { killTreeImpl(dwsLoginProc); dwsLoginProc = null; }
     if (monitorProc) { killTreeImpl(monitorProc); monitorProc = null; }
     if (serverProc) { killTreeImpl(serverProc); serverProc = null; }
@@ -985,7 +890,6 @@ function createAssistantHost({
     getSecret,
     clearSecret,
     verifyAndSaveJiraToken,
-    loginJiraWithAccount,
     pickFolder,
     dispose
   };

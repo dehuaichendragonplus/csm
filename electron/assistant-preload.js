@@ -12,11 +12,9 @@ contextBridge.exposeInMainWorld('assistantBridge', {
   cancelDwsLogin: () => ipcRenderer.invoke('assistant:dws-cancel'),
   dwsLogout: () => ipcRenderer.invoke('assistant:dws-logout'),
   installDws: () => ipcRenderer.invoke('assistant:dws-install'),
-  jiraLogin: (payload) => ipcRenderer.invoke('assistant:jira-login', payload || {}),
   saveJira: (payload) => ipcRenderer.invoke('assistant:jira-save', payload || {}),
   clearJira: () => ipcRenderer.invoke('assistant:jira-clear'),
   clearJenkins: () => ipcRenderer.invoke('assistant:jenkins-clear'),
-  readClipboard: () => ipcRenderer.invoke('assistant:read-clipboard'),
   pickFolder: (startDir) => ipcRenderer.invoke('assistant:pick-folder', startDir),
   getCsmProjects: () => ipcRenderer.invoke('assistant:csm-projects'),
   onDwsLoginOutput: (callback) => {
