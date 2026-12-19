@@ -407,9 +407,13 @@ def _whoami():
         return ""
 
 
+READY = threading.Event()  # 判定结果与「我是谁」已加载：需求列表等它就绪再生成，避免首轮为空又要等下一轮
+
+
 def loop():
     load()
     set_me([_whoami()] + _cfg.get("my_names", []))
+    READY.set()
     notified = set(verdicts.keys())  # 启动前已研判过的不再通知
     first = True
     backoff_until = 0

@@ -1087,11 +1087,26 @@ function renderOverview() {
   if (!reqs.length) {
     $("#reqList").innerHTML = askHtml + `<div class="empty">暂无待处理的指派需求</div>`;
   } else {
+    // 需求 → 最近一次自主任务（按消息 id 关联），用于让「自主」按钮随任务状态变化
+    const reqTask = {};
+    for (const t of ((D.auto || {}).tasks || []).filter(t => t.source === "req")) {
+      for (const mid of [t.ref, ...((t.meta || {}).ids || [])]) {
+        if (mid && (!reqTask[mid] || String(t.created || "") > String(reqTask[mid].created || ""))) reqTask[mid] = t;
+      }
+    }
     $("#reqList").innerHTML = askHtml + reqs.slice(0, 20).map(g => {
       const l = g.lead;
       const ai = l.ai || {};
       const ids = g.items.map(x => x.message_id);
       const isMine = g.items.some(i => mineSet.has(i.message_id));
+      const task = ids.map(i => reqTask[i]).filter(Boolean).sort((a, b) => String(b.created || "").localeCompare(String(a.created || "")))[0];
+      const tActive = task && !["rejected", "cancelled"].includes(task.status);  // 放弃/取消后可以重新派活
+      const [tLbl, tCls] = task ? (STATUS_LABEL[task.status] || [task.status, ""]) : ["", ""];
+      const autoBtn = !isMine ? '' : !tActive
+        ? `<button class="btn sm primary" onclick='startReq(${JSON.stringify(ids)})'>${task ? '重新自主' : '自主'}</button>`
+        : ['review', 'error', 'applied', 'done'].includes(task.status)
+          ? `<button class="btn sm ${task.status === 'review' ? 'primary' : ''}" title="自主任务 ${esc(task.id)}" onclick="openApprove('${esc(task.id)}')">${task.status === 'review' ? '去审核' : '查看结果'}</button>`
+          : `<button class="btn sm" disabled title="自主任务 ${esc(task.id)}：${tLbl}">${tLbl}…</button>`;
       const atts = g.items.flatMap(x => x.attachments || []);
       const mediaHtml = atts.length ? `<div class="media-strip">${atts.slice(0, 4).map(a =>
         `<button class="media-chip" onclick="previewMedia('${esc(a.id)}','${esc(a.source)}','${esc(a.label)}')">${a.kind === 'image' ? '🖼' : '📎'} ${esc(a.label.slice(0, 20))}</button>`
@@ -1100,6 +1115,7 @@ function renderOverview() {
         <div class="row-title">
           ${l.project ? `<span class="tag accent">${esc(l.project)}</span>` : ''}
           ${!isMine ? '<span class="tag">非指派</span>' : ''}
+          ${tActive ? `<span class="tag ${tCls}" title="自主任务 ${esc(task.id)}">自主·${tLbl}</span>` : ''}
           ${ai.priority === 'high' ? '<span class="tag red">高优</span>' : ''}
           ${g.items.some(i => i.ask && i.override == null) ? '<span class="tag amber" title="AI 置信度不高，请确认是不是你的">待确认</span>' : ''}
           <span>${esc(ai.title || (l.clean_content || '').slice(0, 52))}</span>
@@ -1108,7 +1124,7 @@ function renderOverview() {
         ${mediaHtml}
         <div class="row-meta"><span>${esc(l.chat)} · ${esc(l.sender)}</span><span class="mono">${shortTime(g.latest.when)}</span>${ids.length > 1 ? `<span>${ids.length} 条合并</span>` : ''}</div>
       </div><div class="row-acts">
-        ${isMine ? `<button class="btn sm primary" onclick='startReq(${JSON.stringify(ids)})'>自主</button>` : ''}
+        ${autoBtn}
         <button class="btn sm" onclick='handleReq(${JSON.stringify(ids)})'>桌面</button>
         <button class="btn sm ok" onclick='openReply(${JSON.stringify(ids)})'>回复</button>
         <button class="btn sm ghost" title="标记已处理" onclick='markHandled(${JSON.stringify(ids)},true)'>✓</button>

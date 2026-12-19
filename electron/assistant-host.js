@@ -1069,6 +1069,22 @@ function createAssistantHost({
     };
   }
 
+  // App 启动后预热：之前用过助手（已生成工作画像）就在后台先拉起服务和消息监听，
+  // 点开助手窗口时数据已就绪，不用再等 Python 启动和首轮加载
+  async function prewarm() {
+    try {
+      if (!fs.existsSync(path.join(assistantDataDir, 'workprofile.json'))) return { ok: false, skipped: true };
+      const backend = await ensureBackend();
+      if (backend.ok && !backend.externalDetected && !userStoppedMonitor && !monitorProc && isDwsAuthenticated()) {
+        startMonitor().catch(() => {});
+      }
+      return backend;
+    } catch (err) {
+      log(`[assistant] prewarm failed: ${err && err.message}`);
+      return { ok: false };
+    }
+  }
+
   function restoreWidgetIfEnabled() {
     const s = loadWidgetSettingsRaw();
     if (s.enabled) {
@@ -1252,6 +1268,7 @@ function createAssistantHost({
     getWidgetSettings,
     updateWidgetSettings,
     restoreWidgetIfEnabled,
+    prewarm,
     refreshWidgetNow,
     startMonitor,
     stopMonitor,

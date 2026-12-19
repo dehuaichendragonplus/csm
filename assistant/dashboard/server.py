@@ -416,14 +416,26 @@ def group_builds(builds, now_dt=None):
     return groups
 
 
+_backfill = {"builds": load_json(BUILD_CACHE, {}).get("builds", []), "at": 0, "busy": False}
+
+
+def _refresh_backfill():
+    try:
+        _backfill["builds"] = backfill_builds()
+        _backfill["at"] = time.time()
+    finally:
+        _backfill["busy"] = False
+
+
 def messages_loop():
-    backfill = []
-    last_backfill = 0
+    """需求只读本地事件，秒出；打包群回填要调 dws 拉群列表与消息（可能几十秒），放后台，先用上次缓存"""
+    refine.READY.wait(20)
     while True:
         try:
-            if time.time() - last_backfill > 600:
-                backfill = backfill_builds()
-                last_backfill = time.time()
+            if time.time() - _backfill["at"] > 600 and not _backfill["busy"]:
+                _backfill["busy"] = True
+                threading.Thread(target=_refresh_backfill, daemon=True).start()
+            backfill = _backfill["builds"]
             live = collect_messages()
             merged = merge_builds(backfill, live)
             set_part("builds", merged)

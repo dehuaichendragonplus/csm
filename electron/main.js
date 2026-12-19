@@ -195,6 +195,9 @@ function setupAssistantHost() {
     log: (...args) => console.log(...args)
   });
   assistantHost.restoreWidgetIfEnabled();
+  // 稍后再预热，不和主窗口启动抢资源
+  const host = assistantHost;
+  setTimeout(() => { if (assistantHost === host) host.prewarm().catch(() => {}); }, 1500);
 }
 
 ipcMain.handle('assistant:open-window', (_e, opts) => assistantHost ? assistantHost.openWindow(opts || {}) : { ok: false, error: '助手宿主未初始化' });
