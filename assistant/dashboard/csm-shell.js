@@ -81,14 +81,14 @@
     style.textContent = `
       .csm-shell-overlay { position: fixed; inset: 0; background: rgba(6, 10, 18, 0.72); display: flex; align-items: center; justify-content: center; z-index: 9999; backdrop-filter: blur(4px); }
       .csm-shell-overlay.hidden { display: none; }
-      .csm-shell-modal { width: min(940px, calc(100vw - 24px)); max-height: calc(100vh - 32px); background: var(--surface, #11161f); color: var(--ink, #eef2f6); border: 1px solid var(--border-strong, rgba(255,255,255,.14)); border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,.45); }
-      .csm-shell-hd { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 18px; border-bottom: 1px solid var(--border, rgba(255,255,255,.08)); }
+      .csm-shell-modal { width: min(940px, calc(100vw - 24px)); height: min(820px, calc(100vh - 32px)); max-height: calc(100vh - 32px); background: var(--surface, #11161f); color: var(--ink, #eef2f6); border: 1px solid var(--border-strong, rgba(255,255,255,.14)); border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,.45); }
+      .csm-shell-hd { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 18px; border-bottom: 1px solid var(--border, rgba(255,255,255,.08)); flex: 0 0 auto; position: relative; z-index: 2; background: var(--surface, #11161f); }
       .csm-shell-hd h3 { margin: 0; font-size: 15px; }
-      .csm-shell-tabs { display: flex; gap: 6px; padding: 10px 18px 0; border-bottom: 1px solid var(--border, rgba(255,255,255,.08)); overflow-x: auto; white-space: nowrap; scrollbar-width: none; }
+      .csm-shell-tabs { display: flex; gap: 6px; padding: 10px 18px 0; border-bottom: 1px solid var(--border, rgba(255,255,255,.08)); overflow-x: auto; white-space: nowrap; scrollbar-width: none; flex: 0 0 auto; position: relative; z-index: 2; background: var(--surface, #11161f); }
       .csm-shell-tabs::-webkit-scrollbar { display: none; }
       .csm-shell-tab { background: transparent; border: none; border-bottom: 2px solid transparent; color: var(--ink-2, #9aa5b5); padding: 8px 12px; cursor: pointer; font-size: 13px; flex: none; }
       .csm-shell-tab.active { color: var(--accent, #38bdf8); border-bottom-color: var(--accent, #38bdf8); font-weight: 600; }
-      .csm-shell-bd { padding: 16px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; min-width: 0; flex: 1 1 auto; }
+      .csm-shell-bd { padding: 16px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 0; flex: 1 1 auto; }
       .csm-shell-bd > * { flex-shrink: 0; }
       .csm-stack { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
       .csm-card { background: var(--surface-2, #161c27); border: 1px solid var(--border, rgba(255,255,255,.08)); border-radius: 10px; padding: 12px 14px; min-width: 0; flex-shrink: 0; }
