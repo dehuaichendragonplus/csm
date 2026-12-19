@@ -188,11 +188,13 @@ function setupAssistantHost() {
     screen,
     Notification: ElectronNotification,
     safeStorage,
+    appImpl: app,
     dataDir: DATA_DIR,
     assistantDir: resolveAssistantDir(),
     getCsmProjects: getCsmProjectList,
     log: (...args) => console.log(...args)
   });
+  assistantHost.restoreWidgetIfEnabled();
 }
 
 ipcMain.handle('assistant:open-window', (_e, opts) => assistantHost ? assistantHost.openWindow(opts || {}) : { ok: false, error: '助手宿主未初始化' });

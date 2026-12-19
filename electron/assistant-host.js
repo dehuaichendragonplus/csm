@@ -170,6 +170,7 @@ function createAssistantHost({
   screen,
   Notification,
   safeStorage,
+  appImpl = null,
   dataDir,
   assistantDir,
   preferredPort = DEFAULT_PORT,
@@ -1005,7 +1006,7 @@ function createAssistantHost({
   }
 
   function loadWidgetSettingsRaw() {
-    const def = { enabled: false, alwaysOnTop: true, opacity: 0.92, bounds: null };
+    const def = { enabled: false, alwaysOnTop: true, opacity: 0.92, autoStart: false, bounds: null };
     try {
       if (!fs.existsSync(widgetSettingsFile)) return def;
       const parsed = JSON.parse(fs.readFileSync(widgetSettingsFile, 'utf8'));
@@ -1015,6 +1016,7 @@ function createAssistantHost({
         enabled: Boolean(parsed.enabled),
         alwaysOnTop: parsed.alwaysOnTop !== false,
         opacity: Number.isFinite(opacity) ? Math.max(0.5, Math.min(1, opacity)) : 0.92,
+        autoStart: Boolean(parsed.autoStart),
         bounds: (parsed.bounds && Number.isFinite(parsed.bounds.x) && Number.isFinite(parsed.bounds.y))
           ? { x: Math.round(parsed.bounds.x), y: Math.round(parsed.bounds.y), width: 260, height: 126 }
           : null
@@ -1022,6 +1024,31 @@ function createAssistantHost({
     } catch (_) {
       return def;
     }
+  }
+
+  function applyAutoStartSetting(enabled) {
+    if (!appImpl || typeof appImpl.setLoginItemSettings !== 'function') return false;
+    try {
+      const opts = { openAtLogin: Boolean(enabled) };
+      if (process.platform === 'win32') {
+        opts.args = ['--assistant-widget'];
+      }
+      appImpl.setLoginItemSettings(opts);
+      return true;
+    } catch (err) {
+      log(`[assistant] setLoginItemSettings failed: ${err && err.message}`);
+      return false;
+    }
+  }
+
+  function readAutoStartState(fallback) {
+    if (appImpl && typeof appImpl.getLoginItemSettings === 'function') {
+      try {
+        const res = appImpl.getLoginItemSettings(process.platform === 'win32' ? { args: ['--assistant-widget'] } : undefined);
+        if (res && typeof res.openAtLogin === 'boolean') return res.openAtLogin;
+      } catch (_) { /* ignore */ }
+    }
+    return Boolean(fallback);
   }
 
   function saveWidgetSettingsRaw(settings) {
@@ -1033,10 +1060,20 @@ function createAssistantHost({
 
   function getWidgetSettings() {
     const s = loadWidgetSettingsRaw();
+    const autoStartSupported = Boolean(appImpl && typeof appImpl.setLoginItemSettings === 'function');
     return {
       ...s,
+      autoStart: readAutoStartState(s.autoStart),
+      autoStartSupported,
       visible: Boolean(widgetWindow && !widgetWindow.isDestroyed())
     };
+  }
+
+  function restoreWidgetIfEnabled() {
+    const s = loadWidgetSettingsRaw();
+    if (s.enabled) {
+      setWidgetVisible(true);
+    }
   }
 
   function saveWidgetBounds(win, immediate = false) {
@@ -1146,6 +1183,10 @@ function createAssistantHost({
     const cur = loadWidgetSettingsRaw();
     if (typeof patch.enabled === 'boolean') cur.enabled = patch.enabled;
     if (typeof patch.alwaysOnTop === 'boolean') cur.alwaysOnTop = patch.alwaysOnTop;
+    if (typeof patch.autoStart === 'boolean') {
+      cur.autoStart = patch.autoStart;
+      applyAutoStartSetting(patch.autoStart);
+    }
     if (patch.opacity !== undefined) {
       const op = Number(patch.opacity);
       if (Number.isFinite(op)) cur.opacity = Math.max(0.5, Math.min(1, op));
@@ -1210,6 +1251,7 @@ function createAssistantHost({
     getPendingSummary,
     getWidgetSettings,
     updateWidgetSettings,
+    restoreWidgetIfEnabled,
     refreshWidgetNow,
     startMonitor,
     stopMonitor,

@@ -601,15 +601,18 @@
         <div class="csm-row" style="margin-top:12px;justify-content:flex-start;gap:16px">
           <label class="csm-muted"><input type="checkbox" id="csm-widget-enabled" ${widgetCfg && widgetCfg.enabled ? 'checked' : ''} ${widgetCfg ? '' : 'disabled'}> 启用桌面小部件</label>
           <label class="csm-muted"><input type="checkbox" id="csm-widget-top" ${!widgetCfg || widgetCfg.alwaysOnTop !== false ? 'checked' : ''} ${widgetCfg ? '' : 'disabled'}> 窗口置顶</label>
+          <label class="csm-muted"><input type="checkbox" id="csm-widget-autostart" ${widgetCfg && widgetCfg.autoStart ? 'checked' : ''} ${widgetCfg && widgetCfg.autoStartSupported !== false ? '' : 'disabled'}> 开机自启动</label>
           <label class="csm-muted" style="display:flex;align-items:center;gap:6px">透明度
             <input type="range" id="csm-widget-opacity" min="50" max="100" step="5" value="${widgetCfg ? Math.round((widgetCfg.opacity || 0.92) * 100) : 92}" ${widgetCfg ? '' : 'disabled'}>
             <span id="csm-widget-op-val">${widgetCfg ? Math.round((widgetCfg.opacity || 0.92) * 100) : 92}%</span>
           </label>
         </div>
-        ${!widgetCfg ? '<div class="csm-muted" style="margin-top:8px">请在 CSM 桌面客户端中调整桌面小部件设置。</div>' : ''}
+        <div class="csm-muted" style="margin-top:8px">开启「开机自启动」后，登录系统时会自动启动 CSM 并在桌面显示小部件（Windows / Mac 通用）。</div>
+        ${!widgetCfg ? '<div class="csm-muted" style="margin-top:6px">请在 CSM 桌面客户端中调整桌面小部件设置。</div>' : ''}
       </div>`;
     const wEn = bd.querySelector('#csm-widget-enabled');
     const wTop = bd.querySelector('#csm-widget-top');
+    const wAuto = bd.querySelector('#csm-widget-autostart');
     const wOp = bd.querySelector('#csm-widget-opacity');
     const wOpVal = bd.querySelector('#csm-widget-op-val');
     if (wEn && bridge && bridge.setWidgetSettings) {
@@ -621,10 +624,12 @@
             badge.textContent = res.enabled ? '已启用' : '未启用';
             badge.className = `csm-badge${res.enabled ? ' ok' : ''}`;
           }
+          if (wAuto) wAuto.checked = Boolean(res.autoStart);
         }
       };
       wEn.onchange = () => saveW({ enabled: wEn.checked });
       if (wTop) wTop.onchange = () => saveW({ alwaysOnTop: wTop.checked });
+      if (wAuto) wAuto.onchange = () => saveW({ autoStart: wAuto.checked });
       if (wOp) {
         wOp.oninput = () => { if (wOpVal) wOpVal.textContent = `${wOp.value}%`; };
         wOp.onchange = () => saveW({ opacity: Number(wOp.value) / 100 });

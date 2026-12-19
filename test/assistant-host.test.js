@@ -564,12 +564,18 @@ test('assistant-host: runClaudeLogin / logoutClaude 调用 claude auth 子命令
   assert.deepStrictEqual(cmds[1].args, ['auth', 'logout']);
 });
 
-test('assistant-host: widget 设置持久化、透明度钳制与开关控制', () => {
+test('assistant-host: widget 设置持久化、透明度钳制、开机自启与开关控制', () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'csm-ah-wid-'));
   const { MockBrowserWindow, created } = createMockWindowFactory();
+  let loginItemState = { openAtLogin: false };
+  const mockApp = {
+    getLoginItemSettings: () => ({ openAtLogin: loginItemState.openAtLogin }),
+    setLoginItemSettings: opts => { loginItemState = { ...opts }; }
+  };
   const host = createAssistantHost({
     BrowserWindow: MockBrowserWindow,
     safeStorage: createMockSafeStorage(true),
+    appImpl: mockApp,
     dataDir,
     assistantDir: path.join(__dirname, '..', 'assistant'),
     preferredPort: 59991,
@@ -582,16 +588,22 @@ test('assistant-host: widget 设置持久化、透明度钳制与开关控制', 
     const def = host.getWidgetSettings();
     assert.strictEqual(def.enabled, false);
     assert.strictEqual(def.alwaysOnTop, true);
+    assert.strictEqual(def.autoStart, false);
+    assert.strictEqual(def.autoStartSupported, true);
 
-    const on = host.updateWidgetSettings({ enabled: true, alwaysOnTop: false, opacity: 0.2 });
+    const on = host.updateWidgetSettings({ enabled: true, alwaysOnTop: false, autoStart: true, opacity: 0.2 });
     assert.strictEqual(on.enabled, true);
     assert.strictEqual(on.alwaysOnTop, false);
+    assert.strictEqual(on.autoStart, true);
+    assert.strictEqual(loginItemState.openAtLogin, true);
     assert.strictEqual(on.opacity, 0.5);
     assert.strictEqual(on.visible, true);
     assert.strictEqual(created.length, 1);
 
-    const off = host.updateWidgetSettings({ enabled: false });
+    const off = host.updateWidgetSettings({ enabled: false, autoStart: false });
     assert.strictEqual(off.enabled, false);
+    assert.strictEqual(off.autoStart, false);
+    assert.strictEqual(loginItemState.openAtLogin, false);
     assert.strictEqual(off.visible, false);
   } finally {
     host.dispose();
