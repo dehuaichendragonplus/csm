@@ -851,6 +851,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ("/", "/index.html"):
             with open(os.path.join(HERE, "index.html"), "rb") as f:
                 return self.send(200, f.read(), "text/html; charset=utf-8")
+        if path_only == "/csm-shell.js":
+            with open(os.path.join(HERE, "csm-shell.js"), "rb") as f:
+                return self.send(200, f.read(), "application/javascript; charset=utf-8")
         if self.path.startswith("/api/weekly"):
             pl = weekly.payload(WEEKLY_ST, my_projects())
             pl["mine"] = myweekly.payload(WEEKLY_ST, me_name())

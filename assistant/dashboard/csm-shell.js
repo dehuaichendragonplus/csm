@@ -1,0 +1,513 @@
+/* CSM 钉钉私人助手扩展界面（独立模块化，纯原生 JS）
+ * 覆盖：
+ * 1. 运行环境检测与授权引导（Python 3 / dws 安装与授权 / Jira PAT 引导 / Jenkins 权限提示）
+ * 2. 我的身份（钉钉 / Git / Jira 自动识别 + 常用别名）
+ * 3. 项目与多仓库管理（CRUD）+ AI 自主探索本机项目（勾选导入 + 忽略列表）
+ * 4. Jenkins 权限自适应：readonly 模式下自动隐藏需要 API 权限的构建操作按钮
+ */
+(function () {
+  'use strict';
+
+  const bridge = window.assistantBridge || null;
+  const REPO_TYPES = [
+    { value: 'code', label: '代码 (code)' },
+    { value: 'art', label: '资源 (art)' },
+    { value: 'level', label: '关卡 (level)' },
+    { value: 'config', label: '配置 (config)' }
+  ];
+  const LFS_MODES = [
+    { value: 'skip', label: '跳过 LFS (skip)' },
+    { value: 'on_demand', label: '按需拉取 (on_demand)' },
+    { value: 'full', label: '完整拉取 (full)' }
+  ];
+
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+
+  let envState = null;
+  let lastScan = null;
+  let projectsCache = { jira_base: 'https://jira.dragonplus.vip', projects: [], ignored_paths: [] };
+
+  async function api(url, opts = {}) {
+    const resp = await fetch(url, {
+      cache: 'no-store',
+      headers: opts.body ? { 'Content-Type': 'application/json' } : undefined,
+      ...opts,
+      body: opts.body && typeof opts.body !== 'string' ? JSON.stringify(opts.body) : opts.body
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok && !data.msg && !data.error) throw new Error(`HTTP ${resp.status}`);
+    return data;
+  }
+
+  function injectStyles() {
+    if (document.getElementById('csm-shell-styles')) return;
+    const style = document.createElement('style');
+    style.id = 'csm-shell-styles';
+    style.textContent = `
+      .csm-shell-overlay { position: fixed; inset: 0; background: rgba(6, 10, 18, 0.72); display: flex; align-items: center; justify-content: center; z-index: 9999; backdrop-filter: blur(4px); }
+      .csm-shell-overlay.hidden { display: none; }
+      .csm-shell-modal { width: min(920px, 92vw); max-height: 86vh; background: var(--surface, #11161f); color: var(--ink, #eef2f6); border: 1px solid var(--border-strong, rgba(255,255,255,.14)); border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,.45); }
+      .csm-shell-hd { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid var(--border, rgba(255,255,255,.08)); }
+      .csm-shell-hd h3 { margin: 0; font-size: 15px; }
+      .csm-shell-tabs { display: flex; gap: 6px; padding: 10px 18px 0; border-bottom: 1px solid var(--border, rgba(255,255,255,.08)); }
+      .csm-shell-tab { background: transparent; border: none; border-bottom: 2px solid transparent; color: var(--ink-2, #9aa5b5); padding: 8px 12px; cursor: pointer; font-size: 13px; }
+      .csm-shell-tab.active { color: var(--accent, #38bdf8); border-bottom-color: var(--accent, #38bdf8); font-weight: 600; }
+      .csm-shell-bd { padding: 16px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
+      .csm-card { background: var(--surface-2, #161c27); border: 1px solid var(--border, rgba(255,255,255,.08)); border-radius: 10px; padding: 12px 14px; }
+      .csm-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+      .csm-badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: rgba(148,163,184,.16); color: var(--ink-2, #cbd5e1); }
+      .csm-badge.ok { background: rgba(16,185,129,.16); color: #34d399; }
+      .csm-badge.warn { background: rgba(245,158,11,.16); color: #fbbf24; }
+      .csm-badge.ro { background: rgba(56,189,248,.16); color: #38bdf8; }
+      .csm-btn { border: 1px solid var(--border-strong, rgba(255,255,255,.16)); background: rgba(255,255,255,.04); color: var(--ink, #eef2f6); border-radius: 7px; padding: 5px 11px; font-size: 12px; cursor: pointer; }
+      .csm-btn.primary { background: #0284c7; border-color: #0284c7; color: #fff; }
+      .csm-btn.danger { color: #f87171; border-color: rgba(248,113,113,.32); }
+      .csm-btn:disabled { opacity: .55; cursor: not-allowed; }
+      .csm-input, .csm-select { background: var(--bg, #0a0d12); color: var(--ink, #eef2f6); border: 1px solid var(--border-strong, rgba(255,255,255,.16)); border-radius: 6px; padding: 6px 8px; font-size: 12px; }
+      .csm-log { background: #05080d; color: #94a3b8; font-family: ui-monospace, monospace; font-size: 11px; padding: 8px 10px; border-radius: 6px; max-height: 120px; overflow: auto; white-space: pre-wrap; }
+      .csm-muted { color: var(--ink-2, #9aa5b5); font-size: 12px; }
+      .csm-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
+      .csm-repo-line { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 8px; border-radius: 6px; background: rgba(255,255,255,.03); margin-top: 6px; }
+      body.jenkins-readonly [data-jenkins-action], body.jenkins-readonly .btn-jenkins-fix, body.jenkins-readonly .btn-jenkins-rebuild { display: none !important; }
+      .csm-jenkins-ro-banner { font-size: 12px; color: #7dd3fc; background: rgba(14,165,233,.10); border: 1px solid rgba(14,165,233,.25); border-radius: 8px; padding: 6px 10px; margin: 8px 0; }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function ensureShellOverlay() {
+    let ov = document.getElementById('csm-shell-overlay');
+    if (ov) return ov;
+    ov = document.createElement('div');
+    ov.id = 'csm-shell-overlay';
+    ov.className = 'csm-shell-overlay hidden';
+    ov.innerHTML = `
+      <div class="csm-shell-modal" role="dialog" aria-label="环境引导与项目管理">
+        <div class="csm-shell-hd">
+          <h3>环境引导 · 身份 · 项目与探索</h3>
+          <button class="csm-btn" id="csm-shell-close">✕ 关闭</button>
+        </div>
+        <div class="csm-shell-tabs">
+          <button class="csm-shell-tab active" data-tab="setup">环境与授权</button>
+          <button class="csm-shell-tab" data-tab="discover">项目探索</button>
+          <button class="csm-shell-tab" data-tab="projects">项目管理 (CRUD)</button>
+          <button class="csm-shell-tab" data-tab="identity">我的身份</button>
+        </div>
+        <div class="csm-shell-bd" id="csm-shell-body"></div>
+      </div>`;
+    document.body.appendChild(ov);
+    ov.querySelector('#csm-shell-close').onclick = () => ov.classList.add('hidden');
+    ov.onclick = e => { if (e.target === ov) ov.classList.add('hidden'); };
+    ov.querySelectorAll('.csm-shell-tab').forEach(btn => {
+      btn.onclick = () => openTab(btn.dataset.tab);
+    });
+    return ov;
+  }
+
+  function applyJenkinsMode(jenkins) {
+    const isRo = !jenkins || jenkins.mode !== 'full';
+    document.body.classList.toggle('jenkins-readonly', isRo);
+    if (!isRo) return;
+    // 对旧模板里没有 data-jenkins-action 属性的按钮做文本匹配隐藏（仅限构建操作词）
+    document.querySelectorAll('#view-release button').forEach(btn => {
+      const t = (btn.textContent || '').trim();
+      if (t === '自主修复' || t === '重新构建' || t === '拉取日志诊断') {
+        btn.setAttribute('data-jenkins-action', '1');
+      }
+    });
+  }
+
+  async function refreshEnv() {
+    envState = await api('/api/env/status').catch(() => null);
+    if (envState && envState.jenkins) applyJenkinsMode(envState.jenkins);
+    return envState;
+  }
+
+  async function openTab(tab = 'setup') {
+    const ov = ensureShellOverlay();
+    ov.classList.remove('hidden');
+    ov.querySelectorAll('.csm-shell-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+    const bd = ov.querySelector('#csm-shell-body');
+    bd.innerHTML = '<div class="csm-muted">正在加载…</div>';
+    if (tab === 'setup') await renderSetup(bd);
+    else if (tab === 'discover') await renderDiscover(bd);
+    else if (tab === 'projects') await renderProjects(bd);
+    else if (tab === 'identity') await renderIdentity(bd);
+  }
+
+  async function renderSetup(bd) {
+    const st = await refreshEnv();
+    const hostSt = bridge ? await bridge.getStatus().catch(() => null) : null;
+    const cli = (hostSt && hostSt.cli) || (st && st.cli) || {};
+    const dwsAuth = (st && st.dws_auth) || {};
+    const jk = (st && st.jenkins) || { mode: 'readonly', reason: '未配置凭证' };
+    const jiraBase = (st && st.jira_base) || 'https://jira.dragonplus.vip';
+    const patUrl = `${jiraBase.replace(/\/+$/, '')}/secure/ViewProfile.jspa?selectedTab=com.atlassian.pats.pats-plugin:jira-user-personal-access-tokens`;
+
+    bd.innerHTML = `
+      <div class="csm-card">
+        <div class="csm-row"><strong>1. Python 运行环境</strong><span class="csm-badge ${cli.python && cli.python.available ? 'ok' : 'warn'}">${cli.python && cli.python.available ? esc(cli.python.version || '已就绪') : '未检测到 Python 3.10+'}</span></div>
+        <div class="csm-muted" style="margin-top:4px">${cli.python && cli.python.available ? esc(cli.python.path || '') : '请安装 Python 3.10 或更高版本后重启 CSM。'}</div>
+      </div>
+      <div class="csm-card">
+        <div class="csm-row">
+          <strong>2. 钉钉 CLI (dws) 与本人授权</strong>
+          <span class="csm-badge ${dwsAuth.authenticated ? 'ok' : 'warn'}">${dwsAuth.authenticated ? '已授权 · ' + esc(dwsAuth.user_name || '') : (cli.dws && cli.dws.available ? '已安装 · 待授权' : '未安装')}</span>
+        </div>
+        <div class="csm-muted" style="margin-top:6px">每位成员需使用自己的钉钉账号完成授权；所有消息、待办、日程仅来自你本人账号。</div>
+        <div class="csm-row" style="margin-top:10px;justify-content:flex-start">
+          ${!(cli.dws && cli.dws.available) ? '<button class="csm-btn primary" id="csm-dws-install">一键安装 dws</button>' : ''}
+          <button class="csm-btn primary" id="csm-dws-login">授权钉钉账号</button>
+          <button class="csm-btn" id="csm-dws-device">设备码登录 (--device)</button>
+          <button class="csm-btn" id="csm-env-recheck">重新检测</button>
+        </div>
+        <div class="csm-log" id="csm-dws-log" style="display:none;margin-top:8px"></div>
+      </div>
+      <div class="csm-card">
+        <div class="csm-row"><strong>3. 连接 Jira（可选，用于个人工单跟进）</strong><span class="csm-badge ${st && st.jira_configured ? 'ok' : ''}">${st && st.jira_configured ? '已加密配置' : '未配置'}</span></div>
+        <div class="csm-muted" style="margin-top:6px">步骤：① 点击下方链接在浏览器打开 Jira → ② 右上角头像 → Personal Access Tokens → Create token → ③ 复制粘贴回来（使用系统钥匙串/DPAPI 加密保存）。</div>
+        <div class="csm-row" style="margin-top:8px;justify-content:flex-start">
+          <a class="csm-btn" href="${esc(patUrl)}" target="_blank" rel="noopener">打开 Jira Token 页面 ↗</a>
+          <a class="csm-btn" href="${esc(jiraBase)}/secure/ViewProfile.jspa" target="_blank" rel="noopener">打开个人资料页 ↗</a>
+        </div>
+        <div class="csm-row" style="margin-top:10px;justify-content:flex-start">
+          <input class="csm-input" id="csm-jira-base" value="${esc(jiraBase)}" placeholder="Jira 地址" style="width:240px">
+          <input class="csm-input" id="csm-jira-tok" type="password" placeholder="粘贴 Jira Personal Access Token" style="flex:1;min-width:220px">
+          <button class="csm-btn primary" id="csm-jira-save">校验并加密保存</button>
+          ${st && st.jira_configured ? '<button class="csm-btn danger" id="csm-jira-clear">清除</button>' : ''}
+        </div>
+        <div class="csm-muted" id="csm-jira-msg" style="margin-top:6px"></div>
+      </div>
+      <div class="csm-card">
+        <div class="csm-row"><strong>4. Jenkins 权限探测</strong><span class="csm-badge ${jk.mode === 'full' ? 'ok' : 'ro'}">${jk.mode === 'full' ? '完整权限' : '只读构建信息'}</span></div>
+        <div class="csm-muted" style="margin-top:4px">${esc(jk.reason || '')}</div>
+      </div>`;
+
+    const logEl = bd.querySelector('#csm-dws-log');
+    const appendLog = txt => { logEl.style.display = 'block'; logEl.textContent += txt; logEl.scrollTop = logEl.scrollHeight; };
+    const off = bridge && bridge.onDwsLoginOutput ? bridge.onDwsLoginOutput(d => appendLog(d.text || '')) : null;
+
+    bd.querySelector('#csm-env-recheck').onclick = async () => { if (off) off(); await renderSetup(bd); };
+    const instBtn = bd.querySelector('#csm-dws-install');
+    if (instBtn) {
+      instBtn.onclick = async () => {
+        if (!bridge) return appendLog('请在终端执行: npm i -g dingtalk-workspace-cli\n');
+        instBtn.disabled = true;
+        appendLog('正在安装 dingtalk-workspace-cli…\n');
+        const r = await bridge.installDws();
+        appendLog((r.output || '') + '\n' + (r.ok ? '安装完成' : '安装失败') + '\n');
+        instBtn.disabled = false;
+      };
+    }
+    const doLogin = async device => {
+      if (!bridge) return appendLog(`请在终端执行: dws auth login ${device ? '--device' : '--recommend'}\n`);
+      appendLog(device ? '启动设备码登录…\n' : '启动浏览器 OAuth 登录…\n');
+      const r = await bridge.runDwsLogin({ device });
+      appendLog(r.ok ? '\n✅ 授权成功，正在刷新身份…\n' : `\n❌ 授权未完成：${r.error || r.output || ''}\n`);
+      if (r.ok) {
+        await api('/api/identity', { method: 'POST', body: { refresh: true } });
+        if (bridge.startMonitor) bridge.startMonitor();
+      }
+      if (off) off();
+    };
+    bd.querySelector('#csm-dws-login').onclick = () => doLogin(false);
+    bd.querySelector('#csm-dws-device').onclick = () => doLogin(true);
+    bd.querySelector('#csm-jira-save').onclick = async () => {
+      const msg = bd.querySelector('#csm-jira-msg');
+      const base = bd.querySelector('#csm-jira-base').value.trim();
+      const token = bd.querySelector('#csm-jira-tok').value.trim();
+      msg.textContent = '正在校验…';
+      if (bridge && bridge.saveJira) {
+        const r = await bridge.saveJira({ jiraBase: base, token });
+        if (r.ok) {
+          msg.textContent = `✅ 已加密保存并识别身份：${r.user.displayName || r.user.name} (${r.user.emailAddress || ''})`;
+          await api('/api/identity', { method: 'POST', body: { refresh: true } });
+        } else {
+          msg.textContent = `❌ ${r.error || '保存失败'}`;
+        }
+      } else {
+        const r = await api('/api/jira/verify', { method: 'POST', body: { jira_base: base, token } });
+        msg.textContent = r.ok ? `✅ 校验通过：${r.display_name || r.name}（纯浏览器模式请通过环境变量注入保存）` : `❌ ${r.error || '校验失败'}`;
+      }
+    };
+    const clrBtn = bd.querySelector('#csm-jira-clear');
+    if (clrBtn) {
+      clrBtn.onclick = async () => {
+        if (bridge && bridge.clearJira) await bridge.clearJira();
+        await renderSetup(bd);
+      };
+    }
+  }
+
+  async function renderIdentity(bd) {
+    const res = await api('/api/identity');
+    const p = res.profile || {};
+    bd.innerHTML = `
+      <div class="csm-card">
+        <div class="csm-row"><strong>自动识别的个人身份</strong><button class="csm-btn primary" id="csm-id-refresh">重新识别</button></div>
+        <div class="csm-grid" style="margin-top:10px">
+          <div><div class="csm-muted">钉钉姓名</div><div>${esc(p.user_name || '未授权')}</div></div>
+          <div><div class="csm-muted">组织</div><div>${esc(p.corp_name || '-')}</div></div>
+          <div><div class="csm-muted">Git 用户名</div><div>${esc(p.git_name || '未检测到')}</div></div>
+          <div><div class="csm-muted">Git 邮箱</div><div>${esc(p.git_email || '-')}</div></div>
+          <div><div class="csm-muted">Jira 显示名</div><div>${esc(p.jira_display_name || '未配置')}</div></div>
+          <div><div class="csm-muted">自动推断工作画像</div><div><span class="csm-badge ro">${esc(p.inferred_profile || '待项目探索后生成')}</span></div></div>
+        </div>
+      </div>
+      <div class="csm-card">
+        <strong>常用别名 / 群内称呼（逗号分隔）</strong>
+        <div class="csm-muted" style="margin:4px 0 8px">用于精准匹配「@我 / 我答应的事 / 我的提交」，所有统计均仅限本人。</div>
+        <div class="csm-row">
+          <input class="csm-input" id="csm-id-aliases" value="${esc((p.aliases || []).join(', '))}" style="flex:1">
+          <button class="csm-btn primary" id="csm-id-save">保存别名</button>
+        </div>
+      </div>`;
+    bd.querySelector('#csm-id-refresh').onclick = async () => {
+      await api('/api/identity?refresh=1');
+      await renderIdentity(bd);
+    };
+    bd.querySelector('#csm-id-save').onclick = async () => {
+      const aliases = bd.querySelector('#csm-id-aliases').value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+      await api('/api/identity', { method: 'POST', body: { aliases } });
+      await renderIdentity(bd);
+    };
+  }
+
+  async function renderDiscover(bd) {
+    const csmProjects = bridge && bridge.getCsmProjects ? await bridge.getCsmProjects().catch(() => []) : [];
+    const csmDirs = (csmProjects || []).map(p => p.dir || p.path || '').filter(Boolean);
+    const rootRes = await api('/api/projects/discover/roots', { method: 'POST', body: { csm_project_dirs: csmDirs } });
+    const roots = rootRes.roots || [];
+
+    bd.innerHTML = `
+      <div class="csm-card">
+        <div class="csm-row"><strong>AI 自主探索本机项目（全程只读）</strong><button class="csm-btn" id="csm-disc-add-root">+ 添加扫描目录</button></div>
+        <div id="csm-disc-roots" style="margin-top:8px;display:flex;flex-direction:column;gap:4px">
+          ${roots.map(r => `<label class="csm-muted"><input type="checkbox" class="csm-root-chk" value="${esc(r.path)}" ${r.selected ? 'checked' : ''}> ${esc(r.path)} <span class="csm-badge">${esc(r.source)}</span></label>`).join('') || '<div class="csm-muted">未检测到默认工作目录，请点击右上角手动添加。</div>'}
+        </div>
+        <div class="csm-row" style="margin-top:10px;justify-content:flex-start">
+          <label class="csm-muted"><input type="checkbox" id="csm-disc-ai" checked> 启用 AI 智能归类（本机有 claude CLI 时自动启用）</label>
+          <button class="csm-btn primary" id="csm-disc-run">开始探索</button>
+        </div>
+      </div>
+      <div id="csm-disc-results"></div>`;
+
+    bd.querySelector('#csm-disc-add-root').onclick = async () => {
+      let picked = '';
+      if (bridge && bridge.pickFolder) {
+        const res = await bridge.pickFolder();
+        picked = res && res.path ? res.path : '';
+      } else {
+        picked = prompt('输入要扫描的目录绝对路径：') || '';
+      }
+      if (!picked) return;
+      const box = bd.querySelector('#csm-disc-roots');
+      const lbl = document.createElement('label');
+      lbl.className = 'csm-muted';
+      lbl.innerHTML = `<input type="checkbox" class="csm-root-chk" value="${esc(picked)}" checked> ${esc(picked)} <span class="csm-badge">手动</span>`;
+      box.appendChild(lbl);
+    };
+
+    const drawResults = res => {
+      const box = bd.querySelector('#csm-disc-results');
+      if (!res || !res.groups) { box.innerHTML = ''; return; }
+      const groups = res.groups;
+      box.innerHTML = `
+        <div class="csm-card">
+          <div class="csm-row">
+            <div>
+              <strong>探索完成：共 ${groups.length} 个项目组</strong>
+              <span class="csm-badge ro" style="margin-left:6px">工作画像建议：${esc(res.inferred_profile || '综合')}</span>
+              <span class="csm-badge" style="margin-left:4px">${res.used_ai ? '已用 AI 归类' : '启发式规则'}</span>
+            </div>
+            <button class="csm-btn primary" id="csm-disc-apply">确认导入所选</button>
+          </div>
+          <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
+            ${groups.map((g, gi) => `
+              <div style="border:1px solid var(--border);border-radius:8px;padding:8px 10px">
+                <div class="csm-row"><strong>${esc(g.name)}</strong>${g.jira ? `<span class="csm-badge">${esc(g.jira)}</span>` : ''}</div>
+                ${(g.repos || []).map((r, ri) => `
+                  <div class="csm-repo-line">
+                    <input type="checkbox" class="csm-pick-repo" data-gi="${gi}" data-ri="${ri}" ${!r.is_stale_or_backup && !r.already_added ? 'checked' : ''}>
+                    <span class="csm-badge">${esc(r.type)}</span>
+                    <strong>${esc(r.label)}</strong>
+                    <span class="csm-muted">${esc(r.path)}</span>
+                    <span class="csm-muted">${esc((r.reasons || []).join(' · '))}</span>
+                    ${r.already_added ? '<span class="csm-badge ok">已添加</span>' : ''}
+                    <button class="csm-btn" data-ign="${esc(r.path)}" style="margin-left:auto">忽略</button>
+                  </div>`).join('')}
+              </div>`).join('') || '<div class="csm-muted">未发现新的 Git 或工程目录。</div>'}
+          </div>
+        </div>`;
+
+      const ignoredPaths = [];
+      box.querySelectorAll('[data-ign]').forEach(btn => {
+        btn.onclick = () => {
+          ignoredPaths.push(btn.dataset.ign);
+          btn.closest('.csm-repo-line').remove();
+        };
+      });
+      box.querySelector('#csm-disc-apply').onclick = async () => {
+        const pickedMap = new Map();
+        box.querySelectorAll('.csm-pick-repo:checked').forEach(chk => {
+          const g = groups[Number(chk.dataset.gi)];
+          const r = g.repos[Number(chk.dataset.ri)];
+          if (!pickedMap.has(g.name)) pickedMap.set(g.name, { name: g.name, jira: g.jira || '', aliases: g.aliases || [], repos: [] });
+          pickedMap.get(g.name).repos.push(r);
+        });
+        await api('/api/projects/discover/apply', {
+          method: 'POST',
+          body: { selected: Array.from(pickedMap.values()), ignored_paths: ignoredPaths, inferred_profile: res.inferred_profile }
+        });
+        await renderProjects(bd);
+      };
+    };
+
+    if (lastScan) drawResults(lastScan);
+    bd.querySelector('#csm-disc-run').onclick = async () => {
+      const btn = bd.querySelector('#csm-disc-run');
+      const selectedRoots = Array.from(bd.querySelectorAll('.csm-root-chk:checked')).map(x => x.value);
+      btn.disabled = true;
+      btn.textContent = '探索中…';
+      try {
+        lastScan = await api('/api/projects/discover/scan', {
+          method: 'POST',
+          body: { roots: selectedRoots, use_ai: bd.querySelector('#csm-disc-ai').checked }
+        });
+        drawResults(lastScan);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '开始探索';
+      }
+    };
+  }
+
+  async function renderProjects(bd) {
+    projectsCache = await api('/api/projects');
+    const projs = projectsCache.projects || [];
+    bd.innerHTML = `
+      <div class="csm-card">
+        <div class="csm-row"><strong>新增项目</strong><span class="csm-muted">仅修改助手配置，删除项目或仓库绝不删除磁盘文件</span></div>
+        <div class="csm-row" style="margin-top:8px;justify-content:flex-start">
+          <input class="csm-input" id="csm-new-name" placeholder="项目名称">
+          <input class="csm-input" id="csm-new-jira" placeholder="Jira Key（可选）" style="width:120px">
+          <input class="csm-input" id="csm-new-aliases" placeholder="别名（逗号分隔）" style="flex:1">
+          <button class="csm-btn primary" id="csm-new-add">+ 新增项目</button>
+        </div>
+      </div>
+      ${projs.map((p, pi) => `
+        <div class="csm-card" data-pi="${pi}">
+          <div class="csm-row">
+            <div><strong>${esc(p.name)}</strong> ${p.jira ? `<span class="csm-badge">${esc(p.jira)}</span>` : ''} <span class="csm-muted">${esc((p.aliases || []).join(', '))}</span></div>
+            <div style="display:flex;gap:6px">
+              <button class="csm-btn" data-add-repo="${pi}">+ 添加仓库</button>
+              <button class="csm-btn danger" data-del-proj="${esc(p.name)}">移除配置</button>
+            </div>
+          </div>
+          ${(p.repos || []).map((r, ri) => `
+            <div class="csm-repo-line">
+              <select class="csm-select" data-rtype="${pi}:${ri}">${REPO_TYPES.map(t => `<option value="${t.value}" ${r.type === t.value ? 'selected' : ''}>${t.label}</option>`).join('')}</select>
+              <select class="csm-select" data-rlfs="${pi}:${ri}">${LFS_MODES.map(m => `<option value="${m.value}" ${r.lfs_mode === m.value ? 'selected' : ''}>${m.label}</option>`).join('')}</select>
+              <label class="csm-muted"><input type="checkbox" data-rauto="${pi}:${ri}" ${r.allow_auto_merge ? 'checked' : ''}> 允许自动合并</label>
+              <span class="csm-muted" style="flex:1">${esc(r.path)}</span>
+              <button class="csm-btn danger" data-del-repo="${pi}:${ri}">移除</button>
+            </div>`).join('') || '<div class="csm-muted" style="margin-top:6px">暂未关联本地仓库</div>'}
+        </div>`).join('')}`;
+
+    bd.querySelector('#csm-new-add').onclick = async () => {
+      const name = bd.querySelector('#csm-new-name').value.trim();
+      if (!name) return;
+      const jira = bd.querySelector('#csm-new-jira').value.trim();
+      const aliases = bd.querySelector('#csm-new-aliases').value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+      await api('/api/projects', { method: 'POST', body: { name, jira, aliases: aliases.length ? aliases : [name.toLowerCase()], repos: [] } });
+      await renderProjects(bd);
+    };
+
+    bd.querySelectorAll('[data-del-proj]').forEach(btn => {
+      btn.onclick = async () => {
+        if (!confirm(`确定从助手配置中移除「${btn.dataset.delProj}」？（不会删除磁盘文件）`)) return;
+        await api(`/api/projects/${encodeURIComponent(btn.dataset.delProj)}`, { method: 'DELETE' });
+        await renderProjects(bd);
+      };
+    });
+
+    bd.querySelectorAll('[data-add-repo]').forEach(btn => {
+      btn.onclick = async () => {
+        const p = projs[Number(btn.dataset.addRepo)];
+        let picked = '';
+        if (bridge && bridge.pickFolder) {
+          const r = await bridge.pickFolder();
+          picked = r && r.path ? r.path : '';
+        } else {
+          picked = prompt('输入仓库本地路径：') || '';
+        }
+        if (!picked) return;
+        const repos = [...(p.repos || []), { path: picked, type: 'code', lfs_mode: 'skip', allow_auto_merge: false }];
+        await api(`/api/projects/${encodeURIComponent(p.name)}`, { method: 'PUT', body: { repos } });
+        await renderProjects(bd);
+      };
+    });
+
+    const saveRepoEdit = async (pi, ri, patch) => {
+      const p = projs[pi];
+      const repos = (p.repos || []).map((r, i) => i === ri ? { ...r, ...patch } : r);
+      await api(`/api/projects/${encodeURIComponent(p.name)}`, { method: 'PUT', body: { repos } });
+    };
+    bd.querySelectorAll('[data-rtype]').forEach(el => {
+      el.onchange = () => { const [pi, ri] = el.dataset.rtype.split(':').map(Number); saveRepoEdit(pi, ri, { type: el.value }); };
+    });
+    bd.querySelectorAll('[data-rlfs]').forEach(el => {
+      el.onchange = () => { const [pi, ri] = el.dataset.rlfs.split(':').map(Number); saveRepoEdit(pi, ri, { lfs_mode: el.value }); };
+    });
+    bd.querySelectorAll('[data-rauto]').forEach(el => {
+      el.onchange = () => { const [pi, ri] = el.dataset.rauto.split(':').map(Number); saveRepoEdit(pi, ri, { allow_auto_merge: el.checked }); };
+    });
+    bd.querySelectorAll('[data-del-repo]').forEach(btn => {
+      btn.onclick = async () => {
+        const [pi, ri] = btn.dataset.delRepo.split(':').map(Number);
+        const p = projs[pi];
+        const repos = (p.repos || []).filter((_, i) => i !== ri);
+        await api(`/api/projects/${encodeURIComponent(p.name)}`, { method: 'PUT', body: { repos } });
+        await renderProjects(bd);
+      };
+    });
+  }
+
+  function mountNavButtons() {
+    const foot = document.querySelector('.rail-foot');
+    if (!foot || document.getElementById('csm-nav-setup')) return;
+    const btnDiscover = document.createElement('button');
+    btnDiscover.id = 'csm-nav-discover';
+    btnDiscover.className = 'nav-item';
+    btnDiscover.innerHTML = '<span class="nav-ico">✦</span><span class="nav-lbl">项目探索与管理</span>';
+    btnDiscover.onclick = () => openTab('discover');
+
+    const btnSetup = document.createElement('button');
+    btnSetup.id = 'csm-nav-setup';
+    btnSetup.className = 'nav-item';
+    btnSetup.innerHTML = '<span class="nav-ico">◈</span><span class="nav-lbl">授权与环境</span>';
+    btnSetup.onclick = () => openTab('setup');
+
+    foot.insertBefore(btnDiscover, foot.firstChild);
+    foot.insertBefore(btnSetup, foot.firstChild);
+  }
+
+  async function init() {
+    injectStyles();
+    mountNavButtons();
+    const st = await refreshEnv();
+    setInterval(refreshEnv, 60000);
+    // 首次未授权 dws 时自动弹出引导；已就绪则保持安静
+    if (st && (!st.cli || !st.cli.python || !st.cli.python.available || !st.dws_auth || !st.dws_auth.authenticated)) {
+      if (!sessionStorage.getItem('csm_onboarding_shown')) {
+        sessionStorage.setItem('csm_onboarding_shown', '1');
+        openTab('setup');
+      }
+    }
+  }
+
+  window.CSM_ASSISTANT_SHELL = { openTab, refreshEnv };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();
