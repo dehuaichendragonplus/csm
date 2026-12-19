@@ -42,6 +42,7 @@ const { listDirs } = require('./lib/fs-browser');
 const { pickFolder } = require('./lib/native-picker');
 const { sseSetup, sseEmit } = require('./lib/sse');
 const bookmarksLib = require('./lib/bookmarks');
+const dingtalkAssistant = require('./lib/dingtalk-assistant');
 const faviconsLib = require('./lib/favicons');
 const { resolveLocalModifiers, resolveLocalModifier } = require('./lib/local-author');
 const { runSteps } = require('./lib/gen-client-runner');
@@ -104,6 +105,7 @@ async function main(opts = {}) {
   const pickFolderImpl = opts.pickFolder || pickFolder;
   const revealImpl = opts.revealPath || reveal.revealPath;
   const onAuthorized = opts.onAuthorized || (() => {});
+  const dingtalkAssistantUrl = opts.dingtalkAssistantUrl || process.env.CSM_DINGTALK_ASSISTANT_URL || dingtalkAssistant.DEFAULT_URL;
 
   migrateLegacyToken(TOKEN_PATH);
   const listenPort = opts.port !== undefined ? opts.port : await findAvailablePort(DEFAULT_PORT);
@@ -412,6 +414,12 @@ async function main(opts = {}) {
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, time: new Date().toISOString() });
+  });
+
+  app.get('/api/dingtalk-assistant/status', async (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const result = await dingtalkAssistant.probeDingTalkAssistant({ url: dingtalkAssistantUrl });
+    res.json(result);
   });
 
   // ---------- 版本更新提示 ----------

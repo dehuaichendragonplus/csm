@@ -5619,6 +5619,46 @@ button.row-change-summary {
   display: none;
 }
 
+/* 钉钉私人助手控制台入口（仅本机 127.0.0.1:8787 在线时显示） */
+.tab-strip-assistant-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: auto;
+  padding: 3px 10px 3px 9px;
+  margin: 0 6px 3px 0;
+  border-radius: 16px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #0369a1;
+  background: rgba(14, 165, 233, 0.08);
+  border: 1px solid rgba(14, 165, 233, 0.28);
+  cursor: pointer;
+  flex-shrink: 0;
+  -webkit-app-region: no-drag;
+  transition: all var(--transition-fast);
+}
+
+.tab-strip-assistant-btn:hover {
+  background: rgba(14, 165, 233, 0.16);
+  border-color: rgba(14, 165, 233, 0.45);
+  color: #0c4a6e;
+}
+
+.tab-strip-assistant-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #10b981;
+  flex-shrink: 0;
+}
+
+.tab-strip-assistant-arrow {
+  font-size: 11px;
+  line-height: 1;
+  opacity: 0.75;
+}
+
 .tab-strip-update-btn.is-ready {
   color: #ffffff;
   background: var(--synced);

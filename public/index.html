@@ -32,6 +32,12 @@
         <span class="tab-strip-update-icon">⬇</span>
         <span id="btn-app-update-label">更新</span>
       </button>
+      <!-- 钉钉私人助手独立窗口入口（public/dingtalk-assistant-ui.js 驱动） -->
+      <button id="btn-dingtalk-console" type="button" class="tab-strip-assistant-btn" title="打开钉钉私人助手独立窗口">
+        <span class="tab-strip-assistant-dot" aria-hidden="true"></span>
+        <span class="tab-strip-assistant-label">钉钉助手</span>
+        <span class="tab-strip-assistant-arrow" aria-hidden="true">↗</span>
+      </button>
       <!-- 全局文档收藏入口 -->
       <div class="bookmarks-widget global-bookmarks-widget" id="bookmarks-widget">
         <button id="btn-bookmarks-dropdown" type="button" class="tab-strip-bookmarks-btn" title="在线文档收藏：查看、跳转与管理所有项目和全局文档">
@@ -1062,6 +1068,7 @@
   <script src="app.js"></script>
   <script src="panels.js"></script>
   <script src="updater-ui.js"></script>
+  <script src="dingtalk-assistant-ui.js"></script>
   <script src="filelist-manager.js"></script>
   <script src="doc-manager.js"></script>
 </body>
