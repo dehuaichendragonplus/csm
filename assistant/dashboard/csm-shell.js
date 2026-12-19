@@ -121,6 +121,11 @@
       .csm-card-pulse { border-color: var(--accent, #38bdf8) !important; box-shadow: 0 0 0 2px rgba(56,189,248,.35); transition: box-shadow .3s ease, border-color .3s ease; }
       .csm-auth-prompt-ov { position: fixed; inset: 0; background: rgba(6,10,18,.68); display: flex; align-items: center; justify-content: center; z-index: 10020; backdrop-filter: blur(3px); }
       .csm-auth-prompt-box { width: min(440px, calc(100vw - 28px)); background: var(--surface, #11161f); color: var(--ink, #eef2f6); border: 1px solid var(--border-strong, rgba(255,255,255,.16)); border-radius: 12px; padding: 16px 18px; box-shadow: 0 18px 48px rgba(0,0,0,.5); display: flex; flex-direction: column; gap: 10px; }
+      .csm-weekly-modal { width: min(1160px, calc(100vw - 24px)); height: min(860px, calc(100vh - 28px)); background: var(--surface, #11161f); color: var(--ink, #eef2f6); border: 1px solid var(--border-strong, rgba(255,255,255,.14)); border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,.5); }
+      .csm-weekly-frame { flex: 1; width: 100%; border: none; background: var(--bg, #0a0d12); }
+      @media (max-width: 680px) {
+        .csm-weekly-modal { width: calc(100vw - 12px); height: calc(100vh - 16px); border-radius: 10px; }
+      }
     `;
     document.head.appendChild(style);
   }
@@ -828,7 +833,50 @@
     });
   }
 
+  function openWeeklyOverlay() {
+    let ov = document.getElementById('csm-weekly-overlay');
+    if (!ov) {
+      ov = document.createElement('div');
+      ov.id = 'csm-weekly-overlay';
+      ov.className = 'csm-shell-overlay hidden';
+      ov.innerHTML = `
+        <div class="csm-weekly-modal" role="dialog" aria-label="周报总结">
+          <div class="csm-shell-hd">
+            <h3>周报总结</h3>
+            <div style="display:flex;gap:8px;align-items:center">
+              <button class="csm-btn" id="csm-weekly-reload">↻ 刷新</button>
+              <button class="csm-btn" id="csm-weekly-close">✕ 关闭</button>
+            </div>
+          </div>
+          <iframe class="csm-weekly-frame" id="csm-weekly-frame" title="周报总结" src="about:blank"></iframe>
+        </div>`;
+      document.body.appendChild(ov);
+      const close = () => ov.classList.add('hidden');
+      ov.querySelector('#csm-weekly-close').onclick = close;
+      ov.onclick = e => { if (e.target === ov) close(); };
+      ov.querySelector('#csm-weekly-reload').onclick = () => {
+        const fr = ov.querySelector('#csm-weekly-frame');
+        if (fr) fr.src = `/weekly?t=${Date.now()}`;
+      };
+      document.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && !ov.classList.contains('hidden')) close();
+      });
+    }
+    const frame = ov.querySelector('#csm-weekly-frame');
+    if (frame && (!frame.getAttribute('src') || frame.getAttribute('src') === 'about:blank')) {
+      frame.src = '/weekly';
+    }
+    ov.classList.remove('hidden');
+  }
+
   function mountNavButtons() {
+    // 兜底拦截任何遗留的 /weekly 链接，改为内置叠加窗口打开
+    document.querySelectorAll('a[href="/weekly"]').forEach(a => {
+      a.removeAttribute('target');
+      const lbl = a.querySelector('.nav-lbl');
+      if (lbl) lbl.textContent = '周报总结';
+      a.onclick = e => { e.preventDefault(); openWeeklyOverlay(); };
+    });
     const foot = document.querySelector('.rail-foot');
     if (!foot || document.getElementById('csm-nav-setup')) return;
     const btnDiscover = document.createElement('button');
@@ -863,7 +911,7 @@
     }
   }
 
-  window.CSM_ASSISTANT_SHELL = { openTab, refreshEnv, promptAuth, getMissingAuth };
+  window.CSM_ASSISTANT_SHELL = { openTab, refreshEnv, promptAuth, getMissingAuth, openWeeklyOverlay };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 })();

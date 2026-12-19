@@ -426,9 +426,9 @@ pre.code {
     </nav>
 
     <div class="rail-foot">
-      <a class="nav-item" href="/weekly" target="_blank" title="周报总结">
-        <span class="nav-ico">▤</span><span class="nav-lbl">周报总结 ↗</span>
-      </a>
+      <button class="nav-item" type="button" onclick="window.CSM_ASSISTANT_SHELL ? window.CSM_ASSISTANT_SHELL.openWeeklyOverlay() : (location.href='/weekly')" title="周报总结">
+        <span class="nav-ico">▤</span><span class="nav-lbl">周报总结</span>
+      </button>
       <button class="nav-item" onclick="openSettings()" title="自动化规则">
         <span class="nav-ico">☰</span><span class="nav-lbl">自动化规则</span>
       </button>
@@ -1953,7 +1953,7 @@ function openPalette() {
     { lbl: "发起资源接力", act: () => openResRelay() },
     { lbl: "新建智能提醒", act: () => openReminderAdd() },
     { lbl: "检查连接与环境状态", act: () => { switchView("system"); runHealthCheck(); } },
-    { lbl: "打开周报总结", act: () => window.open("/weekly", "_blank") },
+    { lbl: "打开周报总结", act: () => window.CSM_ASSISTANT_SHELL ? window.CSM_ASSISTANT_SHELL.openWeeklyOverlay() : (location.href = "/weekly") },
     ...(D?.my_projects || []).map(p => ({ lbl: `筛选项目：${p}`, act: () => setProj(p) })),
   ];
   openModal("快速跳转 / 命令 (⌘K)", `<input class="input" id="palQ" placeholder="输入关键词…" autofocus>
