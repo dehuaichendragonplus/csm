@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('assistantBridge', {
   runDwsLogin: (opts) => ipcRenderer.invoke('assistant:dws-login', opts || {}),
   cancelDwsLogin: () => ipcRenderer.invoke('assistant:dws-cancel'),
   installDws: () => ipcRenderer.invoke('assistant:dws-install'),
+  jiraLogin: (payload) => ipcRenderer.invoke('assistant:jira-login', payload || {}),
   saveJira: (payload) => ipcRenderer.invoke('assistant:jira-save', payload || {}),
   clearJira: () => ipcRenderer.invoke('assistant:jira-clear'),
   pickFolder: (startDir) => ipcRenderer.invoke('assistant:pick-folder', startDir),

@@ -363,3 +363,87 @@ test('assistant-host: runDwsLogin 去掉 --recommend 并在已知报错时提示
   assert.strictEqual(res.fallbackDevice, true);
   assert.ok(res.error.includes('设备码登录'));
 });
+
+test('assistant-host: loginJiraWithAccount 通过登录会话自动签发 PAT、加密保存并清理临时会话', async () => {
+  let clearedStorage = false;
+  let capturedPatBody = null;
+  const jiraServer = http.createServer((req, res) => {
+    if (req.url === '/rest/api/2/myself') {
+      const auth = req.headers.authorization || '';
+      const cookie = req.headers.cookie || '';
+      if (auth === 'Bearer MINTED_PAT_XYZ' || cookie.includes('JSESSIONID=VALID_SESS')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ name: 'lisi', displayName: '李四', emailAddress: 'lisi@example.com' }));
+        return;
+      }
+      res.writeHead(401);
+      res.end('{}');
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/rest/pat/latest/tokens') {
+      let body = '';
+      req.on('data', c => { body += c; });
+      req.on('end', () => {
+        capturedPatBody = JSON.parse(body || '{}');
+        res.writeHead(201, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ id: 9, name: capturedPatBody.name, rawToken: 'MINTED_PAT_XYZ' }));
+      });
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end('<html><body>login</body></html>');
+  });
+  await new Promise(r => jiraServer.listen(0, '127.0.0.1', r));
+  const jiraBase = `http://127.0.0.1:${jiraServer.address().port}`;
+
+  class FakeLoginWin extends EventEmitter {
+    constructor(opts) {
+      super();
+      this.opts = opts;
+      this.destroyed = false;
+      this.webContents = Object.assign(new EventEmitter(), {
+        session: {
+          cookies: {
+            get: async () => [{ name: 'JSESSIONID', value: 'VALID_SESS' }]
+          },
+          clearStorageData: async () => { clearedStorage = true; }
+        }
+      });
+    }
+    isDestroyed() { return this.destroyed; }
+    loadURL() {
+      // 模拟用户登录完成跳转回首页
+      setImmediate(() => this.webContents.emit('did-navigate', {}, `${jiraBase}/secure/Dashboard.jspa`));
+      return Promise.resolve();
+    }
+    destroy() { this.destroyed = true; this.emit('closed'); }
+  }
+
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'csm-ah-jira-'));
+  const host = createAssistantHost({
+    BrowserWindow: FakeLoginWin,
+    safeStorage: createMockSafeStorage(true),
+    dataDir,
+    assistantDir: path.join(__dirname, '..', 'assistant'),
+    shell: { openExternal: () => {} },
+    dialog: { showOpenDialog: async () => ({ canceled: true }) },
+    Notification: { isSupported: () => false },
+    log: () => {}
+  });
+  try {
+    const res = await host.loginJiraWithAccount({ jiraBase });
+    assert.strictEqual(res.ok, true);
+    assert.strictEqual(res.user.name, 'lisi');
+    assert.strictEqual(res.user.displayName, '李四');
+    assert.strictEqual(host.getSecret('jira_token'), 'MINTED_PAT_XYZ');
+    assert.strictEqual(host.getSecret('jira_base'), jiraBase);
+    assert.strictEqual(clearedStorage, true);
+    assert.ok(capturedPatBody && String(capturedPatBody.name).startsWith('CSM-Assistant-'));
+    // 确认落盘密文不含明文 PAT
+    const rawSecrets = fs.readFileSync(path.join(dataDir, 'dingtalk-assistant', 'secrets.json'), 'utf8');
+    assert.strictEqual(rawSecrets.includes('MINTED_PAT_XYZ'), false);
+  } finally {
+    host.dispose();
+    await new Promise(r => jiraServer.close(r));
+  }
+});

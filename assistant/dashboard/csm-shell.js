@@ -198,17 +198,24 @@
       </div>
       <div class="csm-card">
         <div class="csm-row"><strong>3. 连接 Jira（可选，用于个人工单跟进）</strong><span class="csm-badge ${st && st.jira_configured ? 'ok' : ''}">${st && st.jira_configured ? '已加密配置' : '未配置'}</span></div>
-        <div class="csm-muted" style="margin-top:6px">步骤：① 点击下方链接在浏览器打开 Jira → ② 右上角头像 → Personal Access Tokens → Create token → ③ 复制粘贴回来（使用系统钥匙串/DPAPI 加密保存）。</div>
-        <div class="csm-row" style="margin-top:8px;justify-content:flex-start">
-          ${patUrl ? `<a class="csm-btn" href="${esc(patUrl)}" target="_blank" rel="noopener">打开 Jira Token 页面 ↗</a>` : ''}
-          ${profileUrl ? `<a class="csm-btn" href="${esc(profileUrl)}" target="_blank" rel="noopener">打开个人资料页 ↗</a>` : ''}
-        </div>
+        <div class="csm-muted" style="margin-top:6px">直接使用你自己的 Jira 账号登录授权，CSM 会自动为你签发个人 Token 并通过系统钥匙串 / DPAPI 加密保存（不存密码、登录后立即清除登录 Cookie）。</div>
         <div class="csm-row" style="margin-top:10px;justify-content:flex-start">
           <input class="csm-input" id="csm-jira-base" value="${esc(jiraBase)}" placeholder="Jira 地址" style="flex:1 1 200px;min-width:160px">
-          <input class="csm-input" id="csm-jira-tok" type="password" placeholder="粘贴 Jira Personal Access Token" style="flex:2 1 220px;min-width:180px">
-          <button class="csm-btn primary" id="csm-jira-save">校验并加密保存</button>
+          <button class="csm-btn primary" id="csm-jira-login">用 Jira 账号登录授权（推荐）</button>
           ${st && st.jira_configured ? '<button class="csm-btn danger" id="csm-jira-clear">清除</button>' : ''}
         </div>
+        <details style="margin-top:10px">
+          <summary class="csm-muted" style="cursor:pointer">其他方式：手动粘贴 Personal Access Token</summary>
+          <div class="csm-muted" style="margin-top:6px">步骤：① 点击下方链接在浏览器打开 Jira → ② 右上角头像 → Personal Access Tokens → Create token → ③ 复制粘贴回来。</div>
+          <div class="csm-row" style="margin-top:8px;justify-content:flex-start">
+            ${patUrl ? `<a class="csm-btn" href="${esc(patUrl)}" target="_blank" rel="noopener">打开 Jira Token 页面 ↗</a>` : ''}
+            ${profileUrl ? `<a class="csm-btn" href="${esc(profileUrl)}" target="_blank" rel="noopener">打开个人资料页 ↗</a>` : ''}
+          </div>
+          <div class="csm-row" style="margin-top:8px;justify-content:flex-start">
+            <input class="csm-input" id="csm-jira-tok" type="password" placeholder="粘贴 Jira Personal Access Token" style="flex:2 1 220px;min-width:180px">
+            <button class="csm-btn" id="csm-jira-save">校验并加密保存</button>
+          </div>
+        </details>
         <div class="csm-muted" id="csm-jira-msg" style="margin-top:6px"></div>
       </div>
       <div class="csm-card">
@@ -275,6 +282,32 @@
     };
     loginBtn.onclick = () => doLogin(false);
     deviceBtn.onclick = () => doLogin(true);
+    const jiraLoginBtn = bd.querySelector('#csm-jira-login');
+    if (jiraLoginBtn) {
+      jiraLoginBtn.onclick = async () => {
+        const msg = bd.querySelector('#csm-jira-msg');
+        const base = bd.querySelector('#csm-jira-base').value.trim();
+        if (!bridge || !bridge.jiraLogin) {
+          msg.textContent = '请在 CSM 桌面客户端中使用 Jira 账号登录授权，或展开下方手动粘贴 Token。';
+          return;
+        }
+        jiraLoginBtn.disabled = true;
+        msg.textContent = '已弹出 Jira 登录窗口，请使用你自己的 Jira 账号完成登录…';
+        try {
+          const r = await bridge.jiraLogin({ jiraBase: base });
+          if (r && r.ok) {
+            msg.textContent = `✅ 授权成功并已加密保存：${(r.user && (r.user.displayName || r.user.name)) || ''}`;
+            await api('/api/identity', { method: 'POST', body: { refresh: true } }).catch(() => {});
+            clearDwsLogSub();
+            await renderSetup(bd);
+          } else {
+            msg.textContent = `❌ ${(r && r.error) || 'Jira 授权未完成'}`;
+          }
+        } finally {
+          jiraLoginBtn.disabled = false;
+        }
+      };
+    }
     bd.querySelector('#csm-jira-save').onclick = async () => {
       const msg = bd.querySelector('#csm-jira-msg');
       const base = bd.querySelector('#csm-jira-base').value.trim();
