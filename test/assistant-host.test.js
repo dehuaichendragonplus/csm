@@ -1,0 +1,161 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const http = require('node:http');
+const { EventEmitter } = require('node:events');
+const { createAssistantHost } = require('../electron/assistant-host');
+
+function createMockSafeStorage(available = true) {
+  return {
+    isEncryptionAvailable: () => available,
+    encryptString: s => Buffer.from('ENC:' + Buffer.from(s, 'utf8').toString('base64'), 'utf8'),
+    decryptString: buf => {
+      const text = buf.toString('utf8');
+      if (!text.startsWith('ENC:')) throw new Error('bad cipher');
+      return Buffer.from(text.slice(4), 'base64').toString('utf8');
+    }
+  };
+}
+
+function createMockWindowFactory() {
+  const created = [];
+  class MockBrowserWindow extends EventEmitter {
+    constructor(opts) {
+      super();
+      this.opts = opts;
+      this.destroyed = false;
+      this.minimized = false;
+      this.focusCount = 0;
+      this.loadedUrl = '';
+      this.webContents = Object.assign(new EventEmitter(), {
+        setWindowOpenHandler: () => {},
+        send: () => {}
+      });
+      created.push(this);
+    }
+    isDestroyed() { return this.destroyed; }
+    isMinimized() { return this.minimized; }
+    restore() { this.minimized = false; }
+    show() {}
+    focus() { this.focusCount++; }
+    loadURL(url) { this.loadedUrl = url; return Promise.resolve(); }
+    getBounds() { return { x: 100, y: 100, width: 1280, height: 840 }; }
+    destroy() { this.destroyed = true; this.emit('closed'); }
+  }
+  return { MockBrowserWindow, created };
+}
+
+function createMockChild() {
+  const proc = new EventEmitter();
+  proc.pid = 424242;
+  proc.killed = false;
+  proc.stdout = new EventEmitter();
+  proc.stderr = new EventEmitter();
+  proc.kill = () => { proc.killed = true; return true; };
+  return proc;
+}
+
+test('assistant-host: safeStorage 加密保存且磁盘不含明文，不可用时拒绝明文落盘', () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'csm-ah-sec-'));
+  const { MockBrowserWindow } = createMockWindowFactory();
+  const host = createAssistantHost({
+    BrowserWindow: MockBrowserWindow,
+    safeStorage: createMockSafeStorage(true),
+    dataDir,
+    assistantDir: path.join(__dirname, '..', 'assistant'),
+    shell: { openExternal: () => {} },
+    dialog: { showOpenDialog: async () => ({ canceled: true }) },
+    Notification: { isSupported: () => false },
+    log: () => {}
+  });
+
+  const saved = host.saveSecret('jira_token', 'MY_REAL_JIRA_PAT_123');
+  assert.strictEqual(saved.ok, true);
+  const secretsFile = path.join(dataDir, 'dingtalk-assistant', 'secrets.json');
+  const raw = fs.readFileSync(secretsFile, 'utf8');
+  assert.strictEqual(raw.includes('MY_REAL_JIRA_PAT_123'), false);
+  assert.strictEqual(host.getSecret('jira_token'), 'MY_REAL_JIRA_PAT_123');
+  host.clearSecret('jira_token');
+  assert.strictEqual(host.getSecret('jira_token'), '');
+
+  const noEncHost = createAssistantHost({
+    BrowserWindow: MockBrowserWindow,
+    safeStorage: createMockSafeStorage(false),
+    dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'csm-ah-noenc-')),
+    assistantDir: path.join(__dirname, '..', 'assistant'),
+    shell: { openExternal: () => {} },
+    dialog: { showOpenDialog: async () => ({ canceled: true }) },
+    Notification: { isSupported: () => false },
+    log: () => {}
+  });
+  const blocked = noEncHost.saveSecret('jira_token', 'SHOULD_NOT_SAVE');
+  assert.strictEqual(blocked.ok, false);
+  assert.strictEqual(noEncHost.getSecret('jira_token'), '');
+});
+
+test('assistant-host: secrets.json 损毁时安全降级不崩溃', () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'csm-ah-bad-'));
+  const dir = path.join(dataDir, 'dingtalk-assistant');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'secrets.json'), '{CORRUPTED_JSON');
+  const { MockBrowserWindow } = createMockWindowFactory();
+  const host = createAssistantHost({
+    BrowserWindow: MockBrowserWindow,
+    safeStorage: createMockSafeStorage(true),
+    dataDir,
+    assistantDir: path.join(__dirname, '..', 'assistant'),
+    shell: { openExternal: () => {} },
+    dialog: { showOpenDialog: async () => ({ canceled: true }) },
+    Notification: { isSupported: () => false },
+    log: () => {}
+  });
+  assert.strictEqual(host.getSecret('jira_token'), '');
+});
+
+test('assistant-host: openWindow 单例聚焦，检测到外部旧实例时不抢端口且 dispose 清理子进程', async () => {
+  const stub = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end('<!DOCTYPE html><html><head><title>钉钉私人助手</title></head></html>');
+  });
+  await new Promise(r => stub.listen(0, '127.0.0.1', r));
+  const stubPort = stub.address().port;
+  const stubUrl = `http://127.0.0.1:${stubPort}/`;
+
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'csm-ah-win-'));
+  const { MockBrowserWindow, created } = createMockWindowFactory();
+  const spawned = [];
+  const host = createAssistantHost({
+    BrowserWindow: MockBrowserWindow,
+    safeStorage: createMockSafeStorage(true),
+    dataDir,
+    assistantDir: path.join(__dirname, '..', 'assistant'),
+    preferredPort: stubPort,
+    shell: { openExternal: () => {} },
+    dialog: { showOpenDialog: async () => ({ canceled: true }) },
+    Notification: { isSupported: () => false },
+    spawnImpl: () => { const c = createMockChild(); spawned.push(c); return c; },
+    killTreeImpl: proc => proc.kill(),
+    log: () => {}
+  });
+
+  try {
+    const first = await host.openWindow();
+    assert.strictEqual(first.ok, true);
+    assert.strictEqual(first.externalDetected, true);
+    assert.strictEqual(first.url, stubUrl);
+    assert.strictEqual(created.length, 1);
+    assert.strictEqual(spawned.length, 0);
+
+    const second = await host.openWindow();
+    assert.strictEqual(second.ok, true);
+    assert.strictEqual(created.length, 1);
+    assert.ok(created[0].focusCount >= 1);
+
+    host.dispose();
+  } finally {
+    await new Promise(r => stub.close(r));
+  }
+});

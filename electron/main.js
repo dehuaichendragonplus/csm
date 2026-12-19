@@ -4,10 +4,11 @@
 // 数据目录、OAuth 凭证、Google 登录走系统浏览器、PATH 补全、原生选目录。
 const path = require('node:path');
 const fs = require('node:fs');
-const { app, BrowserWindow, dialog, shell, ipcMain, net, Notification: ElectronNotification } = require('electron');
+const { app, BrowserWindow, dialog, shell, ipcMain, net, safeStorage, Notification: ElectronNotification } = require('electron');
 const { fixProcessEnv } = require('../lib/shell-env');
 const oauth = require('../lib/oauth');
 const { createAppUpdater } = require('./updater');
+const { createAssistantHost } = require('./assistant-host');
 
 if (app) app.setName('CSM');
 
@@ -21,6 +22,7 @@ const USER_CREDENTIALS = path.join(DATA_DIR, 'credentials.json');
 let mainWindow = null;
 let serverInfo = null;
 let appUpdater = null;
+let assistantHost = null;
 
 // ---------- 日志：打包后没有终端，写一份到数据目录便于排查 ----------
 function setupFileLog() {
@@ -147,8 +149,12 @@ ipcMain.handle('show-notification', (_event, payload) => {
 const UPDATE_FIRST_CHECK_DELAY_MS = 3000;
 const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
-// 关闭本机 Express 服务（含 SSE 长连接），保证退出/覆盖安装时进程能干净结束
+// 关闭本机 Express 服务（含 SSE 长连接）与钉钉助手托管子进程，保证退出/覆盖安装时进程能干净结束
 function closeServer() {
+  if (assistantHost) {
+    try { assistantHost.dispose(); } catch (err) { console.warn('[app] dispose assistant failed:', err && err.message); }
+    assistantHost = null;
+  }
   const srv = serverInfo && serverInfo.server;
   if (!srv) return;
   try {
@@ -159,6 +165,45 @@ function closeServer() {
   }
   serverInfo = { ...serverInfo, server: null };
 }
+
+function resolveAssistantDir() {
+  if (app.isPackaged) return path.join(process.resourcesPath, 'assistant');
+  return path.join(ROOT, 'assistant');
+}
+
+function getCsmProjectList() {
+  try {
+    const reg = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'projects.json'), 'utf8'));
+    if (Array.isArray(reg)) return reg;
+    if (reg && Array.isArray(reg.projects)) return reg.projects;
+  } catch (_) { /* ignore */ }
+  return [];
+}
+
+function setupAssistantHost() {
+  assistantHost = createAssistantHost({
+    BrowserWindow,
+    dialog,
+    shell,
+    Notification: ElectronNotification,
+    safeStorage,
+    dataDir: DATA_DIR,
+    assistantDir: resolveAssistantDir(),
+    getCsmProjects: getCsmProjectList,
+    log: (...args) => console.log(...args)
+  });
+}
+
+ipcMain.handle('assistant:open-window', () => assistantHost ? assistantHost.openWindow() : { ok: false, error: '助手宿主未初始化' });
+ipcMain.handle('assistant:get-status', () => assistantHost ? assistantHost.getStatus() : { running: false });
+ipcMain.handle('assistant:start', () => assistantHost ? assistantHost.startMonitor() : { ok: false });
+ipcMain.handle('assistant:stop', () => assistantHost ? assistantHost.stopMonitor() : { ok: false });
+ipcMain.handle('assistant:dws-login', (_e, opts) => assistantHost ? assistantHost.runDwsLogin(opts) : { ok: false });
+ipcMain.handle('assistant:dws-install', () => assistantHost ? assistantHost.installDws() : { ok: false });
+ipcMain.handle('assistant:jira-save', (_e, payload) => assistantHost ? assistantHost.verifyAndSaveJiraToken(payload || {}) : { ok: false });
+ipcMain.handle('assistant:jira-clear', () => assistantHost ? assistantHost.clearSecret('jira_token') : { ok: false });
+ipcMain.handle('assistant:pick-folder', (_e, startDir) => assistantHost ? assistantHost.pickFolder(startDir) : { cancelled: true });
+ipcMain.handle('assistant:csm-projects', () => getCsmProjectList());
 
 function setupUpdater() {
   appUpdater = createAppUpdater({
@@ -277,6 +322,7 @@ async function start() {
     authSuccessHtml: AUTH_SUCCESS_HTML
   });
   setupUpdater();
+  setupAssistantHost();
   createWindow();
 }
 

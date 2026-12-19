@@ -1,0 +1,507 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const http = require('node:http');
+const { spawn, execFileSync } = require('node:child_process');
+const { findAvailablePort } = require('../lib/port-scanner');
+const { probeDingTalkAssistant } = require('../lib/dingtalk-assistant');
+
+const DEFAULT_PORT = 8787;
+const READY_TIMEOUT_MS = 12000;
+
+function killProcessTree(proc) {
+  if (!proc || proc.killed || !proc.pid) return;
+  try {
+    if (process.platform === 'win32') {
+      spawn('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+      return;
+    }
+    try { process.kill(-proc.pid, 'SIGTERM'); } catch (_) { proc.kill('SIGTERM'); }
+  } catch (_) { /* ignore */ }
+}
+
+function findCommand(candidates, extraArgs = ['--version']) {
+  for (const cand of candidates) {
+    try {
+      const args = Array.isArray(cand) ? cand.slice(1) : extraArgs;
+      const bin = Array.isArray(cand) ? cand[0] : cand;
+      const out = execFileSync(bin, args, {
+        encoding: 'utf8',
+        timeout: 4000,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true
+      });
+      return { available: true, bin, prefixArgs: Array.isArray(cand) ? cand.slice(1) : [], version: (out || '').trim().split(/\r?\n/)[0] || '' };
+    } catch (_) { /* try next */ }
+  }
+  return { available: false, bin: '', prefixArgs: [], version: '' };
+}
+
+function detectPython() {
+  const candidates = process.platform === 'win32'
+    ? [['py', '-3', '--version'], 'python', 'python3']
+    : ['python3', 'python'];
+  for (const c of candidates) {
+    const bin = Array.isArray(c) ? c[0] : c;
+    const prefix = Array.isArray(c) ? [c[1]] : [];
+    const args = [...prefix, '-c', 'import sys; print(sys.version.split()[0])'];
+    try {
+      const ver = execFileSync(bin, args, {
+        encoding: 'utf8',
+        timeout: 4000,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true
+      }).trim();
+      const parts = ver.split('.').map(n => parseInt(n, 10));
+      if (parts[0] >= 3 && parts[1] >= 10) {
+        return { available: true, bin, prefixArgs: prefix, version: `Python ${ver}` };
+      }
+    } catch (_) { /* continue */ }
+  }
+  return { available: false, bin: '', prefixArgs: [], version: '' };
+}
+
+function createAssistantHost({
+  BrowserWindow,
+  dialog,
+  shell,
+  Notification,
+  safeStorage,
+  dataDir,
+  assistantDir,
+  preferredPort = DEFAULT_PORT,
+  getCsmProjects = () => [],
+  spawnImpl = spawn,
+  killTreeImpl = killProcessTree,
+  log = () => {}
+}) {
+  const assistantDataDir = path.join(dataDir, 'dingtalk-assistant');
+  const secretsFile = path.join(assistantDataDir, 'secrets.json');
+  const boundsFile = path.join(assistantDataDir, 'window-bounds.json');
+  const serverScript = path.join(assistantDir, 'dashboard', 'server.py');
+  const monitorScript = path.join(assistantDir, 'monitor_dws.py');
+
+  let childWindow = null;
+  let serverProc = null;
+  let monitorProc = null;
+  let notifyServer = null;
+  let notifyUrl = '';
+  let activeUrl = '';
+  let activePort = 0;
+  let externalDetected = false;
+  let dwsLoginProc = null;
+
+  function ensureDataDir() {
+    fs.mkdirSync(assistantDataDir, { recursive: true });
+  }
+
+  function loadSecretsMap() {
+    try {
+      if (!fs.existsSync(secretsFile)) return {};
+      const parsed = JSON.parse(fs.readFileSync(secretsFile, 'utf8'));
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function saveSecretsMap(map) {
+    ensureDataDir();
+    const tmp = `${secretsFile}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(map, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmp, secretsFile);
+  }
+
+  function saveSecret(key, value) {
+    if (!key) return { ok: false, error: '缺少密钥名称' };
+    if (!safeStorage || typeof safeStorage.isEncryptionAvailable !== 'function' || !safeStorage.isEncryptionAvailable()) {
+      return { ok: false, error: '系统加密存储不可用，已拒绝明文保存' };
+    }
+    try {
+      const map = loadSecretsMap();
+      const enc = safeStorage.encryptString(String(value || ''));
+      map[key] = enc.toString('base64');
+      saveSecretsMap(map);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err && err.message || '加密保存失败' };
+    }
+  }
+
+  function getSecret(key) {
+    if (!key || !safeStorage || typeof safeStorage.isEncryptionAvailable !== 'function' || !safeStorage.isEncryptionAvailable()) {
+      return '';
+    }
+    try {
+      const map = loadSecretsMap();
+      const b64 = map[key];
+      if (!b64 || typeof b64 !== 'string') return '';
+      return safeStorage.decryptString(Buffer.from(b64, 'base64'));
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function clearSecret(key) {
+    try {
+      const map = loadSecretsMap();
+      delete map[key];
+      saveSecretsMap(map);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err && err.message || '清除失败' };
+    }
+  }
+
+  function loadBounds() {
+    try {
+      const b = JSON.parse(fs.readFileSync(boundsFile, 'utf8'));
+      if (b && b.width >= 900 && b.height >= 600) return b;
+    } catch (_) { /* ignore */ }
+    return { width: 1280, height: 840 };
+  }
+
+  function saveBounds(win) {
+    try {
+      ensureDataDir();
+      fs.writeFileSync(boundsFile, JSON.stringify(win.getBounds()), 'utf8');
+    } catch (_) { /* ignore */ }
+  }
+
+  function showNativeNotification({ title, body }) {
+    if (!Notification || !Notification.isSupported || !Notification.isSupported()) return false;
+    try {
+      const n = new Notification({ title: title || '钉钉私人助手', body: body || '' });
+      if (typeof n.on === 'function') {
+        n.on('click', () => openWindow().catch(() => {}));
+      }
+      n.show();
+      return true;
+    } catch (err) {
+      log(`[assistant] notification failed: ${err && err.message}`);
+      return false;
+    }
+  }
+
+  async function ensureNotifyServer() {
+    if (notifyServer && notifyUrl) return notifyUrl;
+    notifyServer = http.createServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/notify') {
+        let raw = '';
+        req.on('data', chunk => { raw += chunk; if (raw.length > 64 * 1024) req.destroy(); });
+        req.on('end', () => {
+          try { showNativeNotification(JSON.parse(raw || '{}')); } catch (_) { /* ignore */ }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end('{"ok":true}');
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise(resolve => notifyServer.listen(0, '127.0.0.1', resolve));
+    const addr = notifyServer.address();
+    notifyUrl = `http://127.0.0.1:${addr.port}/notify`;
+    return notifyUrl;
+  }
+
+  function buildChildEnv(port) {
+    const env = {
+      ...process.env,
+      PYTHONUTF8: '1',
+      PYTHONIOENCODING: 'utf-8',
+      CSM_ASSISTANT_DATA: assistantDataDir,
+      CSM_ASSISTANT_PORT: String(port),
+      CSM_NOTIFY_URL: notifyUrl
+    };
+    const jiraTok = getSecret('jira_token');
+    if (jiraTok) env.JIRA_API_TOKEN = jiraTok;
+    const jenkinsTok = getSecret('jenkins_token');
+    if (jenkinsTok) env.JENKINS_TOKEN = jenkinsTok;
+    const jenkinsUrl = getSecret('jenkins_url');
+    if (jenkinsUrl) env.JENKINS_URL = jenkinsUrl;
+    const jenkinsUser = getSecret('jenkins_user');
+    if (jenkinsUser) env.JENKINS_USER = jenkinsUser;
+    return env;
+  }
+
+  async function waitForServer(url, timeoutMs = READY_TIMEOUT_MS) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const probe = await probeDingTalkAssistant({ url, timeoutMs: 500 });
+      if (probe.online) return true;
+      await new Promise(r => setTimeout(r, 250));
+    }
+    return false;
+  }
+
+  async function ensureBackend() {
+    if (activeUrl) {
+      const alive = await probeDingTalkAssistant({ url: activeUrl, timeoutMs: 500 });
+      if (alive.online) return { ok: true, url: activeUrl, externalDetected };
+    }
+    const existing = await probeDingTalkAssistant({ url: `http://127.0.0.1:${preferredPort}/`, timeoutMs: 600 });
+    if (existing.online) {
+      activeUrl = existing.url;
+      activePort = preferredPort;
+      externalDetected = true;
+      log(`[assistant] detected existing instance at ${activeUrl}`);
+      return { ok: true, url: activeUrl, externalDetected: true };
+    }
+    const py = detectPython();
+    if (!py.available) {
+      return { ok: false, error: '未检测到 Python 3.10+，请先安装 Python 后再打开钉钉私人助手。' };
+    }
+    ensureDataDir();
+    await ensureNotifyServer();
+    const port = await findAvailablePort(preferredPort);
+    const url = `http://127.0.0.1:${port}/`;
+    const proc = spawnImpl(py.bin, [...py.prefixArgs, serverScript], {
+      cwd: path.dirname(serverScript),
+      env: buildChildEnv(port),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+      windowsHide: true
+    });
+    serverProc = proc;
+    proc.stdout && proc.stdout.on('data', d => log(`[assistant:srv] ${String(d).trim()}`));
+    proc.stderr && proc.stderr.on('data', d => log(`[assistant:srv:err] ${String(d).trim()}`));
+    proc.on('exit', code => {
+      log(`[assistant] server exited code=${code}`);
+      if (serverProc === proc) serverProc = null;
+    });
+    const ready = await waitForServer(url);
+    if (!ready) {
+      return { ok: false, error: '钉钉私人助手后台启动超时，请查看日志。' };
+    }
+    activeUrl = url;
+    activePort = port;
+    externalDetected = false;
+    return { ok: true, url, externalDetected: false };
+  }
+
+  async function startMonitor() {
+    if (monitorProc) return { ok: true, running: true };
+    if (externalDetected) return { ok: true, running: true, externalDetected: true };
+    const py = detectPython();
+    if (!py.available) return { ok: false, error: '未检测到 Python 3.10+' };
+    ensureDataDir();
+    await ensureNotifyServer();
+    const proc = spawnImpl(py.bin, [...py.prefixArgs, monitorScript], {
+      cwd: assistantDir,
+      env: buildChildEnv(activePort || preferredPort),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+      windowsHide: true
+    });
+    monitorProc = proc;
+    proc.stdout && proc.stdout.on('data', d => log(`[assistant:mon] ${String(d).trim()}`));
+    proc.stderr && proc.stderr.on('data', d => log(`[assistant:mon:err] ${String(d).trim()}`));
+    proc.on('exit', () => { if (monitorProc === proc) monitorProc = null; });
+    return { ok: true, running: true };
+  }
+
+  function stopMonitor() {
+    if (monitorProc) {
+      killTreeImpl(monitorProc);
+      monitorProc = null;
+    }
+    return { ok: true, running: false };
+  }
+
+  function isAppOrigin(url) {
+    if (!activeUrl) return false;
+    try { return new URL(url).origin === new URL(activeUrl).origin; } catch (_) { return false; }
+  }
+
+  async function openWindow() {
+    if (childWindow && !childWindow.isDestroyed()) {
+      if (childWindow.isMinimized()) childWindow.restore();
+      childWindow.show();
+      childWindow.focus();
+      return { ok: true, url: activeUrl, externalDetected };
+    }
+    const backend = await ensureBackend();
+    if (!backend.ok) return backend;
+
+    const bounds = loadBounds();
+    const win = new BrowserWindow({
+      ...bounds,
+      minWidth: 960,
+      minHeight: 640,
+      title: '钉钉私人助手',
+      show: true,
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: false,
+        preload: path.join(__dirname, 'assistant-preload.js')
+      }
+    });
+    childWindow = win;
+    win.on('resize', () => saveBounds(win));
+    win.on('move', () => saveBounds(win));
+    win.on('closed', () => { childWindow = null; });
+    win.webContents.on('will-navigate', (event, url) => {
+      if (isAppOrigin(url)) return;
+      event.preventDefault();
+      if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    });
+    win.webContents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+      return { action: 'deny' };
+    });
+    await win.loadURL(backend.url);
+    win.focus();
+    return { ok: true, url: backend.url, externalDetected: backend.externalDetected };
+  }
+
+  function sendProgress(channel, payload) {
+    if (childWindow && !childWindow.isDestroyed()) {
+      childWindow.webContents.send(channel, payload);
+    }
+  }
+
+  async function runDwsLogin({ device = false } = {}) {
+    if (dwsLoginProc) return { ok: false, error: '已有正在进行的授权流程' };
+    const args = device ? ['auth', 'login', '--device'] : ['auth', 'login', '--recommend'];
+    return new Promise(resolve => {
+      let output = '';
+      const bin = process.platform === 'win32' ? 'dws.cmd' : 'dws';
+      let proc;
+      try {
+        proc = spawnImpl(bin, args, {
+          env: { ...process.env, PYTHONUTF8: '1' },
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true
+        });
+      } catch (err) {
+        return resolve({ ok: false, error: err && err.message || '无法启动 dws' });
+      }
+      dwsLoginProc = proc;
+      const onData = chunk => {
+        const text = String(chunk);
+        output += text;
+        sendProgress('assistant:dws-login-output', { text });
+      };
+      proc.stdout && proc.stdout.on('data', onData);
+      proc.stderr && proc.stderr.on('data', onData);
+      proc.on('error', err => {
+        dwsLoginProc = null;
+        resolve({ ok: false, error: err && err.message || '启动 dws 失败', output });
+      });
+      proc.on('close', code => {
+        dwsLoginProc = null;
+        resolve({ ok: code === 0, code, output });
+      });
+    });
+  }
+
+  async function installDws() {
+    return new Promise(resolve => {
+      const bin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+      let output = '';
+      let proc;
+      try {
+        proc = spawnImpl(bin, ['i', '-g', 'dingtalk-workspace-cli'], {
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true
+        });
+      } catch (err) {
+        return resolve({ ok: false, output: err && err.message || '无法执行 npm，请先安装 Node.js' });
+      }
+      proc.stdout && proc.stdout.on('data', d => { output += String(d); });
+      proc.stderr && proc.stderr.on('data', d => { output += String(d); });
+      proc.on('error', err => resolve({ ok: false, output: err && err.message || 'npm 执行失败' }));
+      proc.on('close', code => resolve({ ok: code === 0, code, output }));
+    });
+  }
+
+  async function verifyAndSaveJiraToken({ jiraBase, token }) {
+    const cleanBase = String(jiraBase || '').trim().replace(/\/+$/, '');
+    const cleanTok = String(token || '').trim();
+    if (!/^https?:\/\//i.test(cleanBase) || !cleanTok) {
+      return { ok: false, error: '请输入有效的 Jira 地址和 Token' };
+    }
+    try {
+      const resp = await fetch(`${cleanBase}/rest/api/2/myself`, {
+        headers: { Authorization: `Bearer ${cleanTok}`, Accept: 'application/json' }
+      });
+      if (!resp.ok) return { ok: false, error: `Jira 校验失败（HTTP ${resp.status}）` };
+      const user = await resp.json();
+      const saved = saveSecret('jira_token', cleanTok);
+      if (!saved.ok) return saved;
+      return {
+        ok: true,
+        user: {
+          name: user.name || '',
+          displayName: user.displayName || '',
+          emailAddress: user.emailAddress || ''
+        }
+      };
+    } catch (err) {
+      return { ok: false, error: `连接 Jira 失败：${err && err.message || '网络错误'}` };
+    }
+  }
+
+  async function pickFolder(startDir) {
+    const opts = { title: '选择项目或仓库目录', properties: ['openDirectory'] };
+    if (startDir && fs.existsSync(startDir)) opts.defaultPath = startDir;
+    const parent = childWindow && !childWindow.isDestroyed() ? childWindow : undefined;
+    const result = parent ? await dialog.showOpenDialog(parent, opts) : await dialog.showOpenDialog(opts);
+    if (result.canceled || !result.filePaths || !result.filePaths[0]) return { cancelled: true };
+    return { path: result.filePaths[0] };
+  }
+
+  async function getStatus() {
+    return {
+      running: Boolean(serverProc || externalDetected),
+      monitorRunning: Boolean(monitorProc),
+      url: activeUrl,
+      externalDetected,
+      jiraConfigured: Boolean(getSecret('jira_token')),
+      jenkinsConfigured: Boolean(getSecret('jenkins_token')),
+      cli: {
+        python: detectPython(),
+        dws: findCommand(process.platform === 'win32' ? ['dws.cmd', 'dws'] : ['dws']),
+        git: findCommand(['git']),
+        claude: findCommand(process.platform === 'win32' ? ['claude.cmd', 'claude'] : ['claude'])
+      },
+      csmProjects: getCsmProjects()
+    };
+  }
+
+  function dispose() {
+    if (dwsLoginProc) { killTreeImpl(dwsLoginProc); dwsLoginProc = null; }
+    if (monitorProc) { killTreeImpl(monitorProc); monitorProc = null; }
+    if (serverProc) { killTreeImpl(serverProc); serverProc = null; }
+    if (notifyServer) {
+      try {
+        if (typeof notifyServer.closeAllConnections === 'function') notifyServer.closeAllConnections();
+        notifyServer.close();
+      } catch (_) { /* ignore */ }
+      notifyServer = null;
+    }
+    if (childWindow && !childWindow.isDestroyed()) {
+      try { childWindow.destroy(); } catch (_) { /* ignore */ }
+      childWindow = null;
+    }
+  }
+
+  return {
+    openWindow,
+    getStatus,
+    startMonitor,
+    stopMonitor,
+    runDwsLogin,
+    installDws,
+    saveSecret,
+    getSecret,
+    clearSecret,
+    verifyAndSaveJiraToken,
+    pickFolder,
+    dispose
+  };
+}
+
+module.exports = { createAssistantHost, killProcessTree, detectPython };

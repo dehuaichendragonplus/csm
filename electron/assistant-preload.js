@@ -1,0 +1,21 @@
+'use strict';
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('assistantBridge', {
+  isElectron: true,
+  platform: process.platform,
+  getStatus: () => ipcRenderer.invoke('assistant:get-status'),
+  startMonitor: () => ipcRenderer.invoke('assistant:start'),
+  stopMonitor: () => ipcRenderer.invoke('assistant:stop'),
+  runDwsLogin: (opts) => ipcRenderer.invoke('assistant:dws-login', opts || {}),
+  installDws: () => ipcRenderer.invoke('assistant:dws-install'),
+  saveJira: (payload) => ipcRenderer.invoke('assistant:jira-save', payload || {}),
+  clearJira: () => ipcRenderer.invoke('assistant:jira-clear'),
+  pickFolder: (startDir) => ipcRenderer.invoke('assistant:pick-folder', startDir),
+  getCsmProjects: () => ipcRenderer.invoke('assistant:csm-projects'),
+  onDwsLoginOutput: (callback) => {
+    const listener = (_e, data) => callback(data);
+    ipcRenderer.on('assistant:dws-login-output', listener);
+    return () => ipcRenderer.removeListener('assistant:dws-login-output', listener);
+  }
+});
