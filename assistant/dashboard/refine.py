@@ -17,14 +17,17 @@ import time
 from datetime import datetime, timedelta
 
 import agent
+import platform_compat
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-sys.path.insert(0, ROOT)
-import monitor as base  # noqa: E402
+DATA_DIR = platform_compat.default_data_dir()
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+import monitor_dws as base  # noqa: E402
 
-EVENTS = os.path.join(ROOT, "logs", "events.jsonl")
-STORE = os.path.join(HERE, "ai_reqs.json")
+EVENTS = os.path.join(DATA_DIR, "logs", "events.jsonl")
+STORE = os.path.join(DATA_DIR, "ai_reqs.json")
 LOOKBACK_DAYS = 3
 BATCH = 12
 NOTIFY_WINDOW_MIN = 30  # 只对这么久以内的消息弹通知，避免补研判历史时刷屏
@@ -161,7 +164,7 @@ def build_prompt(batch, context, open_reqs=None):
 {ctx or '    （无）'}
   消息原文:
     {clean(e.get('content')).replace(chr(10), chr(10) + '    ')}""")
-    return f"""你在帮「{me}」筛选钉钉消息。{me}是一家手游公司的 Unity 程序负责人，同时负责多个项目（出包、提审、证书、功能开发、配置、bug 修复等）。
+    return f"""你在帮「{me}」筛选钉钉消息。{me}正在跟进多个项目的日常协作任务（需求、问题修复、配置、资源、出包、排期等）。
 判断下面每条消息是否是**需要{me}本人去处理/跟进/回复确认的工作需求**，并把真正的需求提炼出来。
 
 判定标准：

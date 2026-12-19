@@ -351,7 +351,7 @@ def create_task(source, ref, title, project, repo, context, meta=None, auto=Fals
     return True, "已加入自主执行队列", tid
 
 
-SYSTEM_RULES = """你是在后台无人值守运行的自主执行 Agent，替用户（Unity 手游项目的程序负责人）完成一项开发任务。
+SYSTEM_RULES = """你是在后台无人值守运行的自主执行 Agent，替用户完成一项项目任务。
 硬性规则：
 1. 只在当前工作目录（一个独立的 git worktree，分支 {branch}）里修改文件。你没有向其他目录写入的权限。
 2. 改完后用 `git add` + `git commit` 在当前分支提交，提交信息用中文（feat:/fix:/chore: 前缀）。可以分多次提交。
@@ -1290,7 +1290,7 @@ def pick(groups, key, source, allow, builder, wait=False):
         create_task(source, k, spec["title"], spec["project"], spec["repo"], spec["context"], spec.get("meta"), auto=True)
 
 
-READY_PROMPT = """你在帮一位 Unity 手游项目的程序负责人判断：钉钉群里的这个需求，讨论是否已经有了结论、信息是否足够让程序直接动手。
+READY_PROMPT = """你在帮用户判断：钉钉群里的这个任务，讨论是否已经有了结论、信息是否足够直接动手处理。
 注意：群里经常边讨论边改方案（先说 A，后来说"那就这个吧"改成 B；或者"先过审，关卡先不改"），也可能还在等别人给资源、尺寸、确认。
 
 AI 提炼的需求：{title}

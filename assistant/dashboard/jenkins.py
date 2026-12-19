@@ -11,23 +11,86 @@ import re
 import urllib.parse
 import urllib.request
 
+import platform_compat
+
 HERE = os.path.dirname(os.path.abspath(__file__))
-LOG_DIR = os.path.join(HERE, "build_logs")
+DATA_DIR = platform_compat.default_data_dir()
+LOG_DIR = os.path.join(DATA_DIR, "build_logs")
 
 _cfg = None
+_perm_cache = None
+
+
+def reset_cache():
+    global _cfg, _perm_cache
+    _cfg = None
+    _perm_cache = None
 
 
 def cfg():
     global _cfg
     if _cfg is None:
+        env_url = (os.environ.get("JENKINS_URL") or os.environ.get("MCP_JENKINS_URL") or "").strip().rstrip("/")
+        env_user = (os.environ.get("JENKINS_USER") or os.environ.get("MCP_JENKINS_USER") or "").strip()
+        env_tok = (os.environ.get("JENKINS_TOKEN") or os.environ.get("MCP_JENKINS_API_TOKEN") or "").strip()
+        if env_url and env_user and env_tok:
+            _cfg = {
+                "url": env_url,
+                "auth": "Basic " + base64.b64encode(f"{env_user}:{env_tok}".encode()).decode(),
+                "source": "env",
+            }
+            return _cfg
         try:
             with open(os.path.expanduser("~/.claude.json"), encoding="utf-8") as f:
                 env = json.load(f)["mcpServers"]["jenkins"]["env"]
-            _cfg = {"url": env["MCP_JENKINS_URL"].rstrip("/"), "auth": "Basic " + base64.b64encode(
-                f'{env["MCP_JENKINS_USER"]}:{env["MCP_JENKINS_API_TOKEN"]}'.encode()).decode()}
+            _cfg = {
+                "url": env["MCP_JENKINS_URL"].rstrip("/"),
+                "auth": "Basic " + base64.b64encode(
+                    f'{env["MCP_JENKINS_USER"]}:{env["MCP_JENKINS_API_TOKEN"]}'.encode()
+                ).decode(),
+                "source": "mcp",
+            }
         except Exception as ex:
-            raise RuntimeError(f"读取 Jenkins 凭证失败（~/.claude.json 的 jenkins MCP 配置）：{ex!r}")
+            raise RuntimeError(f"未配置 Jenkins 凭证：{type(ex).__name__}")
     return _cfg
+
+
+def probe_permissions(force: bool = False, timeout: int = 5) -> dict:
+    """探测本机是否有可用的 Jenkins 凭证与只读/触发权限，无权限时自动降级为 readonly。"""
+    global _perm_cache
+    if _perm_cache is not None and not force:
+        return dict(_perm_cache)
+    try:
+        c = cfg()
+    except Exception:
+        _perm_cache = {
+            "mode": "readonly",
+            "can_read_logs": False,
+            "can_trigger": False,
+            "url": "",
+            "reason": "未配置 Jenkins 凭证（仅展示钉钉群内只读构建信息）",
+        }
+        return dict(_perm_cache)
+
+    try:
+        me = call(f"{c['url']}/me/api/json", timeout=timeout)
+        can_read = bool(me and (me.get("id") or me.get("fullName")))
+        _perm_cache = {
+            "mode": "full" if can_read else "readonly",
+            "can_read_logs": can_read,
+            "can_trigger": can_read,
+            "url": c["url"],
+            "reason": "已验证 Jenkins 访问权限" if can_read else "Jenkins 返回空身份，降级为只读模式",
+        }
+    except Exception as ex:
+        _perm_cache = {
+            "mode": "readonly",
+            "can_read_logs": False,
+            "can_trigger": False,
+            "url": c.get("url", ""),
+            "reason": f"无法访问 Jenkins（{type(ex).__name__}），仅展示钉钉群内只读构建信息",
+        }
+    return dict(_perm_cache)
 
 
 def call(url, method="GET", data=None, timeout=90, raw=False):

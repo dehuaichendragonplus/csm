@@ -23,7 +23,9 @@ BUILD_LOGS = os.path.join(HERE, "build_logs")
 COMPILE_CACHE = os.path.join(HERE, "compile_cache")
 DIFF_DIR = os.path.join(HERE, "autorun_diffs")
 MEDIA_CACHE = os.path.join(HERE, "media_cache")
-WT_ROOT = "/Volumes/Work/.claude-auto"
+import platform_compat
+DATA_DIR = platform_compat.default_data_dir()
+WT_ROOT = os.environ.get("CSM_WORKTREE_ROOT") or os.path.join(DATA_DIR, "worktrees")
 
 RETENTION_RULES = {
     "build_logs": {"path": BUILD_LOGS, "max_days": 14, "max_mb": 200},

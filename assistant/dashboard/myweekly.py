@@ -98,7 +98,7 @@ def build_prompt(week, me, src, prev_label, prev, projects=None):
 【下周计划】
 {prev['plan']}
 """
-    return f"""你在帮{me}（手游公司 Unity 程序负责人）写「成都三部周报」里他本人 {week['label']} 这一周的周报。
+    return f"""你在帮{me}写 {week['label']} 这一周的个人工作周报。
 下面是这周真实发生的工作素材。请据此写周报，用中文，只写素材里能找到依据的内容，不编造。
 
 只写这些项目：{"、".join(projects) if projects else "（不限）"}。素材或上周周报里出现的其他项目/工具（如不在列表中的工具仓）一律不写。

@@ -165,7 +165,7 @@ def call_claude(prompt, cwd, tools=True, timeout=900, model=None):
 def build_prompt(lead, thread, project, cwd, me):
     ctx = "\n".join(f'- [{t.get("when", "")[5:16]}] {t.get("sender") or ""}：{t.get("clean_content") or t.get("content") or ""}'
                     for t in thread)
-    return f"""你是{me or '我'}（Unity 手游项目的程序负责人）的助手。下面是钉钉里一条被判定为「待处理」的消息，请帮我分析，**只读，不要修改任何文件**。
+    return f"""你是{me or '我'}的助手。下面是钉钉里一条被判定为「待处理」的消息，请帮我分析，**只读，不要修改任何文件**。
 
 会话：{lead.get('chat')}
 项目：{project or '未识别'}
@@ -295,7 +295,7 @@ def handle_jira(issue, project, cwd, me):
     提示词里带工单链接，桌面版会按全局规则走 jira-dev 流程（拉单、分诊、修复、评论、流转）。"""
     prompt = f"""请处理这个 Jira 工单：{issue.get('url')}
 
-我是{me or '我'}（Unity 手游项目的程序负责人）。按 jira-dev 流程来：先用 jira MCP 拉取工单详情和附图，判断信息是否充分，
+我是{me or '我'}。请先拉取工单详情和附图，判断信息是否充分，
 再在当前代码目录里定位并修复。先简要说明你的理解和计划；推送、出包、删除资源等不可逆操作前先问我。
 
 工单：{issue.get('key')}  {issue.get('summary') or ''}

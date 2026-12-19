@@ -559,7 +559,7 @@ def probe_devices():
             ios = [l.strip() for l in (p.stdout or "").splitlines() if l.strip()]
         except Exception:
             pass
-    dqa_dir = "/Volumes/Work/device-qa"
+    dqa_dir = os.environ.get("CSM_DEVICE_QA_DIR") or ""
     return {
         "has_device_qa": os.path.isdir(dqa_dir),
         "android": android,

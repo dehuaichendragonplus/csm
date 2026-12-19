@@ -15,7 +15,7 @@ RULES_DIR = os.path.join(HERE, "autorun_rules")
 MAX_RULES = 40
 _lock = threading.Lock()
 
-LEARN_PROMPT = """你在帮一位 Unity 手游项目的程序负责人维护「项目长期规则」：AI 在后台自主改代码时必须遵守的约定。
+LEARN_PROMPT = """你在帮用户维护「项目长期规则」：AI 在后台自主处理任务时必须遵守的约定。
 下面是他对一次自主任务的反馈。请判断里面有没有**可以推广到这个项目以后其他任务**的规则。
 
 项目：{project}

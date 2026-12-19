@@ -37,45 +37,44 @@ import media
 import releasecheck
 import health
 import extras
+import platform_compat
+import identity
+import discovery
+import repo_policy
+import jenkins
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-EVENTS = os.path.join(ROOT, "logs", "events.jsonl")
-CONFIG = os.path.join(HERE, "projects.json")
-STATE = os.path.join(HERE, "state.json")
-BUILD_CACHE = os.path.join(HERE, "builds_backfill.json")
+DATA_DIR = platform_compat.default_data_dir()
+os.makedirs(DATA_DIR, exist_ok=True)
+TEMPLATE_PROJECTS = os.path.join(ROOT, "templates", "projects.default.json")
+EVENTS = os.path.join(DATA_DIR, "logs", "events.jsonl")
+CONFIG = os.path.join(DATA_DIR, "projects.json")
+STATE = os.path.join(DATA_DIR, "state.json")
+PROFILE = os.path.join(DATA_DIR, "profile.json")
+IGNORED_PATHS = os.path.join(DATA_DIR, "ignored_paths.json")
+BUILD_CACHE = os.path.join(DATA_DIR, "builds_backfill.json")
 HOME = os.path.expanduser("~")
 
-DEFAULT_CONFIG = {
-    "port": 8787,
-    "jira_base": "https://jira.dragonplus.vip",
-    "repo_roots": ["/Volumes/Work", HOME + "/Documents/dragonplus"],
-    # git fetch 会访问远端（只更新本地远程分支引用），默认关闭；开启后每 30 分钟一次
-    "git_fetch": False,
-    # 项目：别名用于把会话名 / 构建任务名 / 仓库名归到项目（不区分大小写的子串匹配）
-    "projects": [
-        {"name": "BubbleWord3", "jira": "BUB3", "aliases": ["bubbleword3", "bubble_word3", "bub3", "aquasort"]},
-        {"name": "FoodFlow1", "jira": "FOODF1", "aliases": ["foodflow1", "food_flow1", "foodflow"]},
-        {"name": "RoomMatch2", "jira": "RM2", "aliases": ["roommatch2", "room2", "roommatch", "tidy match"]},
-        {"name": "MergeX11", "jira": "MX11", "aliases": ["mergex11", "mx11"]},
-        {"name": "MergeCooking3", "jira": "MC3", "aliases": ["mergecooking3", "merge_cooking3", "mc3"]},
-        {"name": "MergeTM2", "jira": "MTM2", "aliases": ["mergetm2", "merge_match", "mtm2"]},
-        {"name": "SmashBlast1", "jira": "", "aliases": ["smashblast1", "smash_blast1"]},
-        {"name": "ProjectASMR2", "jira": "", "aliases": ["projectasmr2", "project_asmr2", "asmr2"]},
-        {"name": "FindTM2", "jira": "", "aliases": ["findtm2", "find_tm2"]},
-        {"name": "MergeX5", "jira": "", "aliases": ["mergex5", "mx5", "happy_merge_redecor"]},
-        {"name": "JigsawPuzzle1", "jira": "", "aliases": ["jigsawpuzzle1", "jigsaw1", "jigsaw"]},
-        {"name": "ArrowPuzzle10", "jira": "", "aliases": ["arrowpuzzle10", "arrow"]},
-        {"name": "TripleMatch", "jira": "", "aliases": ["triplematch", "match_frenzy", "tm1"]},
-        {"name": "FlowBlast3", "jira": "", "aliases": ["flowblast3", "flow_blast3"]},
-        {"name": "SyncManager", "jira": "", "aliases": ["syncmanager", "csm"]},
-        {"name": "device-qa", "jira": "", "aliases": ["device-qa", "device_qa"]},
-    ],
-    # 不显示的仓库（目录名）
-    "repo_ignore": ["_verify_ASMR2", "ReverseAPK", "NewDragonSDK", "NewDragonSDK_Full", "Cooking9Refactor", "TripleMatch"],
-    # 打包群：会话名含这些词的群用来回填构建记录
-    "build_chat_keywords": ["打包", "构建", "包包"],
-}
+def _load_template_config():
+    try:
+        with open(TEMPLATE_PROJECTS, encoding="utf-8") as f:
+            raw = json.load(f)
+        if isinstance(raw, dict):
+            return raw
+    except Exception:
+        pass
+    return {
+        "port": 8787,
+        "jira_base": "https://jira.dragonplus.vip",
+        "repo_roots": [],
+        "git_fetch": False,
+        "projects": [],
+        "repo_ignore": [],
+        "build_chat_keywords": ["打包", "构建", "包包"],
+    }
+
+DEFAULT_CONFIG = _load_template_config()
 
 lock = threading.Lock()
 data = {"requirements": [], "builds": [], "build_groups": [], "jira": {}, "repos": [], "releases": [],
@@ -402,18 +401,8 @@ _jira_token = None
 
 
 def jira_token():
-    """环境变量优先；开机自启时没有环境变量，从登录钥匙串读取"""
-    global _jira_token
-    if os.environ.get("JIRA_API_TOKEN"):
-        return os.environ["JIRA_API_TOKEN"]
-    if _jira_token is None:
-        try:
-            p = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", "dingding.jira",
-                                "-a", "JIRA_API_TOKEN", "-w"], capture_output=True, text=True, timeout=10)
-            _jira_token = p.stdout.strip() if p.returncode == 0 else ""
-        except Exception:
-            _jira_token = ""
-    return _jira_token
+    """仅从运行时注入的环境变量读取 Jira Token（Electron safeStorage 解密注入，不读钥匙串/不落明文）。"""
+    return (os.environ.get("JIRA_API_TOKEN") or "").strip()
 
 
 def jira_search(jql, fields="summary,status,project,assignee,reporter,priority,updated,created", n=50):
@@ -502,13 +491,23 @@ def jira_loop():
 
 def discover_repos():
     out = []
-    for root in CFG["repo_roots"]:
+    seen = set()
+    for p in CFG.get("projects") or []:
+        for raw_r in p.get("repos") or []:
+            nr = repo_policy.normalize_repo(raw_r)
+            if nr["path"] and os.path.isdir(nr["path"]) and os.path.exists(os.path.join(nr["path"], ".git")):
+                norm = platform_compat.normalize_path(nr["path"])
+                if norm not in seen:
+                    seen.add(norm)
+                    out.append(nr["path"])
+    for root in CFG.get("repo_roots") or []:
         for d in sorted(glob.glob(os.path.join(root, "*"))):
             name = os.path.basename(d)
-            if not (os.path.isdir(d) and os.path.exists(os.path.join(d, ".git"))) or name in CFG["repo_ignore"]:
+            if not (os.path.isdir(d) and os.path.exists(os.path.join(d, ".git"))) or name in CFG.get("repo_ignore", []):
                 continue
-            # 只看工作项目：在 Work 盘上，或能归到已配置的项目
-            if d.startswith("/Volumes/Work/") or project_of(name):
+            norm = platform_compat.normalize_path(d)
+            if norm not in seen and project_of(name):
+                seen.add(norm)
                 out.append(d)
     return out
 
@@ -769,21 +768,8 @@ def widget_settings():
 
 
 def set_widget_autostart(on):
-    """开机自启：写入 / 删除 LaunchAgent（只用 open 拉起小部件，不影响正在运行的实例）"""
-    uid = str(os.getuid())
-    if on:
-        with open(WIDGET_PLIST, "w", encoding="utf-8") as f:
-            f.write(f"""<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>local.dingding.widget</string>
-  <key>ProgramArguments</key><array><string>/usr/bin/open</string><string>-a</string><string>{WIDGET_APP}</string></array>
-  <key>RunAtLoad</key><true/>
-</dict></plist>
-""")
-    elif os.path.exists(WIDGET_PLIST):
-        subprocess.run(["launchctl", "bootout", f"gui/{uid}", WIDGET_PLIST], capture_output=True)
-        os.remove(WIDGET_PLIST)
+    """桌面悬浮窗已由 Electron 宿主统一替代，这里仅保留空实现以兼容旧配置请求。"""
+    return None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -799,7 +785,55 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b)
 
+    def _origin_ok(self):
+        origin = self.headers.get("Origin", "")
+        if origin and not re.match(r"^http://(127\.0\.0\.1|localhost):\d+$", origin):
+            self.send(403, '{"error":"forbidden"}')
+            return False
+        return True
+
+    def _read_json_body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        try:
+            return json.loads(self.rfile.read(n) or b"{}")
+        except Exception:
+            return {}
+
+    def _projects_payload(self):
+        return {
+            "ok": True,
+            "jira_base": CFG.get("jira_base") or "",
+            "projects": CFG.get("projects") or [],
+            "ignored_paths": load_ignored_paths(),
+        }
+
     def do_GET(self):
+        path_only = urllib.parse.urlparse(self.path).path
+        if path_only == "/api/env/status":
+            prof = identity.load_profile(PROFILE)
+            return self.send(200, json.dumps({
+                "ok": True,
+                "cli": platform_compat.detect_cli_status(),
+                "dws_auth": {
+                    "authenticated": bool(prof.get("dws_authenticated")),
+                    "user_name": prof.get("user_name") or "",
+                    "refresh_expires_at": prof.get("dws_refresh_expires_at") or "",
+                },
+                "jira_configured": bool(jira_token()),
+                "jira_base": CFG.get("jira_base") or "",
+                "jenkins": jenkins.probe_permissions(),
+                "data_dir": DATA_DIR,
+            }, ensure_ascii=False))
+        if path_only == "/api/identity":
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            if qs.get("refresh") == ["1"]:
+                repo_dirs = [r["path"] for p in (CFG.get("projects") or []) for r in (p.get("repos") or []) if isinstance(r, dict) and r.get("path")]
+                prof = identity.refresh_profile(PROFILE, CFG.get("jira_base") or "", jira_token(), repo_dirs)
+            else:
+                prof = identity.load_profile(PROFILE)
+            return self.send(200, json.dumps({"ok": True, "profile": prof}, ensure_ascii=False))
+        if path_only == "/api/projects":
+            return self.send(200, json.dumps(self._projects_payload(), ensure_ascii=False))
         if self.path.startswith("/api/widget_settings"):
             return self.send(200, json.dumps(widget_settings(), ensure_ascii=False))
         if self.path.split("?")[0] in ("/widget", "/widget.html"):
@@ -820,6 +854,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/api/weekly"):
             pl = weekly.payload(WEEKLY_ST, my_projects())
             pl["mine"] = myweekly.payload(WEEKLY_ST, me_name())
+            pl["readonly_shared"] = True
             return self.send(200, json.dumps(pl, ensure_ascii=False))
         if self.path.startswith("/api/auto/diff"):
             tid = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("id", [""])[0]
@@ -951,16 +986,148 @@ class Handler(BaseHTTPRequestHandler):
                 epl["devices"] = extras.probe_devices()
                 payload["extras"] = epl
                 payload["media_cache"] = media.cache_stats()
+                payload["jenkins"] = jenkins.probe_permissions()
+                payload["identity"] = identity.load_profile(PROFILE)
                 return self.send(200, json.dumps(payload, ensure_ascii=False))
+        self.send(404, '{"error":"not found"}')
+
+    def do_PUT(self):
+        if not self._origin_ok():
+            return
+        body = self._read_json_body()
+        path_only = urllib.parse.urlparse(self.path).path
+        if path_only.startswith("/api/projects/"):
+            target_name = urllib.parse.unquote(path_only[len("/api/projects/"):]).strip()
+            projs = CFG.setdefault("projects", [])
+            idx = next((i for i, p in enumerate(projs) if p.get("name") == target_name), -1)
+            if idx < 0:
+                return self.send(404, json.dumps({"ok": False, "msg": "项目不存在"}, ensure_ascii=False))
+            cur = dict(projs[idx])
+            if body.get("name") and str(body["name"]).strip():
+                cur["name"] = str(body["name"]).strip()
+            if "jira" in body:
+                cur["jira"] = str(body.get("jira") or "").strip()
+            if "aliases" in body and isinstance(body.get("aliases"), list):
+                cur["aliases"] = [str(a).strip() for a in body["aliases"] if str(a).strip()]
+            if "enabled" in body:
+                cur["enabled"] = bool(body.get("enabled"))
+            if "repos" in body and isinstance(body.get("repos"), list):
+                cur["repos"] = [repo_policy.normalize_repo(r) for r in body["repos"] if r]
+            projs[idx] = cur
+            save_projects_cfg()
+            return self.send(200, json.dumps(self._projects_payload(), ensure_ascii=False))
+        self.send(404, '{"error":"not found"}')
+
+    def do_DELETE(self):
+        if not self._origin_ok():
+            return
+        path_only = urllib.parse.urlparse(self.path).path
+        if path_only.startswith("/api/projects/"):
+            target_name = urllib.parse.unquote(path_only[len("/api/projects/"):]).strip()
+            projs = CFG.get("projects") or []
+            next_projs = [p for p in projs if p.get("name") != target_name]
+            if len(next_projs) == len(projs):
+                return self.send(404, json.dumps({"ok": False, "msg": "项目不存在"}, ensure_ascii=False))
+            CFG["projects"] = next_projs
+            save_projects_cfg()
+            return self.send(200, json.dumps(self._projects_payload(), ensure_ascii=False))
         self.send(404, '{"error":"not found"}')
 
     def do_POST(self):
         # 只接受本机页面的请求
-        origin = self.headers.get("Origin", "")
-        if origin and not re.match(r"^http://(127\.0\.0\.1|localhost):\d+$", origin):
-            return self.send(403, '{"error":"forbidden"}')
-        n = int(self.headers.get("Content-Length") or 0)
-        body = json.loads(self.rfile.read(n) or b"{}")
+        if not self._origin_ok():
+            return
+        body = self._read_json_body()
+        path_only = urllib.parse.urlparse(self.path).path
+        if path_only == "/api/identity":
+            prof = identity.load_profile(PROFILE)
+            if "aliases" in body and isinstance(body["aliases"], list):
+                prof["aliases"] = [str(a).strip() for a in body["aliases"] if str(a).strip()]
+            if body.get("refresh"):
+                repo_dirs = [r["path"] for p in (CFG.get("projects") or []) for r in (p.get("repos") or []) if isinstance(r, dict) and r.get("path")]
+                identity.save_profile(PROFILE, prof)
+                prof = identity.refresh_profile(PROFILE, CFG.get("jira_base") or "", jira_token(), repo_dirs)
+            else:
+                prof = identity.save_profile(PROFILE, prof)
+            global ME_NAME
+            ME_NAME = ""
+            return self.send(200, json.dumps({"ok": True, "profile": prof}, ensure_ascii=False))
+        if path_only == "/api/jira/verify":
+            base = str(body.get("jira_base") or CFG.get("jira_base") or "").strip()
+            tok = str(body.get("token") or jira_token() or "").strip()
+            res = identity.detect_jira_identity(base, tok)
+            if res.get("ok"):
+                prof = identity.load_profile(PROFILE)
+                prof["jira_username"] = res["name"]
+                prof["jira_display_name"] = res["display_name"]
+                prof["jira_email"] = res["email"]
+                identity.save_profile(PROFILE, prof)
+                if base and base != CFG.get("jira_base"):
+                    CFG["jira_base"] = base
+                    save_projects_cfg()
+            return self.send(200 if res.get("ok") else 400, json.dumps(res, ensure_ascii=False))
+        if path_only == "/api/projects":
+            name = str(body.get("name") or "").strip()
+            if not name:
+                return self.send(400, json.dumps({"ok": False, "msg": "项目名称不能为空"}, ensure_ascii=False))
+            projs = CFG.setdefault("projects", [])
+            if any(p.get("name", "").lower() == name.lower() for p in projs):
+                return self.send(409, json.dumps({"ok": False, "msg": "项目名称已存在"}, ensure_ascii=False))
+            repos = [repo_policy.normalize_repo(r) for r in (body.get("repos") or []) if r]
+            aliases = [str(a).strip() for a in (body.get("aliases") or [name.lower()]) if str(a).strip()]
+            projs.append({
+                "name": name,
+                "jira": str(body.get("jira") or "").strip(),
+                "aliases": aliases,
+                "enabled": True,
+                "repos": repos,
+            })
+            save_projects_cfg()
+            return self.send(200, json.dumps(self._projects_payload(), ensure_ascii=False))
+        if path_only == "/api/projects/discover/roots":
+            csm_dirs = body.get("csm_project_dirs") or []
+            return self.send(200, json.dumps({
+                "ok": True,
+                "roots": discovery.candidate_roots(csm_dirs),
+            }, ensure_ascii=False))
+        if path_only == "/api/projects/discover/scan":
+            roots = body.get("roots") or [r["path"] for r in discovery.candidate_roots(body.get("csm_project_dirs") or [])]
+            existing_paths = [
+                r["path"]
+                for p in (CFG.get("projects") or [])
+                for r in (p.get("repos") or [])
+                if isinstance(r, dict) and r.get("path")
+            ]
+            groups = discovery.scan_projects(
+                roots,
+                template_projects=DEFAULT_CONFIG.get("projects") or [],
+                ignored_paths=load_ignored_paths(),
+                existing_paths=existing_paths,
+            )
+            if body.get("use_ai", True):
+                ai_res = discovery.classify_with_ai(groups, DEFAULT_CONFIG.get("projects") or [])
+            else:
+                ai_res = {"groups": groups, "inferred_profile": discovery._infer_work_profile(groups), "used_ai": False}
+            return self.send(200, json.dumps({
+                "ok": True,
+                "groups": ai_res["groups"],
+                "inferred_profile": ai_res["inferred_profile"],
+                "used_ai": ai_res["used_ai"],
+                "jenkins": jenkins.probe_permissions(),
+            }, ensure_ascii=False))
+        if path_only == "/api/projects/discover/apply":
+            ignored = load_ignored_paths()
+            if isinstance(body.get("ignored_paths"), list):
+                ignored = save_ignored_paths(ignored + body["ignored_paths"])
+            selected = body.get("selected") or []
+            if selected:
+                CFG["projects"] = discovery.merge_discovered_projects(CFG.get("projects") or [], selected, ignored)
+                save_projects_cfg()
+            if body.get("inferred_profile"):
+                prof = identity.load_profile(PROFILE)
+                prof["inferred_profile"] = str(body["inferred_profile"])
+                identity.save_profile(PROFILE, prof)
+            return self.send(200, json.dumps(self._projects_payload(), ensure_ascii=False))
         if self.path == "/api/handled":
             st = load_json(STATE, {"handled": {}})
             ids = body.get("ids") or ([body.get("id")] if body.get("id") else [])
@@ -1170,7 +1337,17 @@ def promise_api(op, body):
     return ok, {"ok": ok, "msg": msg}
 
 
+def repos_of(project):
+    for p in CFG.get("projects") or []:
+        if project and p.get("name") == project:
+            return [repo_policy.normalize_repo(r) for r in (p.get("repos") or []) if r]
+    return []
+
+
 def repo_path_of(project):
+    proj_repos = repos_of(project)
+    if proj_repos and proj_repos[0].get("path") and os.path.isdir(proj_repos[0]["path"]):
+        return proj_repos[0]["path"]
     for r in data.get("repos", []):
         if project and r.get("project") == project:
             return r["path"]
@@ -1182,14 +1359,37 @@ def repo_path_of(project):
     return ROOT
 
 
+def save_projects_cfg():
+    save_json(CONFIG, CFG)
+
+
+def load_ignored_paths():
+    raw = load_json(IGNORED_PATHS, [])
+    return raw if isinstance(raw, list) else []
+
+
+def save_ignored_paths(paths):
+    seen = set()
+    clean = []
+    for p in paths or []:
+        s = str(p or "").strip()
+        norm = platform_compat.normalize_path(s)
+        if s and norm not in seen:
+            seen.add(norm)
+            clean.append(s)
+    save_json(IGNORED_PATHS, clean)
+    return clean
+
+
 ME_NAME = ""
 
 
 def me_name():
     global ME_NAME
     if not ME_NAME:
-        ME_NAME = refine._me[0] if refine._me else ""
-    return ME_NAME or "陈德怀"
+        prof = identity.load_profile(PROFILE)
+        ME_NAME = prof.get("user_name") or (refine._me[0] if refine._me else "") or prof.get("git_name") or ""
+    return ME_NAME or "我"
 
 
 def my_projects():
@@ -1455,7 +1655,7 @@ def jira_ctx(key, items):
     cwd = repo_path_of(project)
     prompt = f"""请处理这个 Jira 工单：{i.get('url')}
 
-我是{me_name()}（Unity 手游项目的程序负责人）。先用 jira MCP（mcp__jira__jira_get_issue / jira_get_issue_images）拉取工单详情和附图，
+我是{me_name()}。请先拉取工单详情和附图，
 判断信息是否充分；充分就在当前代码目录里定位并修复，不充分就在 questions 里列出需要提单人补充的信息。
 
 工单：{i.get('key')}  {i.get('summary') or ''}
@@ -1659,8 +1859,9 @@ def main():
     promises.init(me_name=me_name, recent_messages=recent_messages, chat_transcript=chat_transcript,
                   ledger=autorun.ledger, send_card=cardapprove.send_promise,
                   send_wait_card=cardapprove.send_wait_card, send_nudge=send_nudge)
-    srv = ThreadingHTTPServer(("127.0.0.1", CFG["port"]), Handler)
-    print(f"监控后台已启动：http://127.0.0.1:{CFG['port']}", flush=True)
+    port = int(os.environ.get("CSM_ASSISTANT_PORT") or CFG.get("port") or 8787)
+    srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    print(f"监控后台已启动：http://127.0.0.1:{port}", flush=True)
     srv.serve_forever()
 
 
