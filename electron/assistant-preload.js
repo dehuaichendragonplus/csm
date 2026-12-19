@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('assistantBridge', {
   startMonitor: () => ipcRenderer.invoke('assistant:start'),
   stopMonitor: () => ipcRenderer.invoke('assistant:stop'),
   runDwsLogin: (opts) => ipcRenderer.invoke('assistant:dws-login', opts || {}),
+  cancelDwsLogin: () => ipcRenderer.invoke('assistant:dws-cancel'),
   installDws: () => ipcRenderer.invoke('assistant:dws-install'),
   saveJira: (payload) => ipcRenderer.invoke('assistant:jira-save', payload || {}),
   clearJira: () => ipcRenderer.invoke('assistant:jira-clear'),

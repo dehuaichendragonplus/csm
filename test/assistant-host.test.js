@@ -331,3 +331,35 @@ test('assistant-host: getPendingSummary 请求在线助手 /api/data，离线时
     try { await new Promise(r => stub.close(r)); } catch (_) {}
   }
 });
+
+test('assistant-host: runDwsLogin 去掉 --recommend 并在已知报错时提示回退设备码登录', async () => {
+  const captured = [];
+  const { MockBrowserWindow } = createMockWindowFactory();
+  const host = createAssistantHost({
+    BrowserWindow: MockBrowserWindow,
+    safeStorage: createMockSafeStorage(true),
+    dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'csm-ah-login-')),
+    assistantDir: path.join(__dirname, '..', 'assistant'),
+    shell: { openExternal: () => {} },
+    dialog: { showOpenDialog: async () => ({ canceled: true }) },
+    Notification: { isSupported: () => false },
+    spawnImpl: (bin, args) => {
+      captured.push({ bin, args });
+      const proc = createMockChild();
+      setImmediate(() => {
+        proc.stderr.emit('data', Buffer.from('{"error":{"message":"PAT batch plan result missing data.selectedScopes"}}'));
+        proc.emit('close', 5);
+      });
+      return proc;
+    },
+    killTreeImpl: proc => proc.kill(),
+    log: () => {}
+  });
+
+  const res = await host.runDwsLogin({ device: false });
+  assert.strictEqual(captured.length, 1);
+  assert.strictEqual(captured[0].args.includes('--recommend'), false);
+  assert.strictEqual(res.ok, false);
+  assert.strictEqual(res.fallbackDevice, true);
+  assert.ok(res.error.includes('设备码登录'));
+});

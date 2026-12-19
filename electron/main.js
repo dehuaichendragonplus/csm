@@ -201,6 +201,7 @@ ipcMain.handle('assistant:get-pending', () => assistantHost ? assistantHost.getP
 ipcMain.handle('assistant:start', () => assistantHost ? assistantHost.startMonitor() : { ok: false });
 ipcMain.handle('assistant:stop', () => assistantHost ? assistantHost.stopMonitor() : { ok: false });
 ipcMain.handle('assistant:dws-login', (_e, opts) => assistantHost ? assistantHost.runDwsLogin(opts) : { ok: false });
+ipcMain.handle('assistant:dws-cancel', () => assistantHost ? assistantHost.cancelDwsLogin() : { ok: false });
 ipcMain.handle('assistant:dws-install', () => assistantHost ? assistantHost.installDws() : { ok: false });
 ipcMain.handle('assistant:jira-save', (_e, payload) => assistantHost ? assistantHost.verifyAndSaveJiraToken(payload || {}) : { ok: false });
 ipcMain.handle('assistant:jira-clear', () => assistantHost ? assistantHost.clearSecret('jira_token') : { ok: false });

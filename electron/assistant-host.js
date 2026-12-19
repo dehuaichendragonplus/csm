@@ -578,23 +578,71 @@ function createAssistantHost({
     }
   }
 
-  async function runDwsLogin({ device = false } = {}) {
-    if (dwsLoginProc) return { ok: false, error: '已有正在进行的授权流程' };
-    const rawArgs = device ? ['auth', 'login', '--device'] : ['auth', 'login', '--recommend'];
+  function getDwsAuthProfile() {
+    try {
+      const wrapped = wrapWinCmd(process.platform === 'win32' ? 'dws.cmd' : 'dws', ['auth', 'status']);
+      const out = execFileSync(wrapped.bin, wrapped.args, {
+        encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true
+      });
+      const idx = out.indexOf('{');
+      if (idx < 0) return null;
+      return JSON.parse(out.slice(idx));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function cancelDwsLogin() {
+    if (!dwsLoginProc) return { ok: true, cancelled: false };
+    killTreeImpl(dwsLoginProc);
+    dwsLoginProc = null;
+    return { ok: true, cancelled: true };
+  }
+
+  async function runDwsLogin({ device = false, timeoutMs = 180000 } = {}) {
+    if (dwsLoginProc) return { ok: false, error: '已有正在进行的授权流程，可点击「取消」后重试' };
+    // 注意：dws v1.0.73 的 --recommend 在浏览器授权成功后会报 "PAT batch plan result missing data.selectedScopes"
+    // 这里去掉 --recommend，并在已存在账号 profile 时尽量附带 --profile 以避免 UID-less 覆盖冲突
+    const rawArgs = ['auth', 'login'];
+    if (device) {
+      rawArgs.push('--device');
+    } else {
+      const st = getDwsAuthProfile();
+      if (st && st.corp_id && st.user_id) {
+        rawArgs.push('--profile', `${st.corp_id}:${st.user_id}`);
+      }
+    }
     const wrapped = wrapWinCmd(process.platform === 'win32' ? 'dws.cmd' : 'dws', rawArgs);
+    const curNoProxy = (process.env.NO_PROXY || process.env.no_proxy || '').trim();
+    const noProxy = curNoProxy ? `${curNoProxy},127.0.0.1,localhost` : '127.0.0.1,localhost';
     return new Promise(resolve => {
       let output = '';
+      let settled = false;
+      let timer = null;
+      const done = payload => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        dwsLoginProc = null;
+        resolve(payload);
+      };
       let proc;
       try {
         proc = spawnImpl(wrapped.bin, wrapped.args, {
-          env: { ...process.env, PYTHONUTF8: '1' },
+          env: { ...process.env, PYTHONUTF8: '1', NO_PROXY: noProxy, no_proxy: noProxy },
           stdio: ['ignore', 'pipe', 'pipe'],
           windowsHide: true
         });
       } catch (err) {
-        return resolve({ ok: false, error: err && err.message || '无法启动 dws' });
+        return done({ ok: false, error: err && err.message || '无法启动 dws' });
       }
       dwsLoginProc = proc;
+      timer = setTimeout(() => {
+        killTreeImpl(proc);
+        done({ ok: false, timeout: true, fallbackDevice: !device, error: '授权等待超时，请重试或改用设备码登录', output });
+      }, timeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
+
       const onData = chunk => {
         const text = String(chunk);
         output += text;
@@ -603,12 +651,26 @@ function createAssistantHost({
       proc.stdout && proc.stdout.on('data', onData);
       proc.stderr && proc.stderr.on('data', onData);
       proc.on('error', err => {
-        dwsLoginProc = null;
-        resolve({ ok: false, error: err && err.message || '启动 dws 失败', output });
+        done({ ok: false, fallbackDevice: !device, error: err && err.message || '启动 dws 失败', output });
       });
       proc.on('close', code => {
-        dwsLoginProc = null;
-        resolve({ ok: code === 0, code, output });
+        if (code === 0) {
+          return done({ ok: true, code, output });
+        }
+        const needDevice = !device && /selectedScopes|UID-less|unresolved profile|callback|127\.0\.0\.1/i.test(output);
+        let hint = '';
+        if (needDevice && /selectedScopes/i.test(output)) {
+          hint = 'dws 浏览器授权后的推荐权限拉取接口异常，请改用「设备码登录」完成授权。';
+        } else if (needDevice && /UID-less|unresolved profile/i.test(output)) {
+          hint = '本机已有同名组织账号记录，浏览器回调授权因缺少 UID 无法安全覆盖，请改用「设备码登录」。';
+        }
+        done({
+          ok: false,
+          code,
+          fallbackDevice: needDevice,
+          error: hint || `dws 登录退出（code=${code}）`,
+          output
+        });
       });
     });
   }
@@ -736,6 +798,7 @@ function createAssistantHost({
     startMonitor,
     stopMonitor,
     runDwsLogin,
+    cancelDwsLogin,
     installDws,
     saveSecret,
     getSecret,

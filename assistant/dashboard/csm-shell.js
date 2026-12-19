@@ -189,8 +189,9 @@
         <div class="csm-muted" style="margin-top:6px">每位成员需使用自己的钉钉账号完成授权；所有消息、待办、日程仅来自你本人账号。</div>
         <div class="csm-row" style="margin-top:10px;justify-content:flex-start">
           ${!(cli.dws && cli.dws.available) ? '<button class="csm-btn primary" id="csm-dws-install">一键安装 dws</button>' : ''}
-          <button class="csm-btn primary" id="csm-dws-login">授权钉钉账号</button>
-          <button class="csm-btn" id="csm-dws-device">设备码登录 (--device)</button>
+          <button class="csm-btn primary" id="csm-dws-device">设备码登录（推荐）</button>
+          <button class="csm-btn" id="csm-dws-login">浏览器直连登录</button>
+          <button class="csm-btn" id="csm-dws-cancel" style="display:none">取消授权</button>
           <button class="csm-btn" id="csm-env-recheck">重新检测</button>
         </div>
         <div class="csm-log" id="csm-dws-log" style="display:none;margin-top:8px"></div>
@@ -236,22 +237,44 @@
         instBtn.disabled = false;
       };
     }
+    const cancelBtn = bd.querySelector('#csm-dws-cancel');
+    const loginBtn = bd.querySelector('#csm-dws-login');
+    const deviceBtn = bd.querySelector('#csm-dws-device');
+    if (cancelBtn) {
+      cancelBtn.onclick = async () => {
+        if (bridge && bridge.cancelDwsLogin) await bridge.cancelDwsLogin();
+        appendLog('\n已取消当前授权流程。\n');
+        cancelBtn.style.display = 'none';
+        loginBtn.disabled = false;
+        deviceBtn.disabled = false;
+      };
+    }
     const doLogin = async device => {
-      if (!bridge) return appendLog(`请在终端执行: dws auth login ${device ? '--device' : '--recommend'}\n`);
-      appendLog(device ? '启动设备码登录…\n' : '启动浏览器 OAuth 登录…\n');
+      if (!bridge) return appendLog(`请在终端执行: dws auth login ${device ? '--device' : ''}\n`);
+      loginBtn.disabled = true;
+      deviceBtn.disabled = true;
+      if (cancelBtn) cancelBtn.style.display = '';
+      appendLog(device ? '启动设备码登录（请在打开的页面输入下方授权码）…\n' : '启动浏览器回调登录…\n');
       const r = await bridge.runDwsLogin({ device });
-      appendLog(r.ok ? '\n✅ 授权成功，正在刷新身份…\n' : `\n❌ 授权未完成：${r.error || r.output || ''}\n`);
+      if (cancelBtn) cancelBtn.style.display = 'none';
+      loginBtn.disabled = false;
+      deviceBtn.disabled = false;
       if (r.ok) {
+        appendLog('\n✅ 授权成功，正在刷新身份…\n');
         await api('/api/identity', { method: 'POST', body: { refresh: true } }).catch(() => {});
         if (bridge.startMonitor) bridge.startMonitor();
         clearDwsLogSub();
         await renderSetup(bd);
         return;
       }
+      appendLog(`\n❌ 授权未完成：${r.error || r.output || ''}\n`);
+      if (r.fallbackDevice && !device) {
+        appendLog('💡 提示：已检测到浏览器回调兼容性问题，请直接点击「设备码登录（推荐）」完成授权。\n');
+      }
       clearDwsLogSub();
     };
-    bd.querySelector('#csm-dws-login').onclick = () => doLogin(false);
-    bd.querySelector('#csm-dws-device').onclick = () => doLogin(true);
+    loginBtn.onclick = () => doLogin(false);
+    deviceBtn.onclick = () => doLogin(true);
     bd.querySelector('#csm-jira-save').onclick = async () => {
       const msg = bd.querySelector('#csm-jira-msg');
       const base = bd.querySelector('#csm-jira-base').value.trim();
