@@ -4,7 +4,7 @@
 // 数据目录、OAuth 凭证、Google 登录走系统浏览器、PATH 补全、原生选目录。
 const path = require('node:path');
 const fs = require('node:fs');
-const { app, BrowserWindow, dialog, shell, ipcMain, net, safeStorage, Notification: ElectronNotification } = require('electron');
+const { app, BrowserWindow, dialog, shell, ipcMain, net, safeStorage, screen, Notification: ElectronNotification } = require('electron');
 const { fixProcessEnv } = require('../lib/shell-env');
 const oauth = require('../lib/oauth');
 const { createAppUpdater } = require('./updater');
@@ -185,6 +185,7 @@ function setupAssistantHost() {
     BrowserWindow,
     dialog,
     shell,
+    screen,
     Notification: ElectronNotification,
     safeStorage,
     dataDir: DATA_DIR,

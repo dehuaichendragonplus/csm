@@ -66,6 +66,7 @@
 html, body {
   margin: 0;
   height: 100%;
+  overflow-x: hidden;
   background: var(--bg);
   color: var(--ink);
   font: 13px/1.5 "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
@@ -77,7 +78,8 @@ a:hover { text-decoration: underline; }
 .mono { font-family: "IBM Plex Mono", "SF Mono", Menlo, ui-monospace, monospace; font-variant-numeric: tabular-nums; }
 
 /* Shell */
-.app { display: grid; grid-template-columns: 208px 1fr; min-height: 100vh; }
+.app { display: grid; grid-template-columns: 208px minmax(0, 1fr); min-height: 100vh; width: 100%; }
+.app > * { min-width: 0; }
 
 /* Left Rail */
 .rail {
@@ -172,7 +174,7 @@ a:hover { text-decoration: underline; }
 .health-pill.error .hdot { background: var(--red); }
 
 /* Content */
-.content { padding: 18px 22px 32px; max-width: 1400px; width: 100%; display: flex; flex-direction: column; gap: 16px; }
+.content { padding: clamp(14px, 2vw, 22px) clamp(14px, 2.2vw, 26px) 36px; max-width: 1440px; margin: 0 auto; width: 100%; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .view { display: none; flex-direction: column; gap: 16px; animation: fadeIn .16s ease; }
 .view.active { display: flex; }
 @keyframes fadeIn { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
@@ -193,8 +195,8 @@ a:hover { text-decoration: underline; }
 }
 .panel-hd h2 { margin: 0; font-size: 12.5px; font-weight: 650; display: flex; align-items: center; gap: 7px; letter-spacing: 0.01em; }
 .panel-hd .sub { font-size: 11px; color: var(--ink-3); font-weight: 400; }
-.panel-bd { padding: 10px 14px; }
-.panel-bd.flush { padding: 0; }
+.panel-bd { padding: 10px 14px; min-width: 0; }
+.panel-bd.flush { padding: 0; overflow-x: auto; -webkit-overflow-scrolling: touch; }
 
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
@@ -351,11 +353,42 @@ pre.code {
 /* Auth pills strip */
 .auth-strip { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
+@media (max-width: 1280px) {
+  .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .topbar { padding: 0 16px; gap: 10px; }
+}
+
 @media (max-width: 1020px) {
-  .app { grid-template-columns: 60px 1fr; }
+  .app { grid-template-columns: 60px minmax(0, 1fr); }
+  .brand { justify-content: center; padding: 4px 0 8px; }
+  .nav-item { justify-content: center; padding: 8px 0; }
   .brand-text, .nav-lbl, .nav-badge, .rail-meta { display: none; }
-  .grid-2, .grid-4 { grid-template-columns: 1fr; }
+  .search-trigger .kbd { display: none; }
+  .grid-2 { grid-template-columns: 1fr; }
   .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 760px) {
+  .app { grid-template-columns: 52px minmax(0, 1fr); }
+  .rail { padding: 10px 6px; }
+  .topbar { height: auto; min-height: 48px; flex-wrap: wrap; padding: 8px 12px; gap: 8px; }
+  .view-title { flex: 1; }
+  .top-actions { gap: 6px; }
+  .proj-strip { order: 3; flex: 1 0 100%; padding: 2px 0; -webkit-mask-image: none; mask-image: none; }
+  .row { flex-direction: column; align-items: stretch; gap: 8px; }
+  .row-acts { max-width: none; justify-content: flex-start; }
+  .grid-3, .grid-4, .form-row { grid-template-columns: 1fr; }
+  .panel-hd { flex-wrap: wrap; }
+  .backdrop { padding: 10px; }
+  .modal, .modal.wide, .modal.narrow { width: 100%; max-height: 92vh; }
+  .toast { left: 12px; right: 12px; bottom: 12px; max-width: none; }
+}
+
+@media (max-width: 520px) {
+  .search-trigger { font-size: 0; padding: 0 8px; }
+  .search-trigger::before { content: "⌕"; font-size: 13px; }
+  .health-pill #healthTxt { display: none; }
+  .health-pill { padding: 0 8px; }
 }
 </style>
 </head>
@@ -375,31 +408,31 @@ pre.code {
     </div>
 
     <nav class="nav" id="nav">
-      <button class="nav-item active" data-view="overview">
+      <button class="nav-item active" data-view="overview" title="待办总览">
         <span class="nav-ico">◈</span><span class="nav-lbl">待办总览</span><span class="nav-badge" id="nb-overview">0</span>
       </button>
-      <button class="nav-item" data-view="engine">
+      <button class="nav-item" data-view="engine" title="自主引擎">
         <span class="nav-ico">⚙</span><span class="nav-lbl">自主引擎</span><span class="nav-badge" id="nb-engine">0</span>
       </button>
-      <button class="nav-item" data-view="release">
+      <button class="nav-item" data-view="release" title="构建与发版">
         <span class="nav-ico">▸</span><span class="nav-lbl">构建与发版</span><span class="nav-badge" id="nb-release">0</span>
       </button>
-      <button class="nav-item" data-view="daily">
+      <button class="nav-item" data-view="daily" title="日程与摘要">
         <span class="nav-ico">◷</span><span class="nav-lbl">日程与摘要</span><span class="nav-badge" id="nb-daily">0</span>
       </button>
-      <button class="nav-item" data-view="system">
+      <button class="nav-item" data-view="system" title="效能与健康">
         <span class="nav-ico">◎</span><span class="nav-lbl">效能与健康</span><span class="nav-badge" id="nb-system">OK</span>
       </button>
     </nav>
 
     <div class="rail-foot">
-      <a class="nav-item" href="/weekly" target="_blank">
+      <a class="nav-item" href="/weekly" target="_blank" title="周报总结">
         <span class="nav-ico">▤</span><span class="nav-lbl">周报总结 ↗</span>
       </a>
-      <button class="nav-item" onclick="openSettings()">
+      <button class="nav-item" onclick="openSettings()" title="设置与授权">
         <span class="nav-ico">☰</span><span class="nav-lbl">设置与授权</span>
       </button>
-      <button class="nav-item" onclick="toggleTheme()">
+      <button class="nav-item" onclick="toggleTheme()" title="切换明暗主题">
         <span class="nav-ico" id="themeIco">◐</span><span class="nav-lbl" id="themeLbl">切换亮色</span>
       </button>
       <div class="rail-meta"><span id="syncClock" class="mono">--:--:--</span><span id="costPill" class="mono">$0.00</span></div>

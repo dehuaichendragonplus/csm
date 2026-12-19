@@ -6,7 +6,7 @@ const path = require('node:path');
 const os = require('node:os');
 const http = require('node:http');
 const { EventEmitter } = require('node:events');
-const { createAssistantHost } = require('../electron/assistant-host');
+const { createAssistantHost, clampBoundsToWorkArea } = require('../electron/assistant-host');
 
 function createMockSafeStorage(available = true) {
   return {
@@ -161,4 +161,23 @@ test('assistant-host: openWindow 单例聚焦，检测到外部旧实例时不�
   } finally {
     await new Promise(r => stub.close(r));
   }
+});
+
+test('assistant-host: clampBoundsToWorkArea 将越界与超大窗口钳制到屏幕可见工作区', () => {
+  const laptop = { x: 0, y: 25, width: 1280, height: 775 };
+  const def = clampBoundsToWorkArea(null, laptop);
+  assert.ok(def.width <= laptop.width && def.height <= laptop.height);
+  assert.ok(def.x >= laptop.x && def.y >= laptop.y);
+
+  const offscreen = clampBoundsToWorkArea({ x: 3000, y: 2000, width: 1600, height: 1000 }, laptop);
+  assert.strictEqual(offscreen.width, 1280);
+  assert.strictEqual(offscreen.height, 775);
+  assert.strictEqual(offscreen.x, 0);
+  assert.strictEqual(offscreen.y, 25);
+
+  const tiny = clampBoundsToWorkArea({ x: -50, y: -10, width: 600, height: 400 }, { x: 0, y: 0, width: 800, height: 600 });
+  assert.strictEqual(tiny.width, 720);
+  assert.strictEqual(tiny.height, 480);
+  assert.strictEqual(tiny.x, 0);
+  assert.strictEqual(tiny.y, 0);
 });

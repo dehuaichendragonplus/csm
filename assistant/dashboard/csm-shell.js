@@ -64,28 +64,38 @@
     style.textContent = `
       .csm-shell-overlay { position: fixed; inset: 0; background: rgba(6, 10, 18, 0.72); display: flex; align-items: center; justify-content: center; z-index: 9999; backdrop-filter: blur(4px); }
       .csm-shell-overlay.hidden { display: none; }
-      .csm-shell-modal { width: min(920px, 92vw); max-height: 86vh; background: var(--surface, #11161f); color: var(--ink, #eef2f6); border: 1px solid var(--border-strong, rgba(255,255,255,.14)); border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,.45); }
-      .csm-shell-hd { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid var(--border, rgba(255,255,255,.08)); }
+      .csm-shell-modal { width: min(940px, calc(100vw - 24px)); max-height: calc(100vh - 32px); background: var(--surface, #11161f); color: var(--ink, #eef2f6); border: 1px solid var(--border-strong, rgba(255,255,255,.14)); border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,.45); }
+      .csm-shell-hd { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 18px; border-bottom: 1px solid var(--border, rgba(255,255,255,.08)); }
       .csm-shell-hd h3 { margin: 0; font-size: 15px; }
-      .csm-shell-tabs { display: flex; gap: 6px; padding: 10px 18px 0; border-bottom: 1px solid var(--border, rgba(255,255,255,.08)); }
-      .csm-shell-tab { background: transparent; border: none; border-bottom: 2px solid transparent; color: var(--ink-2, #9aa5b5); padding: 8px 12px; cursor: pointer; font-size: 13px; }
+      .csm-shell-tabs { display: flex; gap: 6px; padding: 10px 18px 0; border-bottom: 1px solid var(--border, rgba(255,255,255,.08)); overflow-x: auto; white-space: nowrap; scrollbar-width: none; }
+      .csm-shell-tabs::-webkit-scrollbar { display: none; }
+      .csm-shell-tab { background: transparent; border: none; border-bottom: 2px solid transparent; color: var(--ink-2, #9aa5b5); padding: 8px 12px; cursor: pointer; font-size: 13px; flex: none; }
       .csm-shell-tab.active { color: var(--accent, #38bdf8); border-bottom-color: var(--accent, #38bdf8); font-weight: 600; }
-      .csm-shell-bd { padding: 16px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
-      .csm-card { background: var(--surface-2, #161c27); border: 1px solid var(--border, rgba(255,255,255,.08)); border-radius: 10px; padding: 12px 14px; }
-      .csm-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+      .csm-shell-bd { padding: 16px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+      .csm-card { background: var(--surface-2, #161c27); border: 1px solid var(--border, rgba(255,255,255,.08)); border-radius: 10px; padding: 12px 14px; min-width: 0; }
+      .csm-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; min-width: 0; }
       .csm-badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: rgba(148,163,184,.16); color: var(--ink-2, #cbd5e1); }
       .csm-badge.ok { background: rgba(16,185,129,.16); color: #34d399; }
       .csm-badge.warn { background: rgba(245,158,11,.16); color: #fbbf24; }
       .csm-badge.ro { background: rgba(56,189,248,.16); color: #38bdf8; }
-      .csm-btn { border: 1px solid var(--border-strong, rgba(255,255,255,.16)); background: rgba(255,255,255,.04); color: var(--ink, #eef2f6); border-radius: 7px; padding: 5px 11px; font-size: 12px; cursor: pointer; }
+      .csm-btn { border: 1px solid var(--border-strong, rgba(255,255,255,.16)); background: rgba(255,255,255,.04); color: var(--ink, #eef2f6); border-radius: 7px; padding: 5px 11px; font-size: 12px; cursor: pointer; white-space: nowrap; }
       .csm-btn.primary { background: #0284c7; border-color: #0284c7; color: #fff; }
       .csm-btn.danger { color: #f87171; border-color: rgba(248,113,113,.32); }
       .csm-btn:disabled { opacity: .55; cursor: not-allowed; }
-      .csm-input, .csm-select { background: var(--bg, #0a0d12); color: var(--ink, #eef2f6); border: 1px solid var(--border-strong, rgba(255,255,255,.16)); border-radius: 6px; padding: 6px 8px; font-size: 12px; }
-      .csm-log { background: #05080d; color: #94a3b8; font-family: ui-monospace, monospace; font-size: 11px; padding: 8px 10px; border-radius: 6px; max-height: 120px; overflow: auto; white-space: pre-wrap; }
-      .csm-muted { color: var(--ink-2, #9aa5b5); font-size: 12px; }
-      .csm-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
-      .csm-repo-line { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 8px; border-radius: 6px; background: rgba(255,255,255,.03); margin-top: 6px; }
+      .csm-input, .csm-select { background: var(--bg, #0a0d12); color: var(--ink, #eef2f6); border: 1px solid var(--border-strong, rgba(255,255,255,.16)); border-radius: 6px; padding: 6px 8px; font-size: 12px; min-width: 0; max-width: 100%; }
+      .csm-log { background: #05080d; color: #94a3b8; font-family: ui-monospace, monospace; font-size: 11px; padding: 8px 10px; border-radius: 6px; max-height: 120px; overflow: auto; white-space: pre-wrap; word-break: break-all; }
+      .csm-muted { color: var(--ink-2, #9aa5b5); font-size: 12px; word-break: break-word; }
+      .csm-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
+      .csm-repo-line { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 8px; border-radius: 6px; background: rgba(255,255,255,.03); margin-top: 6px; min-width: 0; }
+      .csm-repo-line .csm-muted { word-break: break-all; min-width: 0; }
+      @media (max-width: 680px) {
+        .csm-shell-modal { width: calc(100vw - 12px); max-height: calc(100vh - 16px); border-radius: 10px; }
+        .csm-shell-hd, .csm-shell-bd { padding: 12px; }
+        .csm-shell-tabs { padding: 6px 12px 0; }
+        .csm-grid { grid-template-columns: 1fr; }
+        .csm-row { align-items: stretch; }
+        .csm-input, .csm-select { width: 100% !important; }
+      }
       body.jenkins-readonly [data-jenkins-action], body.jenkins-readonly .btn-jenkins-fix, body.jenkins-readonly .btn-jenkins-rebuild { display: none !important; }
       .csm-jenkins-ro-banner { font-size: 12px; color: #7dd3fc; background: rgba(14,165,233,.10); border: 1px solid rgba(14,165,233,.25); border-radius: 8px; padding: 6px 10px; margin: 8px 0; }
     `;
@@ -193,8 +203,8 @@
           ${profileUrl ? `<a class="csm-btn" href="${esc(profileUrl)}" target="_blank" rel="noopener">打开个人资料页 ↗</a>` : ''}
         </div>
         <div class="csm-row" style="margin-top:10px;justify-content:flex-start">
-          <input class="csm-input" id="csm-jira-base" value="${esc(jiraBase)}" placeholder="Jira 地址" style="width:240px">
-          <input class="csm-input" id="csm-jira-tok" type="password" placeholder="粘贴 Jira Personal Access Token" style="flex:1;min-width:220px">
+          <input class="csm-input" id="csm-jira-base" value="${esc(jiraBase)}" placeholder="Jira 地址" style="flex:1 1 200px;min-width:160px">
+          <input class="csm-input" id="csm-jira-tok" type="password" placeholder="粘贴 Jira Personal Access Token" style="flex:2 1 220px;min-width:180px">
           <button class="csm-btn primary" id="csm-jira-save">校验并加密保存</button>
           ${st && st.jira_configured ? '<button class="csm-btn danger" id="csm-jira-clear">清除</button>' : ''}
         </div>
@@ -520,12 +530,14 @@
     const btnDiscover = document.createElement('button');
     btnDiscover.id = 'csm-nav-discover';
     btnDiscover.className = 'nav-item';
+    btnDiscover.title = '项目探索与管理';
     btnDiscover.innerHTML = '<span class="nav-ico">✦</span><span class="nav-lbl">项目探索与管理</span>';
     btnDiscover.onclick = () => openTab('discover');
 
     const btnSetup = document.createElement('button');
     btnSetup.id = 'csm-nav-setup';
     btnSetup.className = 'nav-item';
+    btnSetup.title = '授权与环境';
     btnSetup.innerHTML = '<span class="nav-ico">◈</span><span class="nav-lbl">授权与环境</span>';
     btnSetup.onclick = () => openTab('setup');
 

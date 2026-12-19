@@ -8,6 +8,34 @@ const { probeDingTalkAssistant } = require('../lib/dingtalk-assistant');
 
 const DEFAULT_PORT = 8787;
 const READY_TIMEOUT_MS = 12000;
+const MIN_WIN_WIDTH = 720;
+const MIN_WIN_HEIGHT = 480;
+
+function clampBoundsToWorkArea(bounds, workArea, minW = MIN_WIN_WIDTH, minH = MIN_WIN_HEIGHT) {
+  if (!workArea || !workArea.width || !workArea.height) {
+    return {
+      width: Math.max(minW, (bounds && bounds.width) || 1280),
+      height: Math.max(minH, (bounds && bounds.height) || 840)
+    };
+  }
+  const wx = Number(workArea.x) || 0;
+  const wy = Number(workArea.y) || 0;
+  const ww = Number(workArea.width);
+  const wh = Number(workArea.height);
+  const effMinW = Math.min(minW, ww);
+  const effMinH = Math.min(minH, wh);
+  const rawW = bounds && Number.isFinite(bounds.width) ? bounds.width : Math.min(1280, Math.round(ww * 0.9));
+  const rawH = bounds && Number.isFinite(bounds.height) ? bounds.height : Math.min(840, Math.round(wh * 0.9));
+  const width = Math.max(effMinW, Math.min(ww, Math.round(rawW)));
+  const height = Math.max(effMinH, Math.min(wh, Math.round(rawH)));
+  let x = bounds && Number.isFinite(bounds.x) ? Math.round(bounds.x) : wx + Math.round((ww - width) / 2);
+  let y = bounds && Number.isFinite(bounds.y) ? Math.round(bounds.y) : wy + Math.round((wh - height) / 2);
+  if (x + width > wx + ww) x = wx + ww - width;
+  if (y + height > wy + wh) y = wy + wh - height;
+  if (x < wx) x = wx;
+  if (y < wy) y = wy;
+  return { x, y, width, height };
+}
 
 function killProcessTree(proc) {
   if (!proc || proc.killed || !proc.pid) return;
@@ -76,6 +104,7 @@ function createAssistantHost({
   BrowserWindow,
   dialog,
   shell,
+  screen,
   Notification,
   safeStorage,
   dataDir,
@@ -104,6 +133,7 @@ function createAssistantHost({
   let openingPromise = null;
   let secretsCorrupt = false;
   let userStoppedMonitor = false;
+  let boundsTimer = null;
 
   function ensureDataDir() {
     fs.mkdirSync(assistantDataDir, { recursive: true });
@@ -174,18 +204,34 @@ function createAssistantHost({
   }
 
   function loadBounds() {
+    let saved = null;
     try {
       const b = JSON.parse(fs.readFileSync(boundsFile, 'utf8'));
-      if (b && b.width >= 900 && b.height >= 600) return b;
+      if (b && Number.isFinite(b.width) && Number.isFinite(b.height)) saved = b;
     } catch (_) { /* ignore */ }
-    return { width: 1280, height: 840 };
+    let workArea = null;
+    if (screen && typeof screen.getDisplayMatching === 'function' && saved) {
+      try { workArea = screen.getDisplayMatching(saved).workArea; } catch (_) { /* ignore */ }
+    }
+    if (!workArea && screen && typeof screen.getPrimaryDisplay === 'function') {
+      try { workArea = screen.getPrimaryDisplay().workArea; } catch (_) { /* ignore */ }
+    }
+    return clampBoundsToWorkArea(saved, workArea);
   }
 
-  function saveBounds(win) {
-    try {
-      ensureDataDir();
-      fs.writeFileSync(boundsFile, JSON.stringify(win.getBounds()), 'utf8');
-    } catch (_) { /* ignore */ }
+  function saveBounds(win, immediate = false) {
+    if (!win || win.isDestroyed()) return;
+    const write = () => {
+      try {
+        if (win.isDestroyed()) return;
+        ensureDataDir();
+        fs.writeFileSync(boundsFile, JSON.stringify(win.getBounds()), 'utf8');
+      } catch (_) { /* ignore */ }
+    };
+    if (boundsTimer) { clearTimeout(boundsTimer); boundsTimer = null; }
+    if (immediate) return write();
+    boundsTimer = setTimeout(() => { boundsTimer = null; write(); }, 250);
+    if (typeof boundsTimer.unref === 'function') boundsTimer.unref();
   }
 
   function showNativeNotification({ title, body }) {
@@ -396,10 +442,11 @@ function createAssistantHost({
       const bounds = loadBounds();
       const win = new BrowserWindow({
         ...bounds,
-        minWidth: 960,
-        minHeight: 640,
+        minWidth: MIN_WIN_WIDTH,
+        minHeight: MIN_WIN_HEIGHT,
         title: '钉钉私人助手',
-        show: true,
+        backgroundColor: '#0a0d12',
+        show: false,
         webPreferences: {
           contextIsolation: true,
           nodeIntegration: false,
@@ -408,9 +455,18 @@ function createAssistantHost({
         }
       });
       childWindow = win;
+      if (typeof win.once === 'function') {
+        win.once('ready-to-show', () => {
+          if (!win.isDestroyed()) { win.show(); win.focus(); }
+        });
+      }
       win.on('resize', () => saveBounds(win));
       win.on('move', () => saveBounds(win));
-      win.on('closed', () => { childWindow = null; });
+      win.on('close', () => saveBounds(win, true));
+      win.on('closed', () => {
+        if (boundsTimer) { clearTimeout(boundsTimer); boundsTimer = null; }
+        childWindow = null;
+      });
       win.webContents.on('will-navigate', (event, url) => {
         if (isAppOrigin(url)) return;
         event.preventDefault();
@@ -422,6 +478,7 @@ function createAssistantHost({
         return { action: 'deny' };
       });
       await win.loadURL(backend.url);
+      win.show();
       win.focus();
       return { ok: true, url: backend.url, externalDetected: backend.externalDetected };
     })();
@@ -584,4 +641,4 @@ function createAssistantHost({
   };
 }
 
-module.exports = { createAssistantHost, killProcessTree, detectPython };
+module.exports = { createAssistantHost, killProcessTree, detectPython, clampBoundsToWorkArea };
