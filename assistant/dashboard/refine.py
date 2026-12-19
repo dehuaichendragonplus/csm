@@ -17,6 +17,7 @@ import time
 from datetime import datetime, timedelta
 
 import agent
+import workprofile
 import platform_compat
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -63,6 +64,7 @@ def set_me(names):
 # 由 server 注入：我负责的项目列表、文本归属项目
 PROJECTS = lambda: []
 PROJECT_OF = lambda *t: ""
+OVERRIDES = lambda: {}  # message_id -> True(认领为我的)/False(不是我的)
 UI_RE = re.compile(r"psd|psb|figma|效果图|设计稿|换皮|换界面|界面替换|替换界面|ui\s*替换|替换\s*ui|切图|还原.{0,6}界面|界面.{0,6}还原|新界面|改版界面", re.I)
 
 
@@ -73,15 +75,6 @@ def ui_reskin(e):
         return ""
     p = PROJECT_OF(e.get("chat") or "", e.get("content") or "")
     return p if p and p in (PROJECTS() or []) else ""
-
-
-def player_fault(e):
-    """我负责项目里机器人推送的玩家反馈故障卡片：返回 (项目名, 反馈类型)，否则 None"""
-    f = base.player_fault(e.get("content") or "")
-    if not f:
-        return None
-    p = PROJECT_OF(f[0], e.get("chat") or "")
-    return (p, f[1]) if p and p in (PROJECTS() or []) else None
 
 
 def my_aliases():
@@ -111,20 +104,28 @@ def addressed_to_me(e):
     return any(n in base.match_text(text) for n in names)
 
 
+NOISE_REASONS = ("忽略会话", "忽略发送者", "自己发的", "系统提示", "仅图片/链接")
+
+
 def rule_eval(e):
-    """用当前规则重算一条消息：(是否规则命中, 原因, 是否候选)"""
+    """用当前规则重算一条消息：(是否规则命中, 原因, 是否候选)
+
+    是否「该我处理」由 AI 结合工作画像判定；规则只排除纯噪声（候选=False），
+    其余消息都进 AI 候选，规则命中与否只作为 AI 不可用时的兜底和给 AI 的提示。"""
     kind, sender, text, chat = e.get("kind"), e.get("sender") or "", e.get("content") or "", e.get("chat") or ""
     is_direct = kind == "all-direct"
     me = list(_me or [])
-    fault = player_fault(e)
-    if fault:
-        # 玩家反馈的游戏故障不会 @ 任何人，但属于我负责项目的线上问题，需要排查跟进
-        return True, f"玩家反馈·{fault[1]}（{fault[0]}）", True
     if not is_direct and not addressed_to_me(e):
         # 群里没 @我、没点名、没引用我：不是我要处理的（我负责项目的换界面需求除外）
-        if sender not in me and ui_reskin(e):
+        if sender in me:
+            return False, "自己发的", False
+        if any(k in chat for k in _cfg["ignore_chats"]) or any(s and s in sender for s in _cfg["ignore_senders"]):
+            return False, "忽略会话" if any(k in chat for k in _cfg["ignore_chats"]) else "忽略发送者", False
+        if base.NOISE_PREVIEW.match(text) or not base.match_text(text).strip():
+            return False, "系统提示" if base.NOISE_PREVIEW.match(text) else "仅图片/链接", False
+        if ui_reskin(e):
             return True, f"PSD/换界面需求（{ui_reskin(e)}）", True
-        return False, "群聊未指向我", False
+        return False, "群聊未指向我", True
     if is_direct and sender in me:
         return False, "自己发的", False
     if is_direct and any(s in sender for s in _cfg["ignore_senders"]):
@@ -136,20 +137,16 @@ def rule_eval(e):
         return True, f"PSD/换界面需求（{ui_reskin(e)}）", True
     if ok:
         return True, reason, True
-    if reason in ("忽略会话", "忽略发送者", "自己发的", "系统提示", "仅图片/链接", "@所有人 公告") or reason.startswith("@他人"):
-        return False, reason, False
-    body = base.match_text(text)
-    cand = bool(e.get("mentioned")) or is_direct or any(base.kw_in(k, body) for k in _cfg["keywords"])
-    return False, reason, cand
+    return False, reason, reason not in NOISE_REASONS
 
 
-def recent_events():
+def recent_events(days=LOOKBACK_DAYS):
     if not os.path.exists(EVENTS):
         return []
-    since = (datetime.now() - timedelta(days=LOOKBACK_DAYS)).strftime("%Y-%m-%d")
+    since = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
     out = []
     with open(EVENTS, encoding="utf-8") as f:
-        for line in f.readlines()[-8000:]:
+        for line in f.readlines()[-20000 if days > LOOKBACK_DAYS else -8000:]:
             try:
                 e = json.loads(line)
             except ValueError:
@@ -165,7 +162,28 @@ def clean(text, n=600):
     return t if len(t) <= n else t[:n] + "…"
 
 
-def build_prompt(batch, context, open_reqs=None):
+def corrections():
+    """把我在面板上手动认领/否决的消息整理成画像里的纠正记录"""
+    ov = OVERRIDES() or {}
+    if not ov:
+        return []
+    out = []
+    for e in recent_events(days=30):
+        mid = e.get("message_id")
+        if mid in ov:
+            tag = "认领为我的" if ov[mid] else "判为不是我的"
+            out.append(f'{tag}：[{e.get("chat")}] {e.get("sender") or ""}：{clean(e.get("content"), 60).replace(chr(10), " ")}')
+    return out
+
+
+def profile_text():
+    try:
+        return workprofile.get(my_aliases() or _me, PROJECT_OF, PROJECTS(), dict(verdicts), EVENTS, corrections=corrections())
+    except Exception as ex:
+        return f"（工作画像生成失败：{ex}）"
+
+
+def build_prompt(batch, context, open_reqs=None, profile=None):
     me = _me[0] if _me else "我"
     items = []
     for e in batch:
@@ -176,6 +194,7 @@ def build_prompt(batch, context, open_reqs=None):
   发送者: {e.get('sender')}
   时间: {e.get('create_time')}
   是否@我: {'是' if e.get('mentioned') else '否'}
+  规则提示: {e.get('rule_reason') or ''}
   同会话上文:
 {ctx or '    （无）'}
   消息原文:
@@ -183,14 +202,22 @@ def build_prompt(batch, context, open_reqs=None):
     return f"""你在帮「{me}」筛选钉钉消息。{me}正在跟进多个项目的日常协作任务（需求、问题修复、配置、资源、出包、排期等）。
 判断下面每条消息是否是**需要{me}本人去处理/跟进/回复确认的工作需求**，并把真正的需求提炼出来。
 
+{me}的工作画像（从本机仓库、{me}的近期提交、近期确认过的需求、常参与的会话自动汇总）：
+{profile if profile is not None else profile_text()}
+
+判定归属的方法：
+- 不要只看有没有 @{me}。先判断这件事要哪类工作来做（程序改代码/排查 bug、配表、美术资源、出包、运营、策划、QA…），再看它属于哪个项目，最后对照上面的工作画像：{me}近期在这个项目的仓库里提交、做的正是这类工作、处理过同类需求，就是{me}的。
+- 群里没 @人的消息、机器人播报（玩家反馈的故障、线上报错、构建/导表失败等）也按此判断：落在{me}正在开发的项目和{me}的工作类型里、需要有人动手排查处理的，判 is_req=true，并在 why 里写明依据（如「MergeX11 近期在提交代码，玩家报的是程序问题」）。
+- 明确 @ 或点名了别人去做、或属于{me}画像之外的工种/项目的，判 false。与画像只沾边、拿不准时判 false，confidence 给低值。
+- 「规则提示」只是关键词规则的粗判，仅供参考，不要被它左右。
+
 判定标准：
 - 是需求：有人要{me}做某事、改某处、出包/提审/部署、修 bug、给东西、确认方案、评估工时；或项目决策直接落到{me}的工作上（如「去掉 SDK 重新提审」）。
 - 不是需求：闲聊、通知/播报、别人之间的对话（没让{me}做事）、{me}自己发出的请求、仅是信息同步且无需{me}动作、测试通过之类的结果反馈、纯图片无上下文。
 - 结合同会话上文理解指代（如「那就这个吧」）。同一件事的多条消息，后面的用 merge_into 指向最早那条的 id。
 - {me}负责这些项目的 UI 换皮：{"、".join(PROJECTS() or []) or "（无）"}。这些项目里凡是「按 PSD/PSB/效果图/设计稿 换界面、替换 UI、还原新界面、美术给了切图要上」的消息，即使没 @{me}、没点名，也算{me}的需求（is_req=true），todo 写清是哪个界面、素材在哪。单纯讨论美术风格、美术之间对稿不算。
-- 机器人推送的「玩家反馈 · 服务名 · 游戏故障」类卡片（玩家报 bug/故障/充值异常），只要属于上面这些项目，即使没 @{me}，也算{me}需要排查跟进的问题（is_req=true），title 写「项目 + 玩家反馈的现象」，todo 写清玩家ID、设备/地区和需要排查的点。
 - 如果某条消息是下面「已有的待处理需求」中某一条的补充、追问、范围调整或决策，**且仍然是要{me}去做的**，is_req 设为 true，merge_into 填那条需求的 id。
-- 动作的执行人必须是{me}：群里的泛泛提醒（「记得…」「大家注意…」）、明显是让别人做的事、{me}只是被抄送知会的，一律 is_req=false。拿不准执行人是不是{me}时判 false。
+- 动作的执行人必须是{me}：群里的泛泛提醒（「记得…」「大家注意…」）、明显是让别人做的事、{me}只是被抄送知会的，一律 is_req=false。
 
 只输出一个 JSON 数组，不要任何其他文字。每条消息一个对象：
 {{"id": "...", "is_req": true/false, "confidence": 0~1,

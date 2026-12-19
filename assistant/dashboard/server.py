@@ -289,8 +289,6 @@ def collect_messages():
             if when[:10] < since and not v:
                 continue
             rule_ok, rule_reason, cand = refine.rule_eval(e)
-            if rule_reason == "群聊未指向我" and mid not in overrides:
-                continue  # 群里没 @我、没点名、没引用我：不是我要处理的，旧研判结果也不再展示
             if not (cand or v or mid in overrides):
                 continue
             ai_ok = v is not None and not v.get("fallback")
@@ -1262,6 +1260,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 ov[body.get("id")] = bool(body.get("value"))
             save_json(STATE, st)
+            refine.workprofile.invalidate()  # 纠正记录进画像，后续研判立即参考
             collect_messages()
             return self.send(200, '{"ok":true}')
         if self.path in ("/api/reply/prepare", "/api/reply/draft", "/api/reply/send"):
@@ -1908,6 +1907,7 @@ def main():
         threading.Thread(target=fn, daemon=True).start()
     refine.PROJECTS = my_projects
     refine.PROJECT_OF = project_of
+    refine.OVERRIDES = lambda: load_json(STATE, {}).get("override") or {}
     threading.Thread(target=refine.loop, daemon=True).start()
     threading.Thread(target=weekly.sync_loop, args=(WEEKLY_CFG,), daemon=True).start()
     threading.Thread(target=agent.notify_loop, args=(snapshot, monitor_alive, data_ready), daemon=True).start()

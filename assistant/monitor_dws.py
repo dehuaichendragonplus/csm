@@ -39,17 +39,6 @@ NOISE_PREVIEW = re.compile(r"^\[(动画表情|表情|语音|图片|文件|视频
 MEDIA_RE = re.compile(r"\[图片\s+mediaId=[^\]]+\]")
 AT_RE = re.compile(r"@([^\s@]{1,20})")
 URL_RE = re.compile(r"https?://\S+")
-# 机器人推送的玩家反馈卡片：「玩家反馈 · mergex11 · 游戏故障」，类型命中故障类才算待处理
-FEEDBACK_RE = re.compile(r"^\s*玩家反馈\s*·\s*([^\s·]+)\s*·\s*([^\s·]+)")
-FEEDBACK_FAULT_RE = re.compile(r"故障|bug|崩溃|闪退|卡死|报错|异常|丢失|充值|支付", re.I)
-
-
-def player_fault(text):
-    """玩家反馈故障卡片：返回 (服务名, 反馈类型)，不是则返回 None"""
-    m = FEEDBACK_RE.match(text or "")
-    if m and FEEDBACK_FAULT_RE.search(m.group(2)):
-        return m.group(1), m.group(2)
-    return None
 
 events = queue.Queue()
 conv_names = {}
@@ -119,9 +108,6 @@ def classify(chat, sender, text, unread, cfg, my_names):
         return False, "自己发的"
     if NOISE_PREVIEW.match(text):
         return False, "系统提示"
-    fault = player_fault(text)
-    if fault:
-        return True, f"玩家反馈·{fault[1]}（{fault[0]}）"
     mentioned = any(f"@{n}" in text for n in my_names)
     at_all = "@所有人" in text
     is_direct = not sender
