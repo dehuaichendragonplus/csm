@@ -197,6 +197,7 @@ function setupAssistantHost() {
 
 ipcMain.handle('assistant:open-window', (_e, opts) => assistantHost ? assistantHost.openWindow(opts || {}) : { ok: false, error: '助手宿主未初始化' });
 ipcMain.handle('assistant:get-status', () => assistantHost ? assistantHost.getStatus() : { running: false });
+ipcMain.handle('assistant:get-pending', () => assistantHost ? assistantHost.getPendingSummary() : { online: false, total: 0, urgent: false, summary: '' });
 ipcMain.handle('assistant:start', () => assistantHost ? assistantHost.startMonitor() : { ok: false });
 ipcMain.handle('assistant:stop', () => assistantHost ? assistantHost.stopMonitor() : { ok: false });
 ipcMain.handle('assistant:dws-login', (_e, opts) => assistantHost ? assistantHost.runDwsLogin(opts) : { ok: false });

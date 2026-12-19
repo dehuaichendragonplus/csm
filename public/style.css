@@ -5619,7 +5619,7 @@ button.row-change-summary {
   display: none;
 }
 
-/* 钉钉私人助手控制台入口（仅本机 127.0.0.1:8787 在线时显示） */
+/* 钉钉私人助手独立窗口入口与待处理角标 */
 .tab-strip-assistant-btn {
   display: inline-flex;
   align-items: center;
@@ -5645,12 +5645,49 @@ button.row-change-summary {
   color: #0c4a6e;
 }
 
+.tab-strip-assistant-btn.has-urgent {
+  color: #b91c1c;
+  background: rgba(239, 68, 68, 0.08);
+  border-color: rgba(239, 68, 68, 0.32);
+}
+
+.tab-strip-assistant-btn.has-urgent:hover {
+  background: rgba(239, 68, 68, 0.15);
+  border-color: rgba(239, 68, 68, 0.48);
+  color: #991b1b;
+}
+
 .tab-strip-assistant-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #10b981;
+  background: #94a3b8;
   flex-shrink: 0;
+}
+
+.tab-strip-assistant-dot.online {
+  background: #10b981;
+}
+
+.tab-strip-assistant-dot.urgent {
+  background: #ef4444;
+}
+
+.tab-strip-assistant-badge {
+  font-size: 10px;
+  min-width: 16px;
+  padding: 1px 5px;
+  border-radius: 10px;
+  background: #0284c7;
+  color: #ffffff;
+  font-weight: 700;
+  line-height: 1.2;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.tab-strip-assistant-badge.urgent {
+  background: #dc2626;
 }
 
 .tab-strip-assistant-arrow {

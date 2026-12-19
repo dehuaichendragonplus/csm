@@ -100,6 +100,69 @@ function detectPython() {
   return { available: false, bin: '', prefixArgs: [], version: '' };
 }
 
+function dueMinLocal(dueStr) {
+  if (!dueStr) return 99999;
+  const d = new Date(String(dueStr).replace(' ', 'T'));
+  if (Number.isNaN(d.getTime())) return 99999;
+  return (d.getTime() - Date.now()) / 60000;
+}
+
+/**
+ * 与 assistant/dashboard/index.html 的 #nb-overview / buildDecideItems / groupReqs 保持同一统计口径。
+ */
+function summarizePendingFromData(payload) {
+  const d = payload && typeof payload === 'object' ? payload : {};
+  const myProjs = Array.isArray(d.my_projects) ? d.my_projects : [];
+  const projSet = new Set(myProjs);
+  const isMyProj = p => !projSet.size || projSet.has(p || '');
+
+  let decide = 0;
+  const tasks = (d.auto && Array.isArray(d.auto.tasks)) ? d.auto.tasks : [];
+  for (const t of tasks) {
+    if (!isMyProj(t.project)) continue;
+    if (t.status === 'awaiting' || t.status === 'review' || t.status === 'error') decide++;
+  }
+  const reopens = (d.reopens && Array.isArray(d.reopens.items)) ? d.reopens.items : [];
+  for (const r of reopens) {
+    if (r.state === 'pending' && isMyProj(r.project)) decide++;
+  }
+  const uploads = (d.feeds && Array.isArray(d.feeds.uploads)) ? d.feeds.uploads : [];
+  for (const u of uploads) {
+    if (isMyProj(u.project) && u.collision) decide++;
+  }
+  const openPromises = (d.promises && Array.isArray(d.promises.open)) ? d.promises.open : [];
+  for (const p of openPromises) {
+    if (dueMinLocal(p.due) <= 60) decide++;
+  }
+  const openWaits = (d.waits && Array.isArray(d.waits.open)) ? d.waits.open : [];
+  for (const w of openWaits) {
+    if (dueMinLocal(w.due) < 0) decide++;
+  }
+
+  const reqRoots = new Set();
+  for (const r of Array.isArray(d.requirements) ? d.requirements : []) {
+    if (r.show && !r.handled && isMyProj(r.project)) {
+      reqRoots.add(r.req_root || r.message_id);
+    }
+  }
+  const reqs = reqRoots.size;
+
+  const buildFailures = (Array.isArray(d.build_groups) ? d.build_groups : [])
+    .filter(b => isMyProj(b.project) && b.has_recent_failure).length;
+  const jiraMine = (d.jira && Array.isArray(d.jira.mine)) ? d.jira.mine.length : 0;
+
+  const total = decide || reqs;
+  const urgent = decide > 0 || buildFailures > 0;
+  const parts = [];
+  if (decide > 0) parts.push(`${decide} 项待决定`);
+  if (reqs > 0) parts.push(`${reqs} 条新需求`);
+  if (buildFailures > 0) parts.push(`${buildFailures} 个构建失败`);
+  if (jiraMine > 0) parts.push(`${jiraMine} 条待处理 Jira`);
+  const summary = parts.length ? parts.join('、') : '暂无待处理问题';
+
+  return { total, urgent, decide, reqs, buildFailures, jiraMine, summary };
+}
+
 function createAssistantHost({
   BrowserWindow,
   dialog,
@@ -625,9 +688,31 @@ function createAssistantHost({
     }
   }
 
+  async function getPendingSummary() {
+    const empty = { online: false, total: 0, urgent: false, decide: 0, reqs: 0, buildFailures: 0, jiraMine: 0, summary: '' };
+    let targetUrl = activeUrl;
+    if (!targetUrl) {
+      const probe = await probeDingTalkAssistant({ url: `http://127.0.0.1:${preferredPort}/`, timeoutMs: 400 });
+      if (!probe.online) return empty;
+      targetUrl = probe.url;
+    }
+    try {
+      const resp = await fetch(`${targetUrl.replace(/\/+$/, '')}/api/data`, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(2500)
+      });
+      if (!resp.ok) return empty;
+      const data = await resp.json();
+      return { online: true, url: targetUrl, ...summarizePendingFromData(data) };
+    } catch (_) {
+      return empty;
+    }
+  }
+
   return {
     openWindow,
     getStatus,
+    getPendingSummary,
     startMonitor,
     stopMonitor,
     runDwsLogin,
@@ -641,4 +726,4 @@ function createAssistantHost({
   };
 }
 
-module.exports = { createAssistantHost, killProcessTree, detectPython, clampBoundsToWorkArea };
+module.exports = { createAssistantHost, killProcessTree, detectPython, clampBoundsToWorkArea, summarizePendingFromData };

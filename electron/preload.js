@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('electronBridge', {
   // 钉钉私人助手独立窗口（electron/assistant-host.js）
   assistant: {
     openWindow: () => ipcRenderer.invoke('assistant:open-window'),
-    getStatus: () => ipcRenderer.invoke('assistant:get-status')
+    getStatus: () => ipcRenderer.invoke('assistant:get-status'),
+    getPending: () => ipcRenderer.invoke('assistant:get-pending')
   }
 });

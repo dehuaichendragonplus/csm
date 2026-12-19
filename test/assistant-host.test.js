@@ -6,7 +6,7 @@ const path = require('node:path');
 const os = require('node:os');
 const http = require('node:http');
 const { EventEmitter } = require('node:events');
-const { createAssistantHost, clampBoundsToWorkArea } = require('../electron/assistant-host');
+const { createAssistantHost, clampBoundsToWorkArea, summarizePendingFromData } = require('../electron/assistant-host');
 
 function createMockSafeStorage(available = true) {
   return {
@@ -180,4 +180,104 @@ test('assistant-host: clampBoundsToWorkArea 将越界与超大窗口钳制到屏
   assert.strictEqual(tiny.height, 480);
   assert.strictEqual(tiny.x, 0);
   assert.strictEqual(tiny.y, 0);
+});
+
+test('assistant-host: summarizePendingFromData 按待办总览口径统计并区分紧急状态', () => {
+  const fmtLocal = ms => {
+    const d = new Date(ms);
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  };
+  const soon = fmtLocal(Date.now() + 20 * 60 * 1000);
+  const overdue = fmtLocal(Date.now() - 20 * 60 * 1000);
+  const later = fmtLocal(Date.now() + 5 * 3600 * 1000);
+  const s = summarizePendingFromData({
+    my_projects: ['RoomMatch2', 'MergeX11'],
+    auto: {
+      tasks: [
+        { project: 'RoomMatch2', status: 'awaiting' },
+        { project: 'MergeX11', status: 'review' },
+        { project: 'OtherProj', status: 'review' },
+        { project: 'RoomMatch2', status: 'done' }
+      ]
+    },
+    reopens: { items: [{ project: 'RoomMatch2', state: 'pending' }, { project: 'RoomMatch2', state: 'done' }] },
+    feeds: { uploads: [{ project: 'RoomMatch2', collision: true }, { project: 'OtherProj', collision: true }] },
+    promises: { open: [{ due: soon }, { due: later }] },
+    waits: { open: [{ due: overdue }, { due: later }] },
+    requirements: [
+      { message_id: 'm1', req_root: 'r1', project: 'RoomMatch2', show: true, handled: false },
+      { message_id: 'm2', req_root: 'r1', project: 'RoomMatch2', show: true, handled: false },
+      { message_id: 'm3', req_root: 'r2', project: 'MergeX11', show: true, handled: true },
+      { message_id: 'm4', req_root: 'r3', project: 'OtherProj', show: true, handled: false }
+    ],
+    build_groups: [
+      { project: 'RoomMatch2', has_recent_failure: true },
+      { project: 'OtherProj', has_recent_failure: true }
+    ],
+    jira: { mine: [{ key: 'RM2-1' }] }
+  });
+  // decide = awaiting(1) + review(1) + reopen(1) + collision(1) + soon promise(1) + overdue wait(1) = 6
+  assert.strictEqual(s.decide, 6);
+  // reqs grouped by req_root = 1 (r1)
+  assert.strictEqual(s.reqs, 1);
+  assert.strictEqual(s.buildFailures, 1);
+  assert.strictEqual(s.jiraMine, 1);
+  assert.strictEqual(s.urgent, true);
+  assert.strictEqual(s.total, 6);
+  assert.ok(s.summary.includes('6 项待决定'));
+
+  const calm = summarizePendingFromData({
+    my_projects: ['RoomMatch2'],
+    requirements: [{ message_id: 'm1', project: 'RoomMatch2', show: true, handled: false }],
+    build_groups: []
+  });
+  assert.strictEqual(calm.decide, 0);
+  assert.strictEqual(calm.reqs, 1);
+  assert.strictEqual(calm.urgent, false);
+  assert.strictEqual(calm.total, 1);
+});
+
+test('assistant-host: getPendingSummary 请求在线助手 /api/data，离线时返回 0', async () => {
+  const stub = http.createServer((req, res) => {
+    if (req.url === '/api/data') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        my_projects: ['RoomMatch2'],
+        auto: { tasks: [{ project: 'RoomMatch2', status: 'review' }] },
+        requirements: []
+      }));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end('<!DOCTYPE html><html><head><title>钉钉私人助手</title></head></html>');
+  });
+  await new Promise(r => stub.listen(0, '127.0.0.1', r));
+  const port = stub.address().port;
+  const { MockBrowserWindow } = createMockWindowFactory();
+  const host = createAssistantHost({
+    BrowserWindow: MockBrowserWindow,
+    safeStorage: createMockSafeStorage(true),
+    dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'csm-ah-pend-')),
+    assistantDir: path.join(__dirname, '..', 'assistant'),
+    preferredPort: port,
+    shell: { openExternal: () => {} },
+    dialog: { showOpenDialog: async () => ({ canceled: true }) },
+    Notification: { isSupported: () => false },
+    log: () => {}
+  });
+  try {
+    const res = await host.getPendingSummary();
+    assert.strictEqual(res.online, true);
+    assert.strictEqual(res.decide, 1);
+    assert.strictEqual(res.total, 1);
+    assert.strictEqual(res.urgent, true);
+    await new Promise(r => stub.close(r));
+    const offline = await host.getPendingSummary();
+    assert.strictEqual(offline.online, false);
+    assert.strictEqual(offline.total, 0);
+  } finally {
+    host.dispose();
+    try { await new Promise(r => stub.close(r)); } catch (_) {}
+  }
 });
