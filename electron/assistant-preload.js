@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('assistantBridge', {
   saveJira: (payload) => ipcRenderer.invoke('assistant:jira-save', payload || {}),
   clearJira: () => ipcRenderer.invoke('assistant:jira-clear'),
   clearJenkins: () => ipcRenderer.invoke('assistant:jenkins-clear'),
+  readClipboard: () => ipcRenderer.invoke('assistant:read-clipboard'),
   pickFolder: (startDir) => ipcRenderer.invoke('assistant:pick-folder', startDir),
   getCsmProjects: () => ipcRenderer.invoke('assistant:csm-projects'),
   onDwsLoginOutput: (callback) => {

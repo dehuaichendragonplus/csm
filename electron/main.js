@@ -4,7 +4,7 @@
 // 数据目录、OAuth 凭证、Google 登录走系统浏览器、PATH 补全、原生选目录。
 const path = require('node:path');
 const fs = require('node:fs');
-const { app, BrowserWindow, dialog, shell, ipcMain, net, safeStorage, screen, Notification: ElectronNotification } = require('electron');
+const { app, BrowserWindow, dialog, shell, ipcMain, net, safeStorage, screen, clipboard, Notification: ElectronNotification } = require('electron');
 const { fixProcessEnv } = require('../lib/shell-env');
 const oauth = require('../lib/oauth');
 const { createAppUpdater } = require('./updater');
@@ -208,6 +208,7 @@ ipcMain.handle('assistant:jira-login', (_e, payload) => assistantHost ? assistan
 ipcMain.handle('assistant:jira-save', (_e, payload) => assistantHost ? assistantHost.verifyAndSaveJiraToken(payload || {}) : { ok: false });
 ipcMain.handle('assistant:jira-clear', () => assistantHost ? assistantHost.clearJiraAuth() : { ok: false });
 ipcMain.handle('assistant:jenkins-clear', () => assistantHost ? assistantHost.clearJenkinsAuth() : { ok: false });
+ipcMain.handle('assistant:read-clipboard', () => { try { return clipboard.readText() || ''; } catch (_) { return ''; } });
 ipcMain.handle('assistant:pick-folder', (_e, startDir) => assistantHost ? assistantHost.pickFolder(startDir) : { cancelled: true });
 ipcMain.handle('assistant:csm-projects', () => getCsmProjectList());
 

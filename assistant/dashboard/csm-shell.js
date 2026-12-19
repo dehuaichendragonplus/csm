@@ -199,23 +199,22 @@
       </div>
       <div class="csm-card">
         <div class="csm-row"><strong>3. 连接 Jira（可选，用于个人工单跟进）</strong><span class="csm-badge ${st && st.jira_configured ? 'ok' : ''}">${st && st.jira_configured ? '已加密配置' : '未配置'}</span></div>
-        <div class="csm-muted" style="margin-top:6px">直接使用你自己的 Jira 账号登录授权，CSM 会自动为你签发个人 Token 并通过系统钥匙串 / DPAPI 加密保存（不存密码、登录后立即清除登录 Cookie）。</div>
+        <div class="csm-muted" style="margin-top:6px">直接使用<b>电脑默认浏览器</b>复用已有的 Jira 登录态，无需再输账号密码：点击打开 Token 页 → Create token → 复制 → 回来点「从剪贴板导入」。</div>
         <div class="csm-row" style="margin-top:10px;justify-content:flex-start">
           <input class="csm-input" id="csm-jira-base" value="${esc(jiraBase)}" placeholder="Jira 地址" style="flex:1 1 200px;min-width:160px">
-          <button class="csm-btn primary" id="csm-jira-login">用 Jira 账号登录授权（推荐）</button>
+          ${patUrl ? `<a class="csm-btn primary" href="${esc(patUrl)}" target="_blank" rel="noopener">1. 默认浏览器打开 Jira ↗</a>` : ''}
+          <button class="csm-btn primary" id="csm-jira-clipboard">2. 从剪贴板导入并授权</button>
           ${st && st.jira_configured ? '<button class="csm-btn danger" id="csm-jira-clear">清除授权</button>' : ''}
         </div>
         <details style="margin-top:10px">
-          <summary class="csm-muted" style="cursor:pointer">其他方式：手动粘贴 Personal Access Token</summary>
-          <div class="csm-muted" style="margin-top:6px">步骤：① 点击下方链接在浏览器打开 Jira → ② 右上角头像 → Personal Access Tokens → Create token → ③ 复制粘贴回来。</div>
-          <div class="csm-row" style="margin-top:8px;justify-content:flex-start">
-            ${patUrl ? `<a class="csm-btn" href="${esc(patUrl)}" target="_blank" rel="noopener">打开 Jira Token 页面 ↗</a>` : ''}
-            ${profileUrl ? `<a class="csm-btn" href="${esc(profileUrl)}" target="_blank" rel="noopener">打开个人资料页 ↗</a>` : ''}
-          </div>
+          <summary class="csm-muted" style="cursor:pointer">其他方式：手动粘贴 / 内置窗口登录 / 管理员 OAuth 2.0 说明</summary>
           <div class="csm-row" style="margin-top:8px;justify-content:flex-start">
             <input class="csm-input" id="csm-jira-tok" type="password" placeholder="粘贴 Jira Personal Access Token" style="flex:2 1 220px;min-width:180px">
             <button class="csm-btn" id="csm-jira-save">校验并加密保存</button>
+            <button class="csm-btn" id="csm-jira-login">内置窗口登录自动签发</button>
+            ${profileUrl ? `<a class="csm-btn" href="${esc(profileUrl)}" target="_blank" rel="noopener">个人资料页 ↗</a>` : ''}
           </div>
+          <div class="csm-muted" style="margin-top:8px">如需像钉钉/Google 一样<b>全自动浏览器点「允许」回调授权</b>，需请 Jira 管理员一次性登记 Application Link（Incoming / External application / Redirect URL: <code>http://127.0.0.1:17322/jira/callback</code> / 权限 Read），拿到 <code>client_id</code> 后即可接入标准 OAuth 2.0。</div>
         </details>
         <div class="csm-muted" id="csm-jira-msg" style="margin-top:6px"></div>
       </div>
@@ -300,6 +299,41 @@
         await renderSetup(bd);
       };
     }
+    const saveJiraTokenValue = async (base, token) => {
+      const msg = bd.querySelector('#csm-jira-msg');
+      if (!token) {
+        msg.textContent = '❌ 剪贴板或输入框中没有检测到 Token，请先在默认浏览器中创建并复制。';
+        return;
+      }
+      msg.textContent = '正在校验…';
+      if (bridge && bridge.saveJira) {
+        const r = await bridge.saveJira({ jiraBase: base, token });
+        if (r.ok) {
+          msg.textContent = `✅ 已加密保存并识别身份：${r.user.displayName || r.user.name} (${r.user.emailAddress || ''})`;
+          await api('/api/identity', { method: 'POST', body: { refresh: true } }).catch(() => {});
+          clearDwsLogSub();
+          await renderSetup(bd);
+        } else {
+          msg.textContent = `❌ ${r.error || '保存失败'}`;
+        }
+      } else {
+        const r = await api('/api/jira/verify', { method: 'POST', body: { jira_base: base, token } });
+        msg.textContent = r.ok ? `✅ 校验通过：${r.display_name || r.name}（纯浏览器模式请通过环境变量注入保存）` : `❌ ${r.error || '校验失败'}`;
+      }
+    };
+    const jiraClipBtn = bd.querySelector('#csm-jira-clipboard');
+    if (jiraClipBtn) {
+      jiraClipBtn.onclick = async () => {
+        const base = bd.querySelector('#csm-jira-base').value.trim();
+        let text = '';
+        if (bridge && bridge.readClipboard) {
+          text = await bridge.readClipboard().catch(() => '');
+        } else if (navigator.clipboard && navigator.clipboard.readText) {
+          text = await navigator.clipboard.readText().catch(() => '');
+        }
+        await saveJiraTokenValue(base, String(text || '').trim());
+      };
+    }
     const jiraLoginBtn = bd.querySelector('#csm-jira-login');
     if (jiraLoginBtn) {
       jiraLoginBtn.onclick = async () => {
@@ -327,22 +361,9 @@
       };
     }
     bd.querySelector('#csm-jira-save').onclick = async () => {
-      const msg = bd.querySelector('#csm-jira-msg');
       const base = bd.querySelector('#csm-jira-base').value.trim();
       const token = bd.querySelector('#csm-jira-tok').value.trim();
-      msg.textContent = '正在校验…';
-      if (bridge && bridge.saveJira) {
-        const r = await bridge.saveJira({ jiraBase: base, token });
-        if (r.ok) {
-          msg.textContent = `✅ 已加密保存并识别身份：${r.user.displayName || r.user.name} (${r.user.emailAddress || ''})`;
-          await api('/api/identity', { method: 'POST', body: { refresh: true } });
-        } else {
-          msg.textContent = `❌ ${r.error || '保存失败'}`;
-        }
-      } else {
-        const r = await api('/api/jira/verify', { method: 'POST', body: { jira_base: base, token } });
-        msg.textContent = r.ok ? `✅ 校验通过：${r.display_name || r.name}（纯浏览器模式请通过环境变量注入保存）` : `❌ ${r.error || '校验失败'}`;
-      }
+      await saveJiraTokenValue(base, token);
     };
     const clrBtn = bd.querySelector('#csm-jira-clear');
     if (clrBtn) {
