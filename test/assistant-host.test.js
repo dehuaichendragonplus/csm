@@ -447,3 +447,44 @@ test('assistant-host: loginJiraWithAccount 通过登录会话自动签发 PAT、
     await new Promise(r => jiraServer.close(r));
   }
 });
+
+test('assistant-host: logoutDws / clearJiraAuth / clearJenkinsAuth 清理对应账号凭证', async () => {
+  const cmds = [];
+  const { MockBrowserWindow } = createMockWindowFactory();
+  const host = createAssistantHost({
+    BrowserWindow: MockBrowserWindow,
+    safeStorage: createMockSafeStorage(true),
+    dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'csm-ah-clr-')),
+    assistantDir: path.join(__dirname, '..', 'assistant'),
+    shell: { openExternal: () => {} },
+    dialog: { showOpenDialog: async () => ({ canceled: true }) },
+    Notification: { isSupported: () => false },
+    spawnImpl: (bin, args) => {
+      cmds.push({ bin, args });
+      const proc = createMockChild();
+      setImmediate(() => proc.emit('close', 0));
+      return proc;
+    },
+    killTreeImpl: proc => proc.kill(),
+    log: () => {}
+  });
+  host.saveSecret('jira_token', 'JT');
+  host.saveSecret('jira_base', 'https://jira.example.com');
+  host.saveSecret('jenkins_token', 'KT');
+  host.saveSecret('jenkins_url', 'https://jk.example.com');
+  host.saveSecret('jenkins_user', 'u');
+
+  await host.clearJiraAuth();
+  assert.strictEqual(host.getSecret('jira_token'), '');
+  assert.strictEqual(host.getSecret('jira_base'), '');
+  assert.strictEqual(host.getSecret('jenkins_token'), 'KT');
+
+  await host.clearJenkinsAuth();
+  assert.strictEqual(host.getSecret('jenkins_token'), '');
+  assert.strictEqual(host.getSecret('jenkins_url'), '');
+  assert.strictEqual(host.getSecret('jenkins_user'), '');
+
+  const out = await host.logoutDws();
+  assert.strictEqual(out.ok, true);
+  assert.ok(cmds.some(c => c.args[0] === 'auth' && c.args[1] === 'logout'));
+});

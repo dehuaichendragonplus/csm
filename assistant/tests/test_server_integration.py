@@ -126,6 +126,15 @@ class TestServerIntegration(unittest.TestCase):
         self.assertIn(env_st["jenkins"]["mode"], ("full", "readonly"))
         self.assertNotIn("SUPER_SECRET_JIRA_TOKEN_DO_NOT_LEAK", json.dumps(env_st, ensure_ascii=False))
 
+        code, cleared_dws = _http_json(f"{self.base}/api/identity", "POST", {"clear": "dws"})
+        self.assertEqual(code, 200)
+        self.assertFalse(cleared_dws["profile"]["dws_authenticated"])
+        self.assertEqual(cleared_dws["profile"]["user_name"], "")
+
+        code, cleared_jira = _http_json(f"{self.base}/api/identity", "POST", {"clear": "jira"})
+        self.assertEqual(code, 200)
+        self.assertEqual(cleared_jira["profile"]["jira_username"], "")
+
     def test_jira_verify_blocks_ssrf_and_cross_origin_secret_fallback(self):
         code, bad_scheme = _http_json(f"{self.base}/api/jira/verify", "POST", {
             "jira_base": "file:///etc/passwd",

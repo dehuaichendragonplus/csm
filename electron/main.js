@@ -202,10 +202,12 @@ ipcMain.handle('assistant:start', () => assistantHost ? assistantHost.startMonit
 ipcMain.handle('assistant:stop', () => assistantHost ? assistantHost.stopMonitor() : { ok: false });
 ipcMain.handle('assistant:dws-login', (_e, opts) => assistantHost ? assistantHost.runDwsLogin(opts) : { ok: false });
 ipcMain.handle('assistant:dws-cancel', () => assistantHost ? assistantHost.cancelDwsLogin() : { ok: false });
+ipcMain.handle('assistant:dws-logout', () => assistantHost ? assistantHost.logoutDws() : { ok: false });
 ipcMain.handle('assistant:dws-install', () => assistantHost ? assistantHost.installDws() : { ok: false });
 ipcMain.handle('assistant:jira-login', (_e, payload) => assistantHost ? assistantHost.loginJiraWithAccount(payload || {}) : { ok: false, error: '助手宿主未初始化' });
 ipcMain.handle('assistant:jira-save', (_e, payload) => assistantHost ? assistantHost.verifyAndSaveJiraToken(payload || {}) : { ok: false });
-ipcMain.handle('assistant:jira-clear', () => assistantHost ? assistantHost.clearSecret('jira_token') : { ok: false });
+ipcMain.handle('assistant:jira-clear', () => assistantHost ? assistantHost.clearJiraAuth() : { ok: false });
+ipcMain.handle('assistant:jenkins-clear', () => assistantHost ? assistantHost.clearJenkinsAuth() : { ok: false });
 ipcMain.handle('assistant:pick-folder', (_e, startDir) => assistantHost ? assistantHost.pickFolder(startDir) : { cancelled: true });
 ipcMain.handle('assistant:csm-projects', () => getCsmProjectList());
 

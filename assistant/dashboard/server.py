@@ -1090,6 +1090,15 @@ class Handler(BaseHTTPRequestHandler):
         path_only = urllib.parse.urlparse(self.path).path
         if path_only == "/api/identity":
             prof = identity.load_profile(PROFILE)
+            if body.get("clear") == "dws":
+                for k in ("user_name", "user_id", "corp_id", "corp_name", "dws_refresh_expires_at"):
+                    prof[k] = ""
+                prof["dws_authenticated"] = False
+            elif body.get("clear") == "jira":
+                for k in ("jira_username", "jira_display_name", "jira_email"):
+                    prof[k] = ""
+                global _me_jira
+                _me_jira = {"names": set(), "at": 0}
             if "aliases" in body and isinstance(body["aliases"], list):
                 prof["aliases"] = [str(a).strip() for a in body["aliases"] if str(a).strip()]
             if body.get("refresh"):

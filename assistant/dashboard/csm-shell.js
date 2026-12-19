@@ -192,6 +192,7 @@
           <button class="csm-btn primary" id="csm-dws-device">设备码登录（推荐）</button>
           <button class="csm-btn" id="csm-dws-login">浏览器直连登录</button>
           <button class="csm-btn" id="csm-dws-cancel" style="display:none">取消授权</button>
+          ${dwsAuth.authenticated ? '<button class="csm-btn danger" id="csm-dws-logout">清除授权</button>' : ''}
           <button class="csm-btn" id="csm-env-recheck">重新检测</button>
         </div>
         <div class="csm-log" id="csm-dws-log" style="display:none;margin-top:8px"></div>
@@ -202,7 +203,7 @@
         <div class="csm-row" style="margin-top:10px;justify-content:flex-start">
           <input class="csm-input" id="csm-jira-base" value="${esc(jiraBase)}" placeholder="Jira 地址" style="flex:1 1 200px;min-width:160px">
           <button class="csm-btn primary" id="csm-jira-login">用 Jira 账号登录授权（推荐）</button>
-          ${st && st.jira_configured ? '<button class="csm-btn danger" id="csm-jira-clear">清除</button>' : ''}
+          ${st && st.jira_configured ? '<button class="csm-btn danger" id="csm-jira-clear">清除授权</button>' : ''}
         </div>
         <details style="margin-top:10px">
           <summary class="csm-muted" style="cursor:pointer">其他方式：手动粘贴 Personal Access Token</summary>
@@ -220,7 +221,10 @@
       </div>
       <div class="csm-card">
         <div class="csm-row"><strong>4. Jenkins 权限探测</strong><span class="csm-badge ${jk.mode === 'full' ? 'ok' : 'ro'}">${jk.mode === 'full' ? '完整权限' : '只读构建信息'}</span></div>
-        <div class="csm-muted" style="margin-top:4px">${esc(jk.reason || '')}</div>
+        <div class="csm-row" style="margin-top:6px">
+          <div class="csm-muted">${esc(jk.reason || '')}${jk.mode === 'full' && !(hostSt && hostSt.jenkinsConfigured) ? '（来自外部 Jenkins MCP / 环境变量）' : ''}</div>
+          ${hostSt && hostSt.jenkinsConfigured ? '<button class="csm-btn danger" id="csm-jenkins-clear">清除授权</button>' : ''}
+        </div>
       </div>`;
 
     const logEl = bd.querySelector('#csm-dws-log');
@@ -282,6 +286,20 @@
     };
     loginBtn.onclick = () => doLogin(false);
     deviceBtn.onclick = () => doLogin(true);
+    const dwsLogoutBtn = bd.querySelector('#csm-dws-logout');
+    if (dwsLogoutBtn) {
+      dwsLogoutBtn.onclick = async () => {
+        if (!confirm('确定清除本机钉钉账号授权？（将停止消息监控）')) return;
+        dwsLogoutBtn.disabled = true;
+        if (bridge && bridge.dwsLogout) {
+          const r = await bridge.dwsLogout();
+          if (!r || !r.ok) appendLog(`\n❌ 清除钉钉授权失败：${(r && (r.error || r.output)) || ''}\n`);
+        }
+        await api('/api/identity', { method: 'POST', body: { clear: 'dws' } }).catch(() => {});
+        clearDwsLogSub();
+        await renderSetup(bd);
+      };
+    }
     const jiraLoginBtn = bd.querySelector('#csm-jira-login');
     if (jiraLoginBtn) {
       jiraLoginBtn.onclick = async () => {
@@ -329,7 +347,21 @@
     const clrBtn = bd.querySelector('#csm-jira-clear');
     if (clrBtn) {
       clrBtn.onclick = async () => {
+        if (!confirm('确定清除本机 Jira 授权？')) return;
+        clrBtn.disabled = true;
         if (bridge && bridge.clearJira) await bridge.clearJira();
+        await api('/api/identity', { method: 'POST', body: { clear: 'jira' } }).catch(() => {});
+        clearDwsLogSub();
+        await renderSetup(bd);
+      };
+    }
+    const jkClrBtn = bd.querySelector('#csm-jenkins-clear');
+    if (jkClrBtn) {
+      jkClrBtn.onclick = async () => {
+        if (!confirm('确定清除 CSM 保存的 Jenkins 凭证？')) return;
+        jkClrBtn.disabled = true;
+        if (bridge && bridge.clearJenkins) await bridge.clearJenkins();
+        clearDwsLogSub();
         await renderSetup(bd);
       };
     }

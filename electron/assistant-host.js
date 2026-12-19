@@ -676,6 +676,49 @@ function createAssistantHost({
     });
   }
 
+  async function logoutDws() {
+    cancelDwsLogin();
+    stopMonitor();
+    const st = getDwsAuthProfile();
+    const rawArgs = ['auth', 'logout'];
+    if (st && st.corp_id && st.user_id) {
+      rawArgs.push('--profile', `${st.corp_id}:${st.user_id}`);
+    }
+    const wrapped = wrapWinCmd(process.platform === 'win32' ? 'dws.cmd' : 'dws', rawArgs);
+    return new Promise(resolve => {
+      let output = '';
+      let proc;
+      try {
+        proc = spawnImpl(wrapped.bin, wrapped.args, {
+          env: { ...process.env, PYTHONUTF8: '1' },
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true
+        });
+      } catch (err) {
+        return resolve({ ok: false, error: err && err.message || '无法执行 dws auth logout' });
+      }
+      proc.stdout && proc.stdout.on('data', d => { output += String(d); });
+      proc.stderr && proc.stderr.on('data', d => { output += String(d); });
+      proc.on('error', err => resolve({ ok: false, error: err && err.message || 'dws 退出登录失败', output }));
+      proc.on('close', code => resolve({ ok: code === 0, code, output }));
+    });
+  }
+
+  async function clearJiraAuth() {
+    clearSecret('jira_token');
+    clearSecret('jira_base');
+    if (serverProc) await restartBackend();
+    return { ok: true };
+  }
+
+  async function clearJenkinsAuth() {
+    clearSecret('jenkins_token');
+    clearSecret('jenkins_url');
+    clearSecret('jenkins_user');
+    if (serverProc) await restartBackend();
+    return { ok: true };
+  }
+
   async function installDws() {
     return new Promise(resolve => {
       const wrapped = wrapWinCmd(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['i', '-g', 'dingtalk-workspace-cli']);
@@ -934,6 +977,9 @@ function createAssistantHost({
     stopMonitor,
     runDwsLogin,
     cancelDwsLogin,
+    logoutDws,
+    clearJiraAuth,
+    clearJenkinsAuth,
     installDws,
     saveSecret,
     getSecret,
