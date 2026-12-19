@@ -1443,6 +1443,14 @@ def repo_path_of(project):
             cand = os.path.join(root, project)
             if os.path.isdir(cand):
                 return cand
+        # 项目没手动配仓库时，用工作画像扫到的本机仓库（同名优先），免得「自主」直接报找不到代码仓
+        try:
+            cands = refine.repos_by_project().get(project) or []
+        except Exception:
+            cands = []
+        cands.sort(key=lambda d: (os.path.basename(d).lower() != project.lower(), len(d)))
+        if cands:
+            return cands[0]
     return ""
 
 

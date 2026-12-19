@@ -1564,9 +1564,14 @@ async function waitAct(root, go) {
   toast(r.msg || (r.ok ? "已处理" : "失败"));
   loadData();
 }
-async function startReq(ids) {
-  const r = await post("/api/auto/start_req", { ids });
-  toast(r.msg || (r.ok ? "已派活" : "拒绝"));
+async function startReq(ids, force = false) {
+  const r = await post("/api/auto/start_req", { ids, force });
+  if (r.warn && !force) {  // 讨论可能没结束：让我确认后强制派活，而不是只弹一句提示
+    if (confirm(r.msg)) return startReq(ids, true);
+    return;
+  }
+  // 失败原因要让人看得到：比默认提示停留更久
+  toast(r.msg || (r.ok ? "已派活" : "派活失败"), r.ok ? 2800 : 8000);
   loadData();
 }
 async function handleReq(ids) {
