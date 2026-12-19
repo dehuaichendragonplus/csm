@@ -1,0 +1,251 @@
+"""Windows & macOS 跨平台兼容层（纯标准库）。
+
+统一封装：
+- 可执行文件查找（兼容 Windows PATHEXT .cmd/.exe 与 macOS Homebrew/npm 目录）
+- UTF-8 子进程调用与进程树终止
+- Electron 原生通知回调桥接（取代 osascript/say/launchctl）
+- 路径归一化与运行数据目录定位
+"""
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import urllib.request
+
+
+def is_windows() -> bool:
+    return os.name == "nt"
+
+
+def is_macos() -> bool:
+    return sys.platform == "darwin"
+
+
+def _default_extra_dirs() -> list[str]:
+    home = os.path.expanduser("~")
+    if is_windows():
+        appdata = os.environ.get("APPDATA", "")
+        local = os.environ.get("LOCALAPPDATA", "")
+        dirs = [
+            os.path.join(appdata, "npm") if appdata else "",
+            os.path.join(local, "Programs", "Git", "cmd") if local else "",
+            os.path.join(local, "Microsoft", "WindowsApps") if local else "",
+            os.path.join(home, ".local", "bin"),
+            os.path.join(home, "scoop", "shims"),
+        ]
+        return [d for d in dirs if d]
+    return [
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        os.path.join(home, ".local", "bin"),
+        os.path.join(home, ".npm-global", "bin"),
+    ]
+
+
+def find_executable(name: str, extra_dirs: list[str] | None = None, windows_override: bool | None = None) -> str | None:
+    """跨平台查找 CLI 可执行文件，兼容 Windows PATHEXT (.cmd/.bat/.exe)。"""
+    if not name:
+        return None
+    use_win = is_windows() if windows_override is None else bool(windows_override)
+    search_dirs = [d for d in (os.environ.get("PATH") or "").split(os.pathsep) if d]
+    extras = _default_extra_dirs() if extra_dirs is None else extra_dirs
+    for d in extras:
+        if d and d not in search_dirs:
+            search_dirs.append(d)
+
+    if use_win:
+        pathext = [e for e in (os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(";") if e]
+        candidates = [name]
+        lower_name = name.lower()
+        if not any(lower_name.endswith(ext.lower()) for ext in pathext):
+            candidates.extend(name + ext for ext in pathext)
+        for directory in search_dirs:
+            if not os.path.isdir(directory):
+                continue
+            try:
+                entries = {entry.lower(): entry for entry in os.listdir(directory)}
+            except OSError:
+                continue
+            for cand in candidates:
+                matched = entries.get(cand.lower())
+                if matched:
+                    full = os.path.join(directory, matched)
+                    if os.path.isfile(full):
+                        return full
+        return None
+
+    joined = os.pathsep.join(search_dirs)
+    return shutil.which(name, path=joined)
+
+
+def build_utf8_env(extra: dict | None = None) -> dict:
+    env = os.environ.copy()
+    env.setdefault("PYTHONUTF8", "1")
+    env.setdefault("PYTHONIOENCODING", "utf-8")
+    if extra:
+        env.update(extra)
+    return env
+
+
+def run_utf8(cmd: list[str], cwd: str | None = None, timeout: int = 30, env: dict | None = None) -> subprocess.CompletedProcess:
+    """统一 UTF-8 解码与超时处理的子进程调用。"""
+    kwargs = {
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": timeout,
+        "env": build_utf8_env(env),
+    }
+    if cwd:
+        kwargs["cwd"] = cwd
+    if is_windows():
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return subprocess.run(cmd, **kwargs)
+
+
+def popen_kwargs_new_group() -> dict:
+    if is_windows():
+        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        return {"creationflags": flags}
+    return {"start_new_session": True}
+
+
+def terminate_process_tree(proc: subprocess.Popen | None, timeout: float = 5.0) -> None:
+    """终止子进程及其派生的整个进程树。"""
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        if is_windows():
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                capture_output=True,
+                timeout=timeout,
+            )
+            return
+        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def emit_notification(title: str, body: str, category: str = "info", url: str = "", speak: bool = False) -> bool:
+    """把桌面通知转发给 Electron 主进程（CSM_NOTIFY_URL）；未配置或失败时静默降级。"""
+    notify_url = (os.environ.get("CSM_NOTIFY_URL") or "").strip()
+    if not notify_url or not re.match(r"^http://(127\.0\.0\.1|localhost)(:\d+)?/", notify_url):
+        return False
+    payload = json.dumps({
+        "title": str(title or "钉钉私人助手"),
+        "body": str(body or ""),
+        "category": str(category or "info"),
+        "url": str(url or ""),
+        "speak": bool(speak),
+    }, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        notify_url,
+        data=payload,
+        method="POST",
+        headers={"Content-Type": "application/json; charset=utf-8"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=3):
+            return True
+    except Exception:
+        return False
+
+
+def default_data_dir() -> str:
+    env_dir = (os.environ.get("CSM_ASSISTANT_DATA") or "").strip()
+    if env_dir:
+        return os.path.abspath(env_dir)
+    home = os.path.expanduser("~")
+    if is_windows():
+        base = os.environ.get("APPDATA") or os.path.join(home, "AppData", "Roaming")
+        return os.path.join(base, "CSM", "dingtalk-assistant")
+    if is_macos():
+        return os.path.join(home, "Library", "Application Support", "CSM", "dingtalk-assistant")
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+    return os.path.join(base, "CSM", "dingtalk-assistant")
+
+
+def normalize_path(p: str) -> str:
+    """归一化路径用于跨平台比较（统一分隔符、去除末尾斜杠、Windows 盘符小写）。"""
+    if not p:
+        return ""
+    s = str(p).strip().replace("\\", "/")
+    if re.match(r"^[A-Za-z]:", s):
+        s = s[0].lower() + s[1:]
+    while len(s) > 1 and s.endswith("/") and not re.match(r"^[a-z]:/$", s):
+        s = s[:-1]
+    parts = []
+    prefix = ""
+    if re.match(r"^[a-z]:/", s):
+        prefix = s[:2]
+        rest = s[2:]
+    elif s.startswith("/"):
+        prefix = ""
+        rest = s
+    else:
+        rest = s
+    leading_slash = rest.startswith("/")
+    for seg in rest.split("/"):
+        if not seg or seg == ".":
+            continue
+        if seg == ".." and parts and parts[-1] != "..":
+            parts.pop()
+        else:
+            parts.append(seg)
+    normalized = ("/" if leading_slash else "") + "/".join(parts)
+    if prefix:
+        return prefix + (normalized or "/")
+    return normalized or ("/" if leading_slash else "")
+
+
+def _probe_version(binary: str | None, args: list[str]) -> str:
+    if not binary:
+        return ""
+    try:
+        p = run_utf8([binary] + args, timeout=5)
+        out = (p.stdout or p.stderr or "").strip()
+        return out.splitlines()[0][:120] if out else ""
+    except Exception:
+        return ""
+
+
+def detect_cli_status() -> dict:
+    """检测运行所需的本机 CLI 可用性与版本。"""
+    py_path = sys.executable or find_executable("python3") or find_executable("python")
+    dws_path = find_executable("dws")
+    git_path = find_executable("git")
+    claude_path = find_executable("claude")
+    return {
+        "python": {
+            "available": bool(py_path),
+            "path": py_path or "",
+            "version": f"Python {sys.version.split()[0]}",
+        },
+        "dws": {
+            "available": bool(dws_path),
+            "path": dws_path or "",
+            "version": _probe_version(dws_path, ["--version"]),
+        },
+        "git": {
+            "available": bool(git_path),
+            "path": git_path or "",
+            "version": _probe_version(git_path, ["--version"]),
+        },
+        "claude": {
+            "available": bool(claude_path),
+            "path": claude_path or "",
+            "version": _probe_version(claude_path, ["--version"]),
+        },
+    }
