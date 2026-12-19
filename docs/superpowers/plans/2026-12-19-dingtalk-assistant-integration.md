@@ -217,7 +217,7 @@ git commit -m "feat(assistant): 新增钉钉/Git/Jira 三源自动身份识别�
   - `candidate_roots(csm_project_dirs: list[str] | None = None) -> list[dict]`（只返回本机实际存在的候选目录：`[{ path, source: "csm" | "default", selected }]`）
   - `scan_projects(roots: list[str], template_projects: list[dict] | None = None, ignored_paths: list[str] | None = None, existing_paths: list[str] | None = None, max_depth: int = 3) -> list[dict]`（返回按活跃度与匹配度排序的项目分组候选列表）
   - `infer_repo_type(ext_counts: dict, markers: dict) -> tuple[str, list[str]]`（返回 `(type, reasons)`，`type` in `code|art|level|config`）
-  - `classify_with_ai(candidates: list[dict], template_projects: list[dict], claude_bin: str | None = None, timeout: int = 60) -> list[dict]`（可选只读 `claude -p` 归类，仅传轻量元数据；失败或无 `claude` 时无损回退启发式结果）
+  - `classify_with_ai(candidates: list[dict], template_projects: list[dict], claude_bin: str | None = None, timeout: int = 60) -> dict`（可选只读 `claude -p` 归类，仅传轻量元数据；返回 `{ groups, inferred_profile }`，其中 `inferred_profile` 为基于本机仓库特征自动推断的工作画像建议；失败或无 `claude` 时无损回退启发式结果）
   - `merge_discovered_projects(existing: list[dict], selected_groups: list[dict], ignored_paths: list[str]) -> list[dict]`（增量合并，不覆盖用户已手动编辑的项、不导入已忽略路径）
 
 - [ ] **Step 1: Write the failing test**
@@ -327,7 +327,7 @@ git commit -m "feat(assistant): 支持多仓库模型及美术/关卡/配置仓 
   - `POST /api/projects/discover/roots`（返回本机存在的候选扫描目录）
   - `POST /api/projects/discover/scan`（执行只读快扫 + 可选 AI 归类）
   - `POST /api/projects/discover/apply`（确认导入勾选项目与更新忽略列表）
-  - `GET /api/env/status`（返回 `platform_compat.detect_cli_status()` 与 `dws` 授权状态摘要）
+  - `GET /api/env/status`（返回 `platform_compat.detect_cli_status()`、`dws` 授权状态摘要及 **Jenkins 权限探测结果 `jenkins: { mode: "full" | "readonly", can_read_logs: bool, can_trigger: bool, reason: str }`**）
   - `GET /api/health`（兼容既有字段，补充个人隔离状态与跨平台项）
 - 改造要点：
   - 移除 `jira_token()` 中的 `/usr/bin/security` 调用，改为仅读运行时注入环境变量
@@ -485,6 +485,8 @@ git commit -m "feat(ui): 将 CSM 顶栏钉钉助手改为常驻独立窗口入�
 - [ ] **Step 3: 适配多仓库 AI 自主执行审批卡片**
   - 派活弹窗支持选择目标仓库（按关键词自动预选推荐仓库），展示该仓库类型与 LFS/校验策略。
   - 审批卡片对 `art`/`level` 仓库展示变更文件清单、类型分布、二进制前后大小与「需在编辑器中验收 / 已自动降级为人工确认合并」提示；文本文件仍支持 diff 预览。
+  - 构建卡片：无 Jenkins 权限（`jenkins.mode === "readonly"`）时仅展示来自钉钉打包群的只读构建状态与下载信息，自动隐藏「拉取日志 / 诊断 / 自主修复 / 重新构建」按钮；有权限时自动显示。
+  - 项目探索结果页顶部展示 AI 自动推断的「本机工作画像建议」（仅供参考，不锁死任何功能）。
 
 - [ ] **Step 4: 静态语法检查（JS 语法与必需元素 ID）**
 
