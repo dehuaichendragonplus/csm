@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 将 `/Volumes/Work/DingDing` 跨平台改造并收编进 CSM 单一仓库，通过 Electron 独立原生子窗口（Windows & macOS）提供全团队可用、个人数据严格隔离、支持本机项目 AI 自主探索与多仓库（含策划美术/关卡/配置仓）AI 自主执行的钉钉私人助手。
+**Goal:** 将 `/Volumes/Work/DingDing` 跨平台改造并收编进 CSM 单一仓库，通过 Electron 独立原生子窗口（Windows & macOS）提供全团队通用、不区分角色、个人数据严格隔离、支持 AI 自主探索本机项目与多仓库（代码/资源/关卡/配置）AI 自主执行的钉钉私人助手。
 
-**Architecture:** CSM 仓库新增 `assistant/`（纯标准库 Python，随 `extraResources` 分发到 `asar` 之外），由新增的 Electron 主进程宿主模块 `electron/assistant-host.js` 托管动态端口子进程、单例 `BrowserWindow`、原生系统通知、`dws` 授权引导及 `safeStorage` 加密凭证（Jira PAT / Jenkins Token）。CSM 主窗口顶栏「钉钉助手」改为常驻按钮，点击通过 IPC 弹出/聚焦独立窗口，关闭窗口不停止后台监控；本阶段聚焦钉钉相关任务的跟进与处理，不做专门面向策划的高阶配置表联动或角色定制视图。
+**Architecture:** CSM 仓库新增 `assistant/`（纯标准库 Python，随 `extraResources` 分发到 `asar` 之外），由新增的 Electron 主进程宿主模块 `electron/assistant-host.js` 托管动态端口子进程、单例 `BrowserWindow`、原生系统通知、`dws` 授权引导及 `safeStorage` 加密凭证（Jira PAT / Jenkins Token）。CSM 主窗口顶栏「钉钉助手」改为常驻按钮，点击通过 IPC 弹出/聚焦独立窗口，关闭窗口不停止后台监控；整个功能保持通用，聚焦钉钉相关任务的跟进与处理，不区分角色。
 
 **Tech Stack:** Electron 45 (Node.js 22+, `node:test`), Express 4, Python 3.10+ (100% 标准库, `unittest`), `dws` CLI (`dingtalk-workspace-cli`), Git / Git LFS, 可选 `claude` CLI。
 
@@ -58,7 +58,7 @@ rm -f assistant/dashboard/test_server.py assistant/dashboard/test_extensions.py
 
 确认**没有**复制：`axdump*`、`dingrows*`、`monitor.py`、`widget/`、`autostart/`、`config.json`、`projects.json`、`*.json` 运行态、`*.jsonl`、`*.log`、`*.pid`、`*.out`、`需求记录.md`、`build_logs/`、`autorun_cards/`、`autorun_diffs/`、`compile_cache/`、`handle_prompts/`、`logs/`。
 
-- [ ] **Step 2: 编写团队默认模板（零密钥、零绝对路径、合并程序与策划/关卡/美术关键词）**
+- [ ] **Step 2: 编写团队默认模板（零密钥、零绝对路径、通用钉钉任务跟进关键词）**
 
 写入 `assistant/templates/projects.default.json`（保留 16 个团队项目名、别名、Jira Key、`jira_base: "https://jira.dragonplus.vip"`、`build_chat_keywords: ["打包", "构建", "包包"]`，**不写** `repo_roots`）。
 写入 `assistant/templates/config.default.json`：含 `interval_seconds: 15`、`reopen_window: 3600`、通用钉钉任务跟进 `keywords` / `strong_keywords`（覆盖需求、改表、配置、活动、关卡、美术、资源、bug、修复、打包等常见词）。
@@ -169,7 +169,7 @@ git commit -m "feat(assistant): 新增 Windows/macOS 跨平台兼容层"
   - `detect_dws_identity(dws_bin: str | None = None) -> dict`（解析 `dws auth status` 返回 `{ authenticated, token_valid, refresh_token_valid, refresh_expires_at, user_name, user_id, corp_id, corp_name }`）
   - `detect_git_identity(repo_dirs: list[str] | None = None) -> dict`（读 `git config --global user.name/email`，为空时回退所给仓库本地配置）
   - `detect_jira_identity(jira_base: str, token: str, timeout: int = 10) -> dict`（调用 `GET <jira_base>/rest/api/2/myself`，返回 `{ ok, name, display_name, email, error }`）
-  - `refresh_profile(path: str, jira_base: str = "", jira_token: str = "", repo_dirs: list[str] | None = None) -> dict`（合并三源身份并保留用户手动 `aliases` 与 `role`）
+  - `refresh_profile(path: str, jira_base: str = "", jira_token: str = "", repo_dirs: list[str] | None = None) -> dict`（合并三源身份并保留用户手动 `aliases`）
   - `my_names(profile: dict) -> list[str]`（去重后的本人匹配名称集合）
   - `is_me_author(author_text: str, profile: dict) -> bool`（用于 Git 作者 / 构建触发人 / 消息发送人归属判定）
 
@@ -179,7 +179,7 @@ git commit -m "feat(assistant): 新增 Windows/macOS 跨平台兼容层"
 - 解析 `dws auth status` JSON（含已登录/未登录/非法输出三种情况）
 - `detect_git_identity` 优先全局、为空时回退仓库本地配置
 - `detect_jira_identity` 对本机 stub HTTP 200 返回 `{ ok: True, name, display_name, email }`，401 返回 `{ ok: False, error }`
-- `refresh_profile` 保留用户手动填写的 `aliases` 和 `role`（`designer` / `developer`），不覆盖丢失
+- `refresh_profile` 保留用户手动填写的 `aliases`，不覆盖丢失
 - `is_me_author` 匹配钉钉姓名、Git 用户名/邮箱、Jira 显示名与手动别名，不误匹配他人
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -253,7 +253,7 @@ git commit -m "feat(assistant): 新增本机项目只读自动探索与可选 AI
 
 ---
 
-### Task 5: 多仓库模型与「美术 / 关卡 / 配置仓」AI 自主执行适配
+### Task 5: 通用多仓库模型与 AI 自主执行适配（代码 / 资源 / 关卡 / 配置）
 
 **Files:**
 - Create: `assistant/dashboard/repo_policy.py`（独立封装仓库类型策略、LFS 模式、二进制文件检测、`.meta` 与 JSON 校验、自动合并守卫，避免继续把 `autorun.py` 写得更臃肿）
@@ -341,7 +341,7 @@ git commit -m "feat(assistant): 支持多仓库模型及美术/关卡/配置仓 
 - `GET /api/projects` 初始读取团队模板且不含任何本机绝对路径
 - `POST /api/projects` → `PUT /api/projects/:name` → `DELETE /api/projects/:name`（确认删除仅移除配置，临时目录本身仍在磁盘上）
 - `POST /api/projects/discover/scan` + `apply` 完成扫描与勾选导入，重扫不会重复导入已忽略路径
-- `GET /api/identity` / `POST /api/identity` 正常保存 `role` 与 `aliases`
+- `GET /api/identity` / `POST /api/identity` 正常保存 `aliases`
 - 任何接口返回的响应体中均不出现注入的 `JIRA_API_TOKEN` 明文
 
 - [ ] **Step 2: Run test to verify it fails**

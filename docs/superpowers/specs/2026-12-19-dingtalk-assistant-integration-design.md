@@ -128,9 +128,9 @@ SyncManager/
 | 钉钉 | `dws auth status` | `user_name`、`user_id`、`corp_id`、`corp_name` |
 | Git | `git config --global user.name` / `user.email`（为空时可回退已选项目仓库的本地配置） | `git_name`、`git_email` |
 | Jira | `GET <jira_base>/rest/api/2/myself` | `jira_username`（`name`）、`jira_display_name`、`jira_email` |
-| 手动补充 | 设置页可编辑 | 常用花名/别名/群里常见 @ 称呼、个人角色（策划 / 关卡 / 程序 / 发行 PM） |
+| 手动补充 | 设置页可编辑 | 常用花名/别名/群里常见 @ 称呼 |
 
-彻底移除原版 `server.py` 中硬编码的个人角色描述（如「Unity 手游项目的程序负责人」），所有 Prompt 与文案均动态使用当前用户的角色与身份信息。
+彻底移除原版 `server.py` 中硬编码的个人角色描述（如「Unity 手游项目的程序负责人」），所有 Prompt 与文案均保持通用，仅动态代入当前用户的姓名/身份与实际命中的仓库信息，不区分策划、程序、美术等人工角色。
 
 ### 5.2 严格「仅限本人」的数据与统计口径
 - **Jira**：所有待办与统计查询一律使用 `currentUser()`（待我处理、我提的、等 QA 验证且曾由我经手、我近期更新），不混入他人单据。
@@ -180,7 +180,7 @@ SyncManager/
 
 ---
 
-## 7. 多仓库与「策划美术 / 关卡 / 配置仓」AI 自主执行
+## 7. 通用多仓库 AI 自主执行（按仓库内容特征自适应）
 
 ### 7.1 数据结构（多仓库模型）
 本机 `projects.json` 中每个项目支持挂载多个仓库：
@@ -228,8 +228,8 @@ SyncManager/
 - **worktree 目录不再硬编码**：移除 `WT_ROOT = "/Volumes/Work/.claude-auto"`，改为可配置项；默认优先在目标仓库所在磁盘根目录或 `DATA_DIR/dingtalk-assistant/worktrees` 下创建（避免跨盘拷贝慢与权限问题）。
 - **多仓库路由**：派活时根据需求关键词（如「关卡/场景/美术/资源/UI/prefab」倾向 `art`/`level`，「改表/配置」倾向 `config`，「代码/bug/报错」倾向 `code`）推荐默认目标仓库，用户可随时切换。
 - **保留原有安全护栏**：`Edit`/`Write` 限定在 worktree 内；禁用 `git push`/`git reset --hard`/`dws`/`curl`；支持「等待定稿」「追加需求续改」「打回重做」「每日预算上限」「总暂停/全停」及完整审计流水 `autorun_ledger.jsonl`。
-- **关键词模板**：保留通用钉钉任务跟进关键词（改表、配置、活动、奖励、关卡、美术、资源、bug、修复、打包等），不做复杂角色定制。
-- **聚焦核心**：本阶段不做「角色预设隐藏面板」和「策划专属 CSM 表格高阶联动」，保持原钉钉私人助手聚焦于**钉钉相关任务的跟进和处理**。
+- **关键词模板**：保留通用钉钉任务跟进关键词，不做任何人工角色划分。
+- **聚焦核心**：整个功能设计为**通用功能**，不区分策划、程序、美术等角色，仅通过 AI 自主探索用户本机项目与仓库特征自动适配，聚焦于**钉钉相关任务的跟进和处理**。
 
 ---
 
@@ -249,7 +249,7 @@ SyncManager/
   - `jira_base`: `"https://jira.dragonplus.vip"`
   - `build_chat_keywords`: `["打包", "构建", "包包"]`
   - 16 个默认项目名称、别名与 Jira Key（`BubbleWord3`/`BUB3`、`FoodFlow1`/`FOODF1`、`RoomMatch2`/`RM2`、`MergeX11`/`MX11`、`MergeCooking3`/`MC3`、`MergeTM2`/`MTM2`、`SmashBlast1`、`ProjectASMR2`、`FindTM2`、`MergeX5`、`JigsawPuzzle1`、`ArrowPuzzle10`、`TripleMatch`、`FlowBlast3`、`SyncManager`、`device-qa`），**不包含任何本地路径或个人忽略项**。
-- `assistant/templates/config.default.json`：默认监听周期与需求关键词模板（合并程序关键词与策划/关卡/美术关键词）。
+- `assistant/templates/config.default.json`：默认监听周期与通用需求关键词模板。
 
 ### 9.2 成员本机数据目录（不进 Git、不打包）
 统一存放在 CSM 用户数据目录 `DATA_DIR/dingtalk-assistant/` 下：
@@ -316,8 +316,8 @@ DATA_DIR/dingtalk-assistant/
 6. **多仓库 + `code`/`art`/`level`/`config` AI 自主执行**（LFS 策略、`.meta`/JSON 校验、二进制守卫、审批卡片适配、可配 worktree 目录）。
 
 ### 12.2 明确暂不做（后续如有实际需要再评估）
-- 专门面向策划的高阶配置表联动（需求跳 CSM 表定位、同步变更摘要回群、配置表发版风险自检）。
-- 角色预设（策划/程序定制面板显隐）。
+- 人工角色分类/角色预设切换（不区分策划、程序、美术，保持通用）。
+- 高阶配置表联动（需求跳 CSM 表定位、同步变更摘要回群、配置表发版风险自检）。
 - 美术仓库图片类二进制资源的缩略图/尺寸前后可视化对比。
 - 针对 Windows 的更深度编译检查与 `device-qa` 适配。
 
