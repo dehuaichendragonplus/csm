@@ -119,7 +119,12 @@ test('assistant-host: secrets.json 损毁时安全降级不崩溃', async () => 
 });
 
 test('assistant-host: openWindow 单例聚焦，检测到外部旧实例时不抢端口且 dispose 清理子进程', async () => {
-  const stub = http.createServer((_req, res) => {
+  const stub = http.createServer((req, res) => {
+    if (req.url === '/csm-shell.js') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript' });
+      res.end('// ok');
+      return;
+    }
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end('<!DOCTYPE html><html><head><title>钉钉私人助手</title></head></html>');
   });
@@ -160,6 +165,51 @@ test('assistant-host: openWindow 单例聚焦，检测到外部旧实例时不�
     host.dispose();
   } finally {
     await new Promise(r => stub.close(r));
+  }
+});
+
+test('assistant-host: 检测到外部旧版服务(无 csm-shell.js)时自动改用空闲端口启动内置新版', async () => {
+  const legacy = http.createServer((req, res) => {
+    if (req.url === '/csm-shell.js') {
+      res.writeHead(404);
+      res.end('not found');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end('<!DOCTYPE html><html><head><title>钉钉私人助手</title></head></html>');
+  });
+  await new Promise(r => legacy.listen(0, '127.0.0.1', r));
+  const legacyPort = legacy.address().port;
+  const { MockBrowserWindow } = createMockWindowFactory();
+  const spawned = [];
+  const host = createAssistantHost({
+    BrowserWindow: MockBrowserWindow,
+    safeStorage: createMockSafeStorage(true),
+    dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'csm-ah-leg-')),
+    assistantDir: path.join(__dirname, '..', 'assistant'),
+    preferredPort: legacyPort,
+    readyTimeoutMs: 250,
+    shell: { openExternal: () => {} },
+    dialog: { showOpenDialog: async () => ({ canceled: true }) },
+    Notification: { isSupported: () => false },
+    spawnImpl: (_bin, _args, opts) => {
+      const c = createMockChild();
+      c.env = opts.env;
+      spawned.push(c);
+      return c;
+    },
+    killTreeImpl: proc => proc.kill(),
+    log: () => {}
+  });
+  try {
+    // spawnImpl 是 mock 不会真起端口，等超时后会返回失败，但必须已尝试用 > legacyPort 启动内置新版
+    const res = await host.openWindow();
+    assert.strictEqual(res.ok, false);
+    assert.strictEqual(spawned.length, 1);
+    assert.ok(Number(spawned[0].env.CSM_ASSISTANT_PORT) > legacyPort);
+  } finally {
+    host.dispose();
+    await new Promise(r => legacy.close(r));
   }
 });
 

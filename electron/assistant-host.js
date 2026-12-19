@@ -173,6 +173,7 @@ function createAssistantHost({
   dataDir,
   assistantDir,
   preferredPort = DEFAULT_PORT,
+  readyTimeoutMs = READY_TIMEOUT_MS,
   getCsmProjects = () => [],
   spawnImpl = spawn,
   killTreeImpl = killProcessTree,
@@ -356,7 +357,7 @@ function createAssistantHost({
     return env;
   }
 
-  async function waitForServer(url, timeoutMs = READY_TIMEOUT_MS) {
+  async function waitForServer(url, timeoutMs = readyTimeoutMs) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       const probe = await probeDingTalkAssistant({ url, timeoutMs: 500 });
@@ -366,19 +367,38 @@ function createAssistantHost({
     return false;
   }
 
+  async function hasCsmShell(baseUrl) {
+    try {
+      const resp = await fetch(`${baseUrl.replace(/\/+$/, '')}/csm-shell.js`, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(600)
+      });
+      return resp.ok;
+    } catch (_) {
+      return false;
+    }
+  }
+
   async function ensureBackend({ forceIsolated = false } = {}) {
     if (!forceIsolated && activeUrl) {
       const alive = await probeDingTalkAssistant({ url: activeUrl, timeoutMs: 500 });
       if (alive.online) return { ok: true, url: activeUrl, externalDetected };
     }
+    let legacyOnPreferred = false;
     if (!forceIsolated) {
       const existing = await probeDingTalkAssistant({ url: `http://127.0.0.1:${preferredPort}/`, timeoutMs: 600 });
       if (existing.online) {
-        activeUrl = existing.url;
-        activePort = preferredPort;
-        externalDetected = true;
-        log(`[assistant] detected existing instance at ${activeUrl}`);
-        return { ok: true, url: activeUrl, externalDetected: true };
+        const integrated = await hasCsmShell(existing.url);
+        if (integrated) {
+          activeUrl = existing.url;
+          activePort = preferredPort;
+          externalDetected = true;
+          log(`[assistant] detected integrated external instance at ${activeUrl}`);
+          return { ok: true, url: activeUrl, externalDetected: true };
+        }
+        // 旧版独立服务缺少 /csm-shell.js：自动在下一个空闲端口拉起 CSM 内置的新版后台，避免一直看到老界面
+        legacyOnPreferred = true;
+        log(`[assistant] legacy instance detected at ${existing.url}, starting bundled assistant on isolated port`);
       }
     }
     const py = detectPython();
@@ -387,7 +407,7 @@ function createAssistantHost({
     }
     ensureDataDir();
     await ensureNotifyServer();
-    const startPort = forceIsolated ? preferredPort + 1 : preferredPort;
+    const startPort = (forceIsolated || legacyOnPreferred) ? preferredPort + 1 : preferredPort;
     const port = await findAvailablePort(startPort);
     const url = `http://127.0.0.1:${port}/`;
     const proc = spawnImpl(py.bin, [...py.prefixArgs, serverScript], {
@@ -413,7 +433,7 @@ function createAssistantHost({
     activeUrl = url;
     activePort = port;
     externalDetected = false;
-    return { ok: true, url, externalDetected: false };
+    return { ok: true, url, externalDetected: false, legacyDetected: legacyOnPreferred };
   }
 
   function isDwsAuthenticated() {
