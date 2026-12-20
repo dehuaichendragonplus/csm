@@ -1800,7 +1800,15 @@ async function openApprove(tid) {
     ${timeline ? `<details class="field"><summary style="cursor:pointer;font-size:12px">执行时间线（${(t.log || []).length} 条）</summary><div style="margin-top:6px">${timeline}</div></details>` : ''}
   `, t.status === 'review'
     ? `${takeoverBtn}<button class="btn" onclick="feedbackTask('${tid}')">打回接着改</button><button class="btn danger" onclick="quickReject('${tid}');closeModal()">放弃</button><button class="btn primary" onclick="applyTask('${tid}')">通过并执行</button>`
-    : `${takeoverBtn}<button class="btn primary" onclick="closeModal()">关闭</button>`, "wide");
+    : `${takeoverBtn}${['done', 'rejected', 'error'].includes(t.status) ? `<button class="btn" title="结果有问题时，带上新信息让它在原会话里重做；已合并的内容会在其基础上修正" onclick="redoTask('${tid}')">打回重做</button>` : ''}<button class="btn primary" onclick="closeModal()">关闭</button>`, "wide");
+}
+async function redoTask(tid) {
+  const a = await askText("打回重做", "说明哪里有问题、或补充新的信息（需求口径、复现步骤、截图等）。Claude 会在原会话里重新核对，并在已合并结果之上修正，改完回到待审，你确认后再合并推送。", { images: true, okLabel: "打回重做", required: true });
+  if (!a) return;
+  const r = await post("/api/auto/redo", { id: tid, text: a.text, images: a.images });
+  toast(r.msg || (r.ok ? "已打回重做" : "失败"));
+  if (r.ok) closeModal();
+  loadData();
 }
 async function takeoverTask(tid) {
   const r = await post("/api/auto/takeover", { id: tid });

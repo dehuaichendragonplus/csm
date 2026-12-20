@@ -2008,12 +2008,12 @@ def auto_api(action, body):
     if action == "wait_drop":
         ok, msg = autorun.waiting_drop(body.get("root") or "")
         return ok, {"ok": ok, "msg": msg}
-    if action == "feedback":
+    if action in ("feedback", "redo"):
         text = str(body.get("text") or "").strip() or "请再检查一遍"
         paths = _save_feedback_images(tid, body.get("images") or [])
         if paths:
             text += "\n\n补充截图（用 Read 工具查看）：\n" + "\n".join(f"- {p}" for p in paths)
-        ok, msg = autorun.feedback(tid, text)
+        ok, msg = autorun.feedback(tid, text) if action == "feedback" else autorun.redo(tid, text)
     elif action == "apply":
         ok, msg = autorun.apply(tid, body.get("actions") or {}, body.get("reply_text"), body.get("jira_text"))
     elif action == "reject":

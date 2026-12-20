@@ -1047,6 +1047,79 @@ def feedback(tid, text, raw=False, label="打回修改"):
     return True, "已打回，Claude 正在接着改"
 
 
+def redo(tid, text):
+    """已完成 / 已放弃 / 已出错且 worktree 已清理的任务，重新打回重做：
+    在原 worktree 路径上从主仓库当前 HEAD 重建 worktree（保持路径不变才能 --resume 原会话），
+    把你的意见发给原会话，让 Claude 在已合并的结果之上继续修正。改完回到待审，可再次通过并执行。"""
+    with lock:
+        t = S["tasks"].get(tid)
+        if not t:
+            return False, "找不到任务"
+        if t["status"] not in ("done", "rejected", "error"):
+            return False, "当前状态不能打回重做" + ("（待审的任务请用「打回接着改」）" if t["status"] == "review" else "")
+        alive = bool(t.get("worktree")) and os.path.isdir(t["worktree"])
+        if alive:
+            t["status"] = "error"          # worktree 还在：等价于普通打回，交给 feedback
+        elif not t.get("worktree") or not t.get("repo") or not os.path.isdir(t["repo"]):
+            return False, "缺少仓库或工作树路径，无法重建"
+        else:
+            t["status"], t["started"] = "running", now()
+        save()
+    if alive:
+        return feedback(tid, text, label="打回重做")
+    pushed = bool((t.get("applied") or {}).get("push"))
+    try:
+        repo, wt, br = t["repo"], t["worktree"], t["branch"]
+        git(["worktree", "prune"], repo)
+        git(["branch", "-D", br], repo)
+        _, base = git(["rev-parse", "--abbrev-ref", "HEAD"], repo)
+        ok1, sha = git(["rev-parse", "HEAD"], repo)
+        if not ok1:
+            raise RuntimeError("读取基线失败：" + sha)
+        repo_meta = repo_policy.normalize_repo(t.get("repo_meta") or {"path": repo, "type": t.get("repo_type") or "code"})
+        os.makedirs(os.path.dirname(wt), exist_ok=True)
+        ok2, out = git(["worktree", "add", "-b", br, wt, sha], repo, timeout=900, env=repo_policy.effective_lfs_env(repo_meta))
+        if not ok2:
+            raise RuntimeError("重建 worktree 失败：" + out[-500:])
+        try:
+            compilecheck.mirror_links(repo, wt)
+        except Exception as ex:
+            ledger(tid, "mirror_links", False, ex)
+        with lock:
+            hist = t.setdefault("applied_history", [])
+            if t.get("applied"):
+                hist.append({"at": now(), "applied": t["applied"], "commits": t.get("commits")})
+            t.update(base_branch=base, base_sha=sha, applied={}, closed=None, error=None, compile_fixes=0)
+            save()
+        ledger(tid, "redo", True, f"{wt} ← {base}@{sha[:8]}：{text[:200]}")
+        learn_from(t, "打回重做意见", text)
+    except Exception as ex:
+        with lock:
+            t["status"], t["error"], t["finished"] = "error", str(ex), now()
+            save()
+        ledger(tid, "redo", False, ex)
+        return False, str(ex)
+
+    def work():
+        try:
+            prompt = ("这个任务你之前已经完成，结果也已合并" + ("并推送" if pushed else "") + "进了主仓库。"
+                      "现在用户复查后认为有问题，要求重做 / 修正。我已在原路径为你重建了 worktree（基于包含上次结果的最新代码，"
+                      f"新分支 {br}）。\n用户的意见和新信息：\n{text}\n\n"
+                      "请先核对上次的改动是否有误，再在当前 worktree 里修正并提交（在已有结果之上追加提交，不要回退无关内容）。"
+                      "规则不变，最后同样以 ```json 结论块结尾。")
+            if t.get("session_id"):
+                run_round(tid, prompt, t["session_id"], "打回重做")
+            else:
+                run_round(tid, build_prompt(t) + "\n\n" + prompt, None, "打回重做")
+        except Exception as ex:
+            with lock:
+                t["status"], t["error"], t["finished"] = "error", str(ex), now()
+                save()
+            ledger(tid, "redo_round", False, ex)
+    threading.Thread(target=work, daemon=True).start()
+    return True, "已打回重做，Claude 正在原会话里接着改"
+
+
 def jira_call(method, path, body=None):
     token = HOOKS["jira_token"]()
     req = urllib.request.Request(HOOKS["jira_base"] + path, method=method,
