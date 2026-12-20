@@ -160,6 +160,27 @@ def load_config():
 CFG = load_config()
 
 
+def projects_in(text):
+    """文本里出现的所有项目（按配置顺序去重）"""
+    blob = (text or "").lower()
+    out = []
+    for p in CFG["projects"]:
+        if p["name"].lower() in blob or any(a and a.lower() in blob for a in p["aliases"]) \
+                or (p.get("jira") and re.search(r"\b" + re.escape(p["jira"].lower()) + r"-\d+", blob)):
+            out.append(p["name"])
+    return out
+
+
+def msg_project(chat, content):
+    """消息归属项目：先看正文（玩家反馈卡片标题里的包名等）；正文没有时才看群名，
+    且群名里只出现一个项目才算（「MX5&mx11&colorbean1玩家反馈群」这种多项目群不能按群名定）"""
+    hit = projects_in(content)
+    if hit:
+        return hit[0]
+    hit = projects_in(chat)
+    return hit[0] if len(hit) == 1 else ""
+
+
 def project_of(*texts):
     blob = " ".join(t for t in texts if t).lower()
     for p in CFG["projects"]:
@@ -305,7 +326,7 @@ def collect_messages():
             if not show and not (ai_ok and rule_ok) and mid not in overrides and not ask:
                 continue  # 规则和 AI 都不认为是需求的候选不进列表；规则命中但被 AI 否决的进「AI 判定非需求」
             ai_proj = known.get(((v or {}).get("project") or "").lower(), "")
-            e.update(project=ai_proj or project_of(e.get("chat"), e.get("content")),
+            e.update(project=ai_proj or msg_project(e.get("chat"), e.get("content")),
                      handled=state["handled"].get(mid), when=when, clean_content=clean_req_content(e.get("content", "")),
                      attachments=media.extract_media(e.get("content", "")),
                      reason=rule_reason, rule_req=rule_ok, ai=v if ai_ok else None, show=show,
@@ -1652,7 +1673,7 @@ def recent_messages(minutes):
         if when < since:
             continue
         e.update(when=when, clean_content=clean_req_content(e.get("content") or ""),
-                 project=project_of(e.get("chat"), e.get("content")))
+                 project=msg_project(e.get("chat"), e.get("content")))
         out.append(e)
     return out
 
@@ -2015,7 +2036,8 @@ def main():
     for fn in (messages_loop, jira_loop, repos_loop, releases_loop, dws_loop):
         threading.Thread(target=fn, daemon=True).start()
     refine.PROJECTS = my_projects
-    refine.PROJECT_OF = project_of
+    refine.PROJECT_OF = msg_project
+    refine.ALIASES = lambda: [(p["name"], p.get("aliases") or []) for p in CFG["projects"]]
     refine.OVERRIDES = lambda: load_json(STATE, {}).get("override") or {}
     refine.CONTEXT = lambda: {"state": load_json(STATE, {}), "tasks": list((autorun.S.get("tasks") or {}).values())}
     threading.Thread(target=refine.loop, daemon=True).start()

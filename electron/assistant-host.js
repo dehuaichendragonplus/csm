@@ -1072,20 +1072,24 @@ function createAssistantHost({
     };
   }
 
-  // App 启动后预热：之前用过助手（已生成工作画像）就在后台先拉起服务和消息监听，
-  // 点开助手窗口时数据已就绪，不用再等 Python 启动和首轮加载
-  async function prewarm() {
+  // App 启动后静默拉起助手服务（不开窗口）：钉钉已授权就同时启动消息监听，
+  // 不用等点开助手窗口才开始收消息；点开窗口时数据已就绪。失败时隔一会儿重试几次。
+  async function prewarm(attempt = 1) {
+    let backend = { ok: false };
     try {
-      if (!fs.existsSync(path.join(assistantDataDir, 'workprofile.json'))) return { ok: false, skipped: true };
-      const backend = await ensureBackend();
+      backend = await ensureBackend();
       if (backend.ok && !backend.externalDetected && !userStoppedMonitor && !monitorProc && isDwsAuthenticated()) {
-        startMonitor().catch(() => {});
+        await startMonitor();
       }
-      return backend;
     } catch (err) {
-      log(`[assistant] prewarm failed: ${err && err.message}`);
-      return { ok: false };
+      log(`[assistant] prewarm failed (${attempt}): ${err && err.message}`);
+      backend = { ok: false };
     }
+    if (!backend.ok && attempt < 4) {
+      const t = setTimeout(() => { prewarm(attempt + 1).catch(() => {}); }, attempt * 30000);
+      if (t && typeof t.unref === 'function') t.unref();
+    }
+    return backend;
   }
 
   function restoreWidgetIfEnabled() {

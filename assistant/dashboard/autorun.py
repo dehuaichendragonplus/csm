@@ -1487,6 +1487,7 @@ def track_updates(groups):
         if not new:
             continue
         msgs = [{"when": r.get("when") or "", "sender": r.get("sender") or "", "message_id": r["message_id"],
+                 "chat": r.get("chat") or "", "conversation_id": r.get("conversation_id") or "",
                  "content": r.get("clean_content") or r.get("content") or ""} for r in new]
         lines = "\n".join(f'[{m["when"][5:16]}] {m["sender"]}：{m["content"]}' for m in msgs)
         with lock:

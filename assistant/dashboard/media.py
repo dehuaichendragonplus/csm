@@ -7,6 +7,7 @@ import hashlib
 import mimetypes
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -107,6 +108,14 @@ def download_item(item, timeout=45):
             return False, "最近下载失败，稍后重试"
 
     tmp_path = os.path.join(CACHE_DIR, f"{key}.tmp")
+    if source == "mediaId" and item.get("message_id"):
+        ok, res = _download_resource(item, key, timeout)
+        if ok:
+            return True, res
+        if res:          # 新接口明确失败：记冷却，不再走已失效的旧命令
+            with _lock:
+                _failed[key] = time.time()
+            return False, res
     if source == "fileId":
         ext = os.path.splitext(item.get("label") or "")[1].lower()
         if not re.match(r"^\.[a-z0-9]{1,8}$", ext):
@@ -156,6 +165,37 @@ def download_item(item, timeout=45):
         return False, str(ex)[:160]
 
 
+def _download_resource(item, key, timeout):
+    """新版 dws：chat +messages-resource-download（mediaId 需要消息 ID，会话 ID 可选）。
+    --output 只接受工作目录内相对路径，所以在缓存目录里下到临时子目录再挪出来。返回 (ok, path_or_err)；err 为空串表示命令不可用。"""
+    sub = os.path.join(CACHE_DIR, key + ".dl")
+    shutil.rmtree(sub, ignore_errors=True) if os.path.isdir(sub) else (os.path.exists(sub) and os.remove(sub))
+    cmd = ["dws", "chat", "+messages-resource-download", "--resource-id", item["id"], "--message-id", item["message_id"],
+           "--output", key + ".dl", "-f", "json"]
+    if item.get("conversation_id"):
+        cmd += ["--open-conversation-id", item["conversation_id"]]
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=CACHE_DIR)
+    except (OSError, subprocess.TimeoutExpired) as ex:
+        shutil.rmtree(sub, ignore_errors=True)
+        return False, str(ex)[:160]
+    files = [os.path.join(sub, f) for f in os.listdir(sub)] if os.path.isdir(sub) else ([sub] if os.path.isfile(sub) else [])
+    files = [f for f in files if os.path.isfile(f) and os.path.getsize(f) > 0]
+    if p.returncode != 0 or not files:
+        shutil.rmtree(sub, ignore_errors=True)
+        err = (p.stderr or p.stdout or "").strip()
+        return False, ("" if "unknown command" in err.lower() else (err[:160] or "下载失败"))
+    src = files[0]
+    if os.path.getsize(src) > MAX_FILE_BYTES:
+        shutil.rmtree(sub, ignore_errors=True)
+        return False, "文件超过 10 MB 上限"
+    final_path = os.path.join(CACHE_DIR, key + _detect_ext(src, os.path.splitext(src)[1] or ".png"))
+    os.replace(src, final_path)
+    if os.path.isdir(sub):
+        shutil.rmtree(sub, ignore_errors=True)
+    return True, final_path
+
+
 def download_for_messages(msgs, max_items=4):
     """为一批消息下载最多 max_items 个附件，返回本地路径列表（供 AI 自主任务读取）。"""
     paths = []
@@ -167,6 +207,7 @@ def download_for_messages(msgs, max_items=4):
             seen.add(it["id"])
             if len(paths) >= max_items:
                 return paths
+            it.update(message_id=m.get("message_id") or "", conversation_id=m.get("conversation_id") or "")
             ok, res = download_item(it)
             if ok:
                 paths.append({"label": it["label"], "kind": it["kind"], "path": res})

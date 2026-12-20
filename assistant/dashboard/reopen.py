@@ -245,6 +245,15 @@ JUDGE_PROMPT = """用户（{me}）之前处理完了一个钉钉群需求，并�
 
 def judge_req(t, msgs):
     st = autorun.S["settings"]
+    conv = (t.get("meta") or {}).get("conversation_id") or ""
+    if conv:      # 只有原需求所在会话里的追加消息才可能是打回；别的群里的话多半是另一个项目/另一件事
+        other = [m for m in msgs if m.get("conversation_id") and m["conversation_id"] != conv]
+        msgs = [m for m in msgs if m not in other]
+        if other:
+            autorun.ledger(t["id"], "reopen_judge_skip", True,
+                           "不是原需求所在群，不按返工处理：" + "；".join(f'{m.get("chat") or ""}·{m["sender"]}' for m in other)[:200])
+        if not msgs:
+            return
     lines = "\n".join(f'[{m["when"][5:16]}] {m["sender"]}：{m["content"][:300]}' for m in msgs)
     ok, out, _, cost = agent.call_claude(JUDGE_PROMPT.format(me=HOOKS["me_name"](), title=t["title"],
                                                              summary=(t.get("final") or {}).get("summary") or "", lines=lines),

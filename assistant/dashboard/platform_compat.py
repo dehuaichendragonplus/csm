@@ -148,6 +148,7 @@ def run_utf8(cmd: list[str], cwd: str | None = None, timeout: int = 30, env: dic
         "errors": "replace",
         "timeout": timeout,
         "env": build_utf8_env(env),
+        "stdin": subprocess.DEVNULL,     # 不继承父进程 stdin：claude -p 会把管道里的内容拼进提示词
     }
     if cwd:
         kwargs["cwd"] = cwd

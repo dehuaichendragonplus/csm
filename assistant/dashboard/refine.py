@@ -17,6 +17,7 @@ import time
 from datetime import datetime, timedelta
 
 import agent
+import media
 import learning
 import workprofile
 import platform_compat
@@ -48,6 +49,7 @@ def load():
             verdicts = json.load(f)
     except Exception:
         verdicts = {}
+    load_img_desc()
 
 
 def save():
@@ -65,6 +67,9 @@ def set_me(names):
 # 由 server 注入：我负责的项目列表、文本归属项目
 PROJECTS = lambda: []
 PROJECT_OF = lambda *t: ""
+ALIASES = lambda: []          # [(项目名, [别名...])]，server 注入
+IMG_STORE = os.path.join(DATA_DIR, "img_desc.json")
+img_desc = {}                 # message_id → AI 识图描述（纯图片消息靠它判断项目和内容）
 OVERRIDES = lambda: {}  # message_id -> True(认领为我的)/False(不是我的)
 CONTEXT = lambda: {}    # 由 server 注入：{"state": state.json, "tasks": [自动执行任务]}
 UI_RE = re.compile(r"psd|psb|figma|效果图|设计稿|换皮|换界面|界面替换|替换界面|ui\s*替换|替换\s*ui|切图|还原.{0,6}界面|界面.{0,6}还原|新界面|改版界面", re.I)
@@ -232,6 +237,73 @@ def hint_lines(e):
     return "".join(f"  {h}\n" for h in hs)
 
 
+def load_img_desc():
+    try:
+        with open(IMG_STORE, encoding="utf-8") as f:
+            img_desc.update(json.load(f))
+    except (OSError, ValueError):
+        pass
+
+
+def describe_images(batch):
+    """批次里带图片的消息先下载图片让 Sonnet 看一遍，把画面里的项目名 / 界面 / 关键文字写进研判输入。
+    没有这一步，「[图片]确实领不了」这种消息 AI 只能按群名瞎猜项目、乱合并到别的需求。"""
+    changed = False
+    for e in batch:
+        mid = e["message_id"]
+        if mid in img_desc:
+            continue
+        imgs = [it for it in media.extract_media(e.get("content") or "") if it["kind"] == "image"][:3]
+        if not imgs:
+            continue
+        paths = []
+        for it in imgs:
+            it.update(message_id=mid, conversation_id=e.get("conversation_id") or "")
+            ok, res = media.download_item(it)
+            if ok:
+                paths.append(res)
+        if not paths:
+            continue        # 下载失败不写缓存，下轮再试（media 自带失败冷却）
+        ok, text, _, _ = agent.call_claude(
+            "用 Read 工具看下面这些图片，然后只输出一到两句中文描述，不要别的话：画面属于哪个游戏/项目"
+            "（照抄图里出现的游戏名、包名、项目代号，如「玩家反馈 · merge_match」），是什么界面，图里的关键文字和数字（玩家 ID 等）。\n"
+            + "\n".join(paths), media.CACHE_DIR, tools=True, timeout=180)
+        if ok and text.strip():
+            img_desc[mid] = text.strip()[:400]
+            changed = True
+    if changed:
+        try:
+            with open(IMG_STORE, "w", encoding="utf-8") as f:
+                json.dump(dict(list(img_desc.items())[-500:]), f, ensure_ascii=False)
+        except OSError:
+            pass
+
+
+def alias_lines():
+    rows = [f"{n}={'/'.join(a)}" for n, a in (ALIASES() or []) if a]
+    return "；".join(rows) or "（未配置）"
+
+
+def guard_merge(e, v, by_id):
+    """跨会话合并守卫：merge_into 指向别的群/单聊里的需求时，只有 AI 把握很高（≥0.8）且项目一致才保留，
+    否则拆成独立需求。避免多项目反馈群里一句「确实领不了」被并进另一个群的同名问题，再被当成 QA 打回去返工。"""
+    tgt = v.get("merge_into")
+    if not tgt:
+        return v
+    t = by_id.get(tgt)
+    same_conv = t is not None and t.get("conversation_id") == e.get("conversation_id")
+    if same_conv:
+        return v
+    conf = v.get("confidence") if isinstance(v.get("confidence"), (int, float)) else 0
+    tv = verdicts.get(root_of(tgt)) or {}
+    tproj = ((tv.get("merged") or {}).get("project") or tv.get("project") or "").lower()
+    if conf >= 0.8 and tproj and tproj == (v.get("project") or "").lower():
+        return v
+    v = dict(v, merge_into="", merge_dropped=tgt)
+    v["why"] = ((v.get("why") or "") + "｜跨群合并把握不足，已拆开")[:60]
+    return v
+
+
 def build_prompt(batch, context, open_reqs=None, profile=None):
     me = _me[0] if _me else "我"
     items = []
@@ -246,7 +318,8 @@ def build_prompt(batch, context, open_reqs=None, profile=None):
 {hint_lines(e)}  同会话上文:
 {ctx or '    （无）'}
   消息原文:
-    {clean(e.get('content')).replace(chr(10), chr(10) + '    ')}""")
+    {clean(e.get('content')).replace(chr(10), chr(10) + '    ')}""" + (f"""
+  图片内容（AI 识图）: {img_desc[e['message_id']]}""" if e['message_id'] in img_desc else ""))
     return f"""判断下面每条钉钉消息是否是需要「{me}」本人处理/跟进/回复确认的工作，并提炼需求。
 
 {me}的工作画像：
@@ -257,6 +330,8 @@ def build_prompt(batch, context, open_reqs=None, profile=None):
 - 是需求：要{me}做某事、改某处、出包/提审、修 bug、给东西、确认方案、评估工时，或决策直接落到{me}的工作上。
 - 不是需求：闲聊、纯通知、别人之间的对话、{me}自己发的、无需动作的信息同步、测试通过类反馈、无上下文的纯图片、泛泛提醒、只是抄送{me}。
 - 结合上文理解指代；同一件事的后续消息（含对「已有待处理需求」的补充、追问、范围调整）用 merge_into 指向最早那条 id。
+- 项目以消息正文和「图片内容」里出现的游戏名/包名为准（项目别名：{alias_lines()}）。群名里同时出现多个项目（如「MX5&mx11&colorbean1玩家反馈群」）时，群名不能用来定项目。
+- merge_into 到别的会话（另一个群/单聊）里的需求，必须有明确依据：引用了那条消息，或是同一个玩家 ID / 同一项目的同一个具体问题。只是措辞相近（如都提到「领不了」「任务」）不算；看不出内容的纯图片不要合并，项目也留空。
 
 只输出一个 JSON 数组，不要任何其他文字。每条消息一个对象：
 {{"id": "...", "is_req": true/false, "confidence": 0~1,
@@ -452,16 +527,22 @@ def loop():
                 batch = sorted(todo, key=lambda e: e.get("create_time") or "")[:BATCH]
                 with lock:
                     status.update(state="running", msg=f"研判中 {len(batch)} 条")
+                try:
+                    describe_images(batch)
+                except Exception as ex:          # 识图失败不影响研判
+                    status.update(msg=f"识图失败：{str(ex)[:80]}")
                 ok, text, _, _ = agent.call_claude(build_prompt(batch, context, open_reqs(cands)), HERE, tools=False, timeout=300,
                                                    model="sonnet")
                 if not ok:
                     raise RuntimeError(text)
                 res = {r.get("id"): r for r in parse_json_array(text) if isinstance(r, dict)}
                 now = datetime.now().strftime("%m-%d %H:%M")
+                by_id = {c["message_id"]: c for c in cands}
                 with lock:
                     for e in batch:
                         v = res.get(e["message_id"]) or {"is_req": e["rule_req"], "fallback": True,
                                                           "why": "AI 未返回，沿用规则"}
+                        v = guard_merge(e, v, by_id)
                         v["at"] = now
                         v["ts"] = time.time()
                         verdicts[e["message_id"]] = v
