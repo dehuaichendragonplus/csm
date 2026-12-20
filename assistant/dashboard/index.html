@@ -1570,8 +1570,9 @@ async function cleanupDisk() {
 
 // ========== ACTIONS ==========
 async function startDecision(tid, go) {
-  const text = prompt(go ? "补充给 Claude 的意见（可留空）：" : "不做理由（可留空，将提炼为项目规则）：", "");
-  if (text === null) return;
+  const a = await askText(go ? "开工" : "不做", go ? "补充给 Claude 的意见（可留空）" : "不做理由（可留空，将提炼为项目规则）", { okLabel: go ? "开工" : "不做" });
+  if (!a) return;
+  const text = a.text;
   const r = await post(`/api/auto/${go ? 'start_go' : 'start_no'}`, { id: tid, text });
   toast(r.msg || (r.ok ? "已处理" : "失败"));
   loadData();
@@ -1655,14 +1656,66 @@ async function cancelTask(id) {
   loadData();
 }
 async function quickReject(id) {
-  const reason = prompt("放弃理由（可留空）：", "");
-  if (reason === null) return;
+  const a = await askText("放弃任务", "放弃理由（可留空）", { okLabel: "放弃" });
+  if (!a) return;
+  const reason = a.text;
   await post("/api/auto/reject", { id, reason });
   toast("已放弃");
   loadData();
 }
 
 // ========== MODALS ==========
+// 页内多行输入框（Electron 里 window.prompt 不可用）。返回 {text, images} 或 null（取消）；images 为粘贴/选择的截图 dataURL
+function askText(title, hint, { images = false, okLabel = "确定", required = false } = {}) {
+  return new Promise(resolve => {
+    const el = document.createElement("div");
+    el.className = "backdrop";
+    el.style.zIndex = 9999;
+    const imgs = [];
+    el.innerHTML = `<div class="modal" style="max-width:560px"><div class="modal-hd"><h3>${esc(title)}</h3></div>
+      <div class="modal-bd"><div class="muted" style="font-size:12px;margin-bottom:6px">${esc(hint || "")}</div>
+        <textarea class="textarea" id="askTxt" rows="6" style="width:100%"></textarea>
+        ${images ? `<div style="margin-top:6px;font-size:12px" class="muted">可直接粘贴截图（Cmd/Ctrl+V），或 <label style="cursor:pointer;text-decoration:underline">选择图片<input type="file" accept="image/*" multiple hidden id="askFile"></label></div><div id="askImgs" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px"></div>` : ""}
+      </div>
+      <div class="modal-ft"><button class="btn" id="askCancel">取消</button><button class="btn primary" id="askOk">${esc(okLabel)}</button></div></div>`;
+    document.body.appendChild(el);
+    const ta = el.querySelector("#askTxt");
+    ta.focus();
+    const done = v => { el.remove(); resolve(v); };
+    const addImg = file => {
+      if (!file || !/^image\//.test(file.type) || imgs.length >= 6) return;
+      const rd = new FileReader();
+      rd.onload = () => {
+        const src = new Image();
+        src.onload = () => {      // 长边压到 1600px 的 JPEG，避免请求体过大
+          const k = Math.min(1, 1600 / Math.max(src.width, src.height));
+          const c = document.createElement("canvas");
+          c.width = Math.round(src.width * k); c.height = Math.round(src.height * k);
+          c.getContext("2d").drawImage(src, 0, 0, c.width, c.height);
+          const url = c.toDataURL("image/jpeg", 0.85);
+          imgs.push(url);
+          const im = document.createElement("img");
+          im.src = url;
+          im.style.cssText = "height:56px;border-radius:6px;border:1px solid var(--border)";
+          el.querySelector("#askImgs")?.appendChild(im);
+        };
+        src.src = rd.result;
+      };
+      rd.readAsDataURL(file);
+    };
+    if (images) {
+      el.addEventListener("paste", e => [...(e.clipboardData?.files || [])].forEach(addImg));
+      el.querySelector("#askFile").onchange = e => [...e.target.files].forEach(addImg);
+    }
+    el.querySelector("#askCancel").onclick = () => done(null);
+    el.querySelector("#askOk").onclick = () => {
+      const text = ta.value.trim();
+      if (required && !text && !imgs.length) { ta.focus(); return; }
+      done({ text, images: imgs });
+    };
+  });
+}
+
 function openModal(title, bodyHtml, footerHtml = "", size = "") {
   $("#modalRoot").hidden = false;
   $("#modalRoot").innerHTML = `<div class="backdrop" onclick="if(event.target===this)closeModal()">
@@ -1762,9 +1815,9 @@ async function applyTask(tid) {
   loadData();
 }
 async function feedbackTask(tid) {
-  const txt = prompt("输入修改意见（Claude 会在同一工作树接着改）：", "");
-  if (!txt) return;
-  const r = await post("/api/auto/feedback", { id: tid, text: txt });
+  const a = await askText("打回接着改", "写下哪里不对、或者你有的新信息（需求补充、复现步骤、策划口径等）。Claude 会在同一会话、同一工作树里接着改并重新提交。", { images: true, okLabel: "打回", required: true });
+  if (!a) return;
+  const r = await post("/api/auto/feedback", { id: tid, text: a.text, images: a.images });
   toast(r.msg || "已打回");
   closeModal();
   loadData();

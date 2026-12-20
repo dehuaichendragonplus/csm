@@ -113,7 +113,7 @@ def _origin_matches(self_handler):
 
 
 lock = threading.Lock()
-MAX_BODY_BYTES = 2 * 1024 * 1024
+MAX_BODY_BYTES = 12 * 1024 * 1024   # 打回时可附截图（已在前端压缩）
 cfg_lock = threading.RLock()
 data = {"requirements": [], "builds": [], "build_groups": [], "jira": {}, "repos": [], "releases": [],
         "todos": [], "todo_groups": [], "calendar": [], "meta": {}, "errors": {}}
@@ -1402,6 +1402,26 @@ class Handler(BaseHTTPRequestHandler):
         self.send(404, '{"error":"not found"}')
 
 
+def _save_feedback_images(tid, images):
+    """打回时附带的截图（dataURL）存进 media_cache（自主任务已授权读取该目录），返回路径列表"""
+    import base64
+    d = os.path.join(autorun.DATA_DIR, "media_cache")
+    os.makedirs(d, exist_ok=True)
+    out = []
+    for i, u in enumerate(images[:6]):
+        m = re.match(r"data:image/(png|jpe?g|gif|webp);base64,(.+)", str(u), re.S)
+        if not m:
+            continue
+        p = os.path.join(d, f"feedback-{re.sub(r'[^A-Za-z0-9_-]', '', str(tid))}-{int(time.time())}-{i}.{m.group(1).replace('jpeg', 'jpg')}")
+        try:
+            with open(p, "wb") as fh:
+                fh.write(base64.b64decode(m.group(2)))
+            out.append(p)
+        except Exception:
+            pass
+    return out
+
+
 def send_nudge(it, text, key):
     """引用原消息催办；群里 @ 对方。返回 (ok, 回执状态, 详情)。回执 unknown 不重发"""
     args = ["chat", "+messages-reply", "--message-id", it["mid"], "--content", text, "--wait-delivery",
@@ -1989,7 +2009,11 @@ def auto_api(action, body):
         ok, msg = autorun.waiting_drop(body.get("root") or "")
         return ok, {"ok": ok, "msg": msg}
     if action == "feedback":
-        ok, msg = autorun.feedback(tid, str(body.get("text") or "").strip() or "请再检查一遍")
+        text = str(body.get("text") or "").strip() or "请再检查一遍"
+        paths = _save_feedback_images(tid, body.get("images") or [])
+        if paths:
+            text += "\n\n补充截图（用 Read 工具查看）：\n" + "\n".join(f"- {p}" for p in paths)
+        ok, msg = autorun.feedback(tid, text)
     elif action == "apply":
         ok, msg = autorun.apply(tid, body.get("actions") or {}, body.get("reply_text"), body.get("jira_text"))
     elif action == "reject":
