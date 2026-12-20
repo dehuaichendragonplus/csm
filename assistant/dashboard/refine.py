@@ -267,7 +267,7 @@ def describe_images(batch):
         ok, text, _, _ = agent.call_claude(
             "用 Read 工具看下面这些图片，然后只输出一到两句中文描述，不要别的话：画面属于哪个游戏/项目"
             "（照抄图里出现的游戏名、包名、项目代号，如「玩家反馈 · merge_match」），是什么界面，图里的关键文字和数字（玩家 ID 等）。\n"
-            + "\n".join(paths), media.CACHE_DIR, tools=True, timeout=180)
+            + "\n".join(paths), media.CACHE_DIR, tools=True, timeout=180, purpose="refine")
         if ok and text.strip():
             img_desc[mid] = text.strip()[:400]
             changed = True
@@ -410,7 +410,7 @@ def consolidate(evs):
         if (verdicts[root].get("merged") or {}).get("ids") == ids:
             continue
         ok, text, _, _ = agent.call_claude(consolidate_prompt([by_id[i] for i in ids]), HERE, tools=False,
-                                           timeout=300, model="sonnet")
+                                           timeout=300, purpose="refine")
         if not ok:
             raise RuntimeError(text)
         m = json.loads(re.search(r"\{.*\}", text, re.S).group(0))
@@ -532,7 +532,7 @@ def loop():
                 except Exception as ex:          # 识图失败不影响研判
                     status.update(msg=f"识图失败：{str(ex)[:80]}")
                 ok, text, _, _ = agent.call_claude(build_prompt(batch, context, open_reqs(cands)), HERE, tools=False, timeout=300,
-                                                   model="sonnet")
+                                                   purpose="refine")
                 if not ok:
                     raise RuntimeError(text)
                 res = {r.get("id"): r for r in parse_json_array(text) if isinstance(r, dict)}

@@ -169,7 +169,7 @@ def draft(st, cycle_id, me, data, jira_search, repo_paths=None, projects=None, p
         src = gather(data, jira_search, week, me, repo_paths, projects, proj_of)
         prev_label, prev = _prev_mine(week, me)
         ok, text, _, cost = agent.call_claude(build_prompt(week, me, src, prev_label, prev, projects), weekly.HERE,
-                                              tools=False, timeout=600)
+                                              tools=False, timeout=600, purpose="weekly")
         res = None
         if ok:
             try:

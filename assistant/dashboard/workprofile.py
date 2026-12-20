@@ -333,7 +333,7 @@ def memory_digest(me, project_of=None, force=False, git_stats="", people="", qua
         return cache["text"]
     fp = _fingerprint(mems)
     ok, text, _, _ = agent.call_claude(distill_prompt("、".join(me or []) or "我", memory_source(mems), git_stats, people),
-                                       DATA_DIR, tools=False, timeout=240, model="sonnet")
+                                       DATA_DIR, tools=False, timeout=240, purpose="profile")
     text = (text or "").strip()
     if ok and text:
         try:

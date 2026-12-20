@@ -162,12 +162,54 @@ def claude_status(timeout=15):
             "orgName": d.get("orgName") or "", "error": ""}
 
 
-LIGHT_MODEL = "sonnet"     # 需求识别、草拟回复、周报、承诺判定等辅助任务一律用 Sonnet；只有自主完成需求（autorun）用 Opus
+LIGHT_MODEL = "sonnet"     # 辅助任务的出厂默认模型；自主完成需求（autorun）的出厂默认是 Opus
+TASK_MODEL = "opus"
+
+# AI 用途表：(key, 名称, 出厂模型；None = 跟随「其他 AI 用途默认」)。设置页「AI 模型」按它渲染；
+# 用户在 settings.ai_models 里按 key 覆盖，留空 = 用出厂/默认。
+AI_PURPOSES = [
+    ("task", "自主执行需求（改代码）", TASK_MODEL),
+    ("default", "其他 AI 用途默认", LIGHT_MODEL),
+    ("analyze", "需求分析（只读）", None),
+    ("ready", "需求定稿判断", None),
+    ("reply", "草拟回复", None),
+    ("promises", "承诺 / 待回复判定", None),
+    ("refine", "需求精炼与合并", None),
+    ("reopen", "QA 打回判定", None),
+    ("rules", "项目规则学习", None),
+    ("weekly", "周报生成", None),
+    ("profile", "工作画像提炼", None),
+    ("discovery", "项目归类", None),
+]
+MODEL_HINTS = ["opus", "sonnet", "haiku"]
 
 
-def call_claude(prompt, cwd, tools=True, timeout=900, model=None):
-    """返回 (ok, text, session_id, cost)；未指定 model 时用 LIGHT_MODEL"""
-    model = model or LIGHT_MODEL
+def configured_models():
+    """用户在设置里配的 {purpose: model}；autorun 未就绪时为空。"""
+    try:
+        import autorun                       # 延迟导入：autorun 反过来依赖本模块
+        st = autorun.S.get("settings") or {}
+        m = {k: str(v).strip() for k, v in (st.get("ai_models") or {}).items() if str(v or "").strip()}
+        if not m.get("task") and str(st.get("model") or "").strip():     # 兼容旧的单一 model 设置
+            m["task"] = str(st["model"]).strip()
+        return m
+    except Exception:
+        return {}
+
+
+def model_for(purpose=None):
+    """某个用途实际使用的模型：专项设置 > 「其他用途默认」设置 > 出厂值"""
+    cfg = configured_models()
+    if purpose and cfg.get(purpose):
+        return cfg[purpose]
+    if purpose == "task":
+        return TASK_MODEL
+    return cfg.get("default") or LIGHT_MODEL
+
+
+def call_claude(prompt, cwd, tools=True, timeout=900, model=None, purpose=None):
+    """返回 (ok, text, session_id, cost)；模型优先级：显式 model > 设置里该 purpose 的模型 > 默认模型"""
+    model = model or model_for(purpose)
     claude_bin = platform_compat.find_executable("claude")
     if not claude_bin:
         return False, "未检测到本机 claude CLI", None, None
@@ -222,7 +264,7 @@ def run_agent(mid, lead, thread, project, cwd, me, on_done=None):
         save_runs()
 
     def work():
-        ok, text, sid, cost = call_claude(build_prompt(lead, thread, project, cwd, me), cwd)
+        ok, text, sid, cost = call_claude(build_prompt(lead, thread, project, cwd, me), cwd, purpose="analyze")
         rec = {"status": "done", "result": text, "session_id": sid, "cost": cost} if ok else \
             {"status": "error", "error": text, "session_id": sid}
         rec["finished"] = datetime.now().strftime("%m-%d %H:%M:%S")

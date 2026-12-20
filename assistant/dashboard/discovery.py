@@ -352,6 +352,14 @@ def scan_projects(
     return groups
 
 
+def _discovery_model():
+    try:
+        import agent
+        return agent.model_for("discovery")
+    except Exception:
+        return "sonnet"
+
+
 def classify_with_ai(
     candidates: list[dict],
     template_projects: list[dict] | None = None,
@@ -384,7 +392,7 @@ def classify_with_ai(
         f"待归类仓库：{json.dumps(slim, ensure_ascii=False)}"
     )
     try:
-        p = platform_compat.run_utf8([exe, "-p", prompt, "--model", "sonnet", "--output-format", "text"], timeout=timeout)
+        p = platform_compat.run_utf8([exe, "-p", prompt, "--model", _discovery_model(), "--output-format", "text"], timeout=timeout)
         raw = (p.stdout or "").strip()
         m = re.search(r"\{[\s\S]*\}", raw)
         if not m:

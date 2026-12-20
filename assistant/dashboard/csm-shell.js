@@ -658,6 +658,8 @@
     const st = (data.auto && data.auto.settings) || {};
     const dc = (data.extras && data.extras.digest_cfg) || {};
     const actionNames = (data.auto && data.auto.action_names) || {};
+    const aiPurposes = (data.auto && data.auto.ai_purposes) || [];
+    const aiCfg = Object.assign({}, st.model ? { task: st.model } : {}, st.ai_models || {});
     const catMap = Array.isArray(window.CAT_MAP) ? window.CAT_MAP : [];
     const lvOpts = cur => ['L1', 'L2', 'L3'].map(l => `<option value="${l}" ${cur === l ? 'selected' : ''}>${l === 'L1' ? 'L1 自动' : l === 'L2' ? 'L2 确认' : 'L3 禁用'}</option>`).join('');
     const catRows = catMap.map(([k, sw, lbl]) => {
@@ -686,6 +688,14 @@
         </div>
       </div>
       <div class="csm-card">
+        <strong>AI 模型</strong>
+        <div class="csm-muted" style="margin-top:4px">给不同 AI 用途指定模型（opus / sonnet / haiku 或完整模型 ID）。留空 = 用默认：自主执行为 Opus，其余跟随「其他 AI 用途默认」（Sonnet）。保存后对之后的调用生效。</div>
+        <datalist id="csm-model-hints">${((data.auto && data.auto.ai_model_hints) || ['opus', 'sonnet', 'haiku']).map(m => `<option value="${esc(m)}"></option>`).join('')}</datalist>
+        <div class="csm-grid" style="margin-top:10px">
+          ${aiPurposes.map(p => `<div><div class="csm-muted" style="margin-bottom:4px">${esc(p.name)}</div><input class="csm-input csm-st-ai" list="csm-model-hints" data-purpose="${esc(p.key)}" value="${esc(aiCfg[p.key] || '')}" placeholder="${esc(p.builtin ? '默认 ' + p.builtin : '跟随默认（' + p.model + '）')}" style="width:100%"></div>`).join('')}
+        </div>
+      </div>
+      <div class="csm-card">
         <strong>定时晨报 / 收工日报（发到钉钉单聊）</strong>
         <div class="csm-grid" style="margin-top:10px">
           <div><label class="csm-muted"><input type="checkbox" id="csm-dg-m-on" ${dc.morning_enabled ? 'checked' : ''}> 自动晨报</label><input class="csm-input" id="csm-dg-m-time" value="${esc(dc.morning_time || '10:00')}" style="width:100%;margin-top:6px"></div>
@@ -710,6 +720,8 @@
         });
         bd.querySelectorAll('.csm-st-lv').forEach(el => { patch.levels[el.dataset.act] = el.value; });
         patch.worktree_root = (bd.querySelector('#csm-st-wtroot').value || '').trim();
+        patch.ai_models = {};
+        bd.querySelectorAll('.csm-st-ai').forEach(el => { patch.ai_models[el.dataset.purpose] = (el.value || '').trim(); });
         await api('/api/auto/settings', { method: 'POST', body: { patch } });
         await api('/api/digest/config', {
           method: 'POST',

@@ -1716,6 +1716,8 @@ async function openApprove(tid) {
   const [fLbl, fCls] = FS[f.status] || ["", ""];
   const list = (title, arr, color) => (arr && arr.length) ? `<div class="field"><label${color ? ` style="color:${color}"` : ''}>${title}</label><ul style="margin:0;padding-left:18px;font-size:12.5px;line-height:1.7">${arr.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>` : "";
   const stripJson = txt => String(txt || "").replace(/```json[\s\S]*?```\s*$/, "").trim();
+  const takeoverBtn = t.session_id
+    ? `<button class="btn" title="在桌面版 Claude 的 Code 标签页打开这个会话，接着在它的工作树里继续做" onclick="takeoverTask('${tid}')">桌面端续接</button>` : '';
   const rounds = (t.rounds || []).map((r, i, a) => `<details ${i === a.length - 1 ? 'open' : ''} style="border:1px solid var(--line);border-radius:8px;padding:6px 10px;margin-bottom:6px">
       <summary style="cursor:pointer;font-size:12.5px"><b>${esc(r.label || `第 ${i + 1} 轮`)}</b> <span class="mono" style="color:var(--ink-2)">${esc(r.at || '')}</span></summary>
       <div style="white-space:pre-wrap;font-size:12.5px;line-height:1.7;margin-top:6px;max-height:420px;overflow:auto">${esc(stripJson(r.text))}</div></details>`).join("");
@@ -1744,8 +1746,12 @@ async function openApprove(tid) {
     ${rounds ? `<div class="field"><label>Claude 执行过程（每一轮的完整输出）</label>${rounds}</div>` : ''}
     ${timeline ? `<details class="field"><summary style="cursor:pointer;font-size:12px">执行时间线（${(t.log || []).length} 条）</summary><div style="margin-top:6px">${timeline}</div></details>` : ''}
   `, t.status === 'review'
-    ? `<button class="btn" onclick="feedbackTask('${tid}')">打回接着改</button><button class="btn danger" onclick="quickReject('${tid}');closeModal()">放弃</button><button class="btn primary" onclick="applyTask('${tid}')">通过并执行</button>`
-    : `<button class="btn primary" onclick="closeModal()">关闭</button>`, "wide");
+    ? `${takeoverBtn}<button class="btn" onclick="feedbackTask('${tid}')">打回接着改</button><button class="btn danger" onclick="quickReject('${tid}');closeModal()">放弃</button><button class="btn primary" onclick="applyTask('${tid}')">通过并执行</button>`
+    : `${takeoverBtn}<button class="btn primary" onclick="closeModal()">关闭</button>`, "wide");
+}
+async function takeoverTask(tid) {
+  const r = await post("/api/auto/takeover", { id: tid });
+  toast(r.msg || (r.ok ? "已在桌面版打开会话" : "打开失败"));
 }
 async function applyTask(tid) {
   const actions = {};

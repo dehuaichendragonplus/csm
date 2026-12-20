@@ -44,7 +44,7 @@ LEDGER = os.path.join(DATA_DIR, "autorun_ledger.jsonl")
 DIFF_DIR = os.path.join(DATA_DIR, "autorun_diffs")
 WT_ROOT = os.environ.get("CSM_WORKTREE_ROOT") or os.path.join(DATA_DIR, "worktrees")
 BRANCH_PREFIX = "claude/auto-"
-TASK_MODEL = "opus"          # 自主完成需求任务的默认模型；其余辅助任务见 agent.LIGHT_MODEL（sonnet）
+TASK_MODEL = agent.TASK_MODEL   # 自主完成需求任务的出厂模型；实际取值见 agent.model_for("task")
 
 ACTIONS = ["merge", "push", "jira", "reply", "rebuild"]
 ACTION_NAMES = {"merge": "合并到本地基线分支", "push": "推送到远端", "jira": "Jira 评论并流转已解决",
@@ -68,7 +68,8 @@ DEFAULT_SETTINGS = {
     "max_parallel": 1,
     "daily_budget": 20.0,
     "timeout_min": 40,
-    "model": "",
+    "model": "",                # 旧字段，兼容：等价于 ai_models.task
+    "ai_models": {},            # {用途: 模型}，用途见 agent.AI_PURPOSES；留空跟随默认
     "settle_min": 15,           # 自动派活前，需求所在会话需安静这么久（分钟）
     "ready_check": True,        # 安静后再让 AI 判断需求是否已定稿、信息是否足够
     "follow_updates": True,     # 派活后同一需求有追加消息时，自动带上新消息让 Claude 续改
@@ -263,7 +264,9 @@ def payload():
         tasks = [{k: v for k, v in t.items() if k != "context"} for t in tasks]
         waiting = sorted(S["waiting"].values(), key=lambda w: w.get("first_seen", ""), reverse=True)
         return {"settings": S["settings"], "tasks": json.loads(json.dumps(tasks)), "waiting": json.loads(json.dumps(waiting)), "today_cost": round(today_cost(), 3),
-                "today_tokens": today_tokens(), "ledger_today": led[-80:], "action_names": ACTION_NAMES}
+                "today_tokens": today_tokens(), "ledger_today": led[-80:], "action_names": ACTION_NAMES,
+                "ai_purposes": [{"key": k, "name": n, "builtin": b or "", "model": agent.model_for(k)} for k, n, b in agent.AI_PURPOSES],
+                "ai_model_hints": agent.MODEL_HINTS}
 
 
 def update_settings(patch):
@@ -301,6 +304,20 @@ def update_settings(patch):
                 st[k] = max(5, min(180, int(v)))
             elif k == "model":
                 st[k] = str(v or "")
+            elif k == "ai_models":
+                keys = {p[0] for p in agent.AI_PURPOSES}
+                cur = dict(st.get("ai_models") or {})
+                for pk, pv in (v or {}).items():
+                    if pk not in keys:
+                        continue
+                    pv = re.sub(r"[^\w.\-\[\]:]", "", str(pv or "").strip())[:64]
+                    if pv:
+                        cur[pk] = pv
+                    else:
+                        cur.pop(pk, None)
+                st[k] = cur
+                if "task" in (v or {}):
+                    st["model"] = cur.get("task", "")      # 保持旧字段同步
             elif k == "worktree_root":
                 st[k] = str(v or "").strip()
         save()
@@ -429,7 +446,7 @@ def claude_cmd(t, prompt, resume=None):
     if os.path.isdir(media_dir):
         cmd += ["--add-dir", media_dir]
     cmd += ["--allowedTools", *allowed, "--disallowedTools", *denied]
-    cmd += ["--model", S["settings"].get("model") or TASK_MODEL]   # 自主完成需求用 Opus（设置里可改）
+    cmd += ["--model", agent.model_for("task")]   # 默认 Opus，设置页「AI 模型」可改
     if resume:
         cmd += ["--resume", resume]
     return cmd
@@ -1197,7 +1214,11 @@ def takeover(tid):
         return False, "这个任务还没有会话"
     ok = agent.open_desktop("claude://resume?" + urllib.parse.urlencode({"session": t["session_id"]}))
     ledger(tid, "takeover", ok)
-    return ok, "已在桌面版打开会话" if ok else "打开失败"
+    if not ok:
+        return False, "打开失败：请确认已安装桌面版 Claude"
+    wt = t.get("worktree") or ""
+    tail = f"；工作树：{wt}（分支 {t.get('branch')}），续接改完记得回这里点「通过并执行」" if wt and os.path.isdir(wt) else ""
+    return True, "已在桌面版打开会话" + tail
 
 
 def diff_text(tid):
@@ -1406,7 +1427,7 @@ def check_waiting(groups, builder):
             ok, text, _, _ = agent.call_claude(READY_PROMPT.format(
                 title=a.get("title") or "", summary=a.get("summary") or "", chat=w["chat"],
                 transcript=HOOKS["transcript_text"](msgs)[-12000:]), HOOKS.get("root") or HERE,
-                tools=False, timeout=240, model="sonnet")
+                tools=False, timeout=240, purpose="ready")
             try:
                 v = json.loads(re.search(r"\{.*\}", text, re.S).group(0)) if ok else None
             except Exception:

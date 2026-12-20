@@ -198,7 +198,7 @@ def extract(cands, me):
                       f'发出时间：{e["when"][:19]}\n消息：{main}\n' + (f"引用的消息：{quoted[:200]}\n" if quoted else "")
                       + f"之前的消息：\n{fmt_msgs(pre)}\n之后的消息：\n{fmt_msgs(post)}")
     ok, out, _, cost = agent.call_claude(EXTRACT_PROMPT.format(me=me, items="\n\n".join(blocks)), HERE, tools=False,
-                                         timeout=300, model="sonnet")
+                                         timeout=300, purpose="promises")
     ledger("-", "promise_extract", ok, f"{len(cands)} 条候选，${cost or 0:.3f}")
     return (_json(out).get("results") or []) if ok else []
 
@@ -237,7 +237,7 @@ def scan_waits():
     added = 0
     for i in range(0, len(blocks), 12):
         ok, out, _, cost = agent.call_claude(WAIT_PROMPT.format(me=me, items="\n\n".join(blocks[i:i + 12])), HERE, tools=False,
-                                             timeout=300, model="sonnet")
+                                             timeout=300, purpose="promises")
         ledger("-", "wait_extract", ok, f"{len(blocks[i:i + 12])} 条候选，${cost or 0:.3f}")
         by_id = {e["message_id"]: (t, e) for t, e in new}
         for r in (_json(out).get("results") or []) if ok else []:
@@ -363,14 +363,14 @@ def check_done():
         blocks = [f'### id={it["id"]}\n会话：{it["chat"]}\n承诺（{it["when"][5:16]}）：{it["text"]}\n答应：{it["what"]} → {it["to"]}\n'
                   f"之后的消息：\n{fmt_msgs(post)}" for it, post, _ in outs]
         ok, out, _, cost = agent.call_claude(DONE_PROMPT.format(me=me, items="\n\n".join(blocks)), HERE, tools=False,
-                                             timeout=300, model="sonnet")
+                                             timeout=300, purpose="promises")
         ledger("-", "promise_check", ok, f"{len(outs)} 条，${cost or 0:.3f}")
         res.update({r.get("id"): r for r in (_json(out).get("results") or [])} if ok else {})
     if ins:
         blocks = [f'### id={it["id"]}\n会话：{it["chat"]}\n原消息（{it["when"][5:16]}，{"对方答应" if it.get("type") == "their" else "他托对方"}）：{it["text"]}\n'
                   f'在等：{it["to"]} 的 {it["what"]}\n之后的消息：\n{fmt_msgs(post)}' for it, post, _ in ins]
         ok, out, _, cost = agent.call_claude(WDONE_PROMPT.format(me=me, items="\n\n".join(blocks)), HERE, tools=False,
-                                             timeout=300, model="sonnet")
+                                             timeout=300, purpose="promises")
         ledger("-", "wait_check", ok, f"{len(ins)} 条，${cost or 0:.3f}")
         res.update({r.get("id"): r for r in (_json(out).get("results") or [])} if ok else {})
     with lock:

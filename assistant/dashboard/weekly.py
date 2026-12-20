@@ -214,7 +214,7 @@ def summarize(cfg, st, cycle_id, projects, publish=False):
         save_state(st)
 
     def work():
-        ok, text, _, cost = agent.call_claude(build_prompt(week, projects), HERE, tools=False, timeout=600)
+        ok, text, _, cost = agent.call_claude(build_prompt(week, projects), HERE, tools=False, timeout=600, purpose="weekly")
         with st_lock:
             cur.update(status="done" if ok else "error", finished=datetime.now().strftime("%m-%d %H:%M:%S"))
             if ok:

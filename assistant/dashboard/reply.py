@@ -92,7 +92,7 @@ AI 研判的需求：{json.dumps(ai or {}, ensure_ascii=False)[:1500]}
 仓库 {cwd or "（未定位）"} 自需求提出以来的提交：
 {git_context(cwd, since) or "（无）"}
 """
-    ok, text, _sid, _cost = agent.call_claude(prompt, cwd or agent.HERE, tools=False, timeout=180)
+    ok, text, _sid, _cost = agent.call_claude(prompt, cwd or agent.HERE, tools=False, timeout=180, purpose="reply")
     if not ok:
         return False, text, ""
     t = (text or "").strip()

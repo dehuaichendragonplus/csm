@@ -98,7 +98,7 @@ def learn(project, title, tid, kind, text, on_done=None):
         ok, out, _, cost = agent.call_claude(
             LEARN_PROMPT.format(project=project, title=title, kind=kind, text=text[:3000],
                                 existing="\n".join(f"- {bare(r)}" for r in existing) or "（暂无）"),
-            HERE, tools=False, timeout=180, model="sonnet")
+            HERE, tools=False, timeout=180, purpose="rules")
         added, replaced = [], []
         if ok:
             m = re.search(r"\{.*\}", out, re.S)

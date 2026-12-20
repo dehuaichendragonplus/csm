@@ -257,7 +257,7 @@ def judge_req(t, msgs):
     lines = "\n".join(f'[{m["when"][5:16]}] {m["sender"]}：{m["content"][:300]}' for m in msgs)
     ok, out, _, cost = agent.call_claude(JUDGE_PROMPT.format(me=HOOKS["me_name"](), title=t["title"],
                                                              summary=(t.get("final") or {}).get("summary") or "", lines=lines),
-                                         autorun.HERE, tools=False, timeout=120, model="sonnet")
+                                         autorun.HERE, tools=False, timeout=120, purpose="reopen")
     m = re.search(r"\{.*\}", out or "", re.S)
     try:
         r = json.loads(m.group(0)) if (ok and m) else {}
