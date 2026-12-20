@@ -1842,14 +1842,42 @@ async function openReply(ids) {
     <div style="font-size:12px;color:var(--ink-2)">引用「${esc(prep.chat || "")}」里的原消息回复，发送后这条需求标记为已处理。${prep.direct ? "（单聊，不 @）" : ats ? `<div style="margin-top:6px;display:flex;gap:5px;flex-wrap:wrap">${ats}</div>` : "（没查到发送人，将不 @ 任何人）"}${prev}</div>
     <div class="field"><label>回复正文（系统会自动加 @）</label><textarea class="textarea" id="rpText" rows="6" placeholder="输入回复，或点「AI 起草」…">${esc(prep.template || "")}</textarea></div>
     <div id="rpNote" class="muted" style="font-size:12px"></div>
-  `, `<button class="btn" onclick='draftReply(${JSON.stringify(ids)})'>AI 起草</button><button class="btn primary" onclick='sendReply(${JSON.stringify(ids)}, ${prep.prev ? "true" : "false"})'>确认发送</button>`);
+  `, `<button class="btn" id="rpDraftBtn" onclick='draftReply(${JSON.stringify(ids)})'>AI 起草</button><button class="btn primary" id="rpSendBtn" onclick='sendReply(${JSON.stringify(ids)}, ${prep.prev ? "true" : "false"})'>确认发送</button>`);
 }
 async function draftReply(ids) {
-  toast("AI 正在起草…");
-  const r = await post("/api/reply/draft", { ids });
-  if (r.text) $("#rpText").value = r.text;
-  else toast(r.msg || "起草失败");
-  if (r.note) $("#rpNote").textContent = "⚠ " + r.note;
+  const btn = $("#rpDraftBtn"), send = $("#rpSendBtn"), ta = $("#rpText"), note = $("#rpNote");
+  if (!btn || btn.disabled) return;
+  const t0 = Date.now();
+  const origPh = ta.placeholder;
+  btn.disabled = true;
+  if (send) send.disabled = true;
+  ta.readOnly = true;
+  ta.style.opacity = "0.55";
+  ta.placeholder = "AI 正在根据需求、分析结果和近期提交起草回复，通常需要 20~60 秒…";
+  note.textContent = "";
+  const tick = () => { btn.textContent = `⏳ 起草中… ${Math.floor((Date.now() - t0) / 1000)}s`; };
+  tick();
+  const timer = setInterval(tick, 500);
+  try {
+    const r = await post("/api/reply/draft", { ids });
+    if (r.text) {
+      ta.value = r.text;
+      note.textContent = `✅ 起草完成（用时 ${Math.round((Date.now() - t0) / 1000)}s），请检查后再发送`;
+    } else {
+      note.textContent = "❌ 起草失败：" + (r.msg || "未知错误") + "（原有内容已保留）";
+    }
+    if (r.note) note.textContent += "  ⚠ " + r.note;
+  } catch (e) {
+    note.textContent = "❌ 起草失败：" + e.message + "（原有内容已保留）";
+  } finally {
+    clearInterval(timer);
+    btn.disabled = false;
+    btn.textContent = "重新起草";
+    if (send) send.disabled = false;
+    ta.readOnly = false;
+    ta.style.opacity = "";
+    ta.placeholder = origPh;
+  }
 }
 async function sendReply(ids, dup) {
   const content = ($("#rpText").value || "").trim();
