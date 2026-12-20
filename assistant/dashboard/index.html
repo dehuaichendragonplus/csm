@@ -1831,25 +1831,34 @@ async function feedbackTask(tid) {
   loadData();
 }
 
+let _replyCtx = null;
 async function openReply(ids) {
   const prep = await post("/api/reply/prepare", { ids });
-  if (!prep.ok && prep._httpErr) return toast(prep.msg || "准备失败");
-  const ats = (prep.ats || []).map(a => `<label class="tag"><input type="checkbox" class="rp-at" value="${esc(a.id)}" checked> @${esc(a.name)}</label>`).join(" ");
+  if (!prep.ok) return toast(prep.msg || "准备失败");
+  _replyCtx = { target: prep.target, direct: !!prep.direct, at: prep.at || [] };
+  const ats = _replyCtx.at.map((a, i) => `<label class="tag"><input type="checkbox" class="rp-at" value="${i}" checked> @${esc(a.name)}</label>`).join(" ");
+  const prev = prep.prev ? `<div class="tag warn" style="margin-top:6px">已在 ${esc(prep.prev.at)} 回复过（${prep.prev.status === "unknown" ? "回执未知，请先去群里核对" : "已送达"}），再发会重复</div>` : "";
   openModal("完成并回复原群", `
-    <div style="font-size:12px;color:var(--ink-2)">引用消息并回复。${ats ? `<div style="margin-top:6px;display:flex;gap:5px;flex-wrap:wrap">${ats}</div>` : '（单聊不 @）'}</div>
-    <div class="field"><label>回复正文</label><textarea class="textarea" id="rpText" placeholder="输入回复或点「AI 起草」…"></textarea></div>
-  `, `<button class="btn" onclick='draftReply(${JSON.stringify(ids)})'>AI 起草</button><button class="btn primary" onclick='sendReply(${JSON.stringify(ids)})'>确认发送</button>`);
+    <div style="font-size:12px;color:var(--ink-2)">引用「${esc(prep.chat || "")}」里的原消息回复，发送后这条需求标记为已处理。${prep.direct ? "（单聊，不 @）" : ats ? `<div style="margin-top:6px;display:flex;gap:5px;flex-wrap:wrap">${ats}</div>` : "（没查到发送人，将不 @ 任何人）"}${prev}</div>
+    <div class="field"><label>回复正文（系统会自动加 @）</label><textarea class="textarea" id="rpText" rows="6" placeholder="输入回复，或点「AI 起草」…">${esc(prep.template || "")}</textarea></div>
+    <div id="rpNote" class="muted" style="font-size:12px"></div>
+  `, `<button class="btn" onclick='draftReply(${JSON.stringify(ids)})'>AI 起草</button><button class="btn primary" onclick='sendReply(${JSON.stringify(ids)}, ${prep.prev ? "true" : "false"})'>确认发送</button>`);
 }
 async function draftReply(ids) {
   toast("AI 正在起草…");
   const r = await post("/api/reply/draft", { ids });
   if (r.text) $("#rpText").value = r.text;
   else toast(r.msg || "起草失败");
+  if (r.note) $("#rpNote").textContent = "⚠ " + r.note;
 }
-async function sendReply(ids) {
-  const text = ($("#rpText").value || "").trim();
-  if (!text) return toast("请输入回复内容");
-  const r = await post("/api/reply/send", { ids, text, ats: $$(".rp-at:checked").map(x => x.value) });
+async function sendReply(ids, dup) {
+  const content = ($("#rpText").value || "").trim();
+  if (!content) return toast("请输入回复内容");
+  if (/待补充/.test(content) && !confirm("正文里还有「（待补充）」占位，确定就这样发？")) return;
+  if (dup && !confirm("这条需求已经回复过，确定再发一次？")) return;
+  const ctx = _replyCtx || {};
+  const at = $$(".rp-at:checked").map(x => ctx.at[Number(x.value)]).filter(Boolean);
+  const r = await post("/api/reply/send", { ids, content, at, target: ctx.target, direct: ctx.direct, force: !!dup });
   toast(r.msg || (r.ok ? "已发送并标记完成" : "发送失败"));
   if (r.ok) closeModal();
   loadData();
