@@ -1817,12 +1817,43 @@ async function takeoverTask(tid) {
   toast(r.msg || (r.ok ? "已在桌面版打开会话" : "打开失败"));
 }
 async function applyTask(tid) {
+  const ft = document.querySelector("#modalRoot .modal-ft");
+  if (ft && ft.dataset.busy) return;                 // 防止重复点击
   const actions = {};
-  $$(".ap-act:checked").forEach(el => actions[el.value] = true);
-  const r = await post("/api/auto/apply", { id: tid, actions, reply_text: $("#apReply")?.value, jira_text: $("#apJira")?.value });
-  toast(r.msg || (r.ok ? "执行成功" : "执行失败"));
-  if (r.ok) closeModal();
-  loadData();
+  const names = [];
+  $$(".ap-act:checked").forEach(el => {
+    actions[el.value] = true;
+    names.push((el.closest("label")?.textContent || el.value).replace(/已执行|禁用/g, "").trim());
+  });
+  const saved = ft ? ft.innerHTML : "";
+  const t0 = Date.now();
+  let timer = null;
+  if (ft) {
+    ft.dataset.busy = "1";
+    const steps = names.length ? names.join(" → ") : "无需执行的动作";
+    const tick = () => { ft.innerHTML = `<span class="mono" style="margin-right:auto;font-size:12.5px">⏳ 正在执行（${Math.floor((Date.now() - t0) / 1000)}s）：${esc(steps)}</span><button class="btn primary" disabled>执行中…</button>`; };
+    tick();
+    timer = setInterval(tick, 500);
+  }
+  document.querySelectorAll("#modalRoot textarea.textarea").forEach(x => x.readOnly = true);
+  let r;
+  try {
+    r = await post("/api/auto/apply", { id: tid, actions, reply_text: $("#apReply")?.value, jira_text: $("#apJira")?.value });
+  } catch (e) {
+    r = { ok: false, msg: "请求失败：" + e.message };
+  }
+  clearInterval(timer);
+  if (r.ok) {
+    if (ft) ft.innerHTML = `<span style="margin-right:auto;font-size:12.5px">✅ ${esc(r.msg || "执行成功")}</span>`;
+    toast(r.msg || "执行成功");
+    await loadData();
+    setTimeout(closeModal, 700);
+  } else {
+    if (ft) { ft.innerHTML = saved; delete ft.dataset.busy; }
+    document.querySelectorAll("#modalRoot textarea.textarea").forEach(x => x.readOnly = false);
+    toast("❌ " + (r.msg || "执行失败"), 6000);
+    loadData();
+  }
 }
 async function feedbackTask(tid) {
   const a = await askText("打回接着改", "写下哪里不对、或者你有的新信息（需求补充、复现步骤、策划口径等）。Claude 会在同一会话、同一工作树里接着改并重新提交。", { images: true, okLabel: "打回", required: true });
