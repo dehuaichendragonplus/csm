@@ -125,12 +125,24 @@ def build_card(t, nonce):
         add(_txt("verify", "需要验证：\n" + "\n".join("• " + c[:80] for c in f["verify"][:3]), 5))
     if f.get("questions"):
         add(_txt("questions", "⚠ 待确认：\n" + "\n".join("• " + c[:80] for c in f["questions"][:3]), 5))
-    add(_txt("acts", ("「通过」将执行：" + "、".join(names[a] for a in acts)) if acts else "没有可执行的动作（可以打回或放弃）", 3))
+    base = [a for a in acts if a != "reply"]
+    with_reply = "reply" in acts
+    if with_reply:      # 回群要单独确认：卡片上先给出要发的原文，「通过」不带回群，只有点「通过并回群」才发
+        draft = (f.get("reply_draft") or "").strip()
+        add(_txt("draft", "回群内容预览：\n" + (draft[:400] if draft else "（空，需要先在电脑面板填写）"), 8))
+    lines = []
+    if base:
+        lines.append("「通过」将执行：" + "、".join(names[a] for a in base) + ("（不回群）" if with_reply else ""))
+    if with_reply:
+        lines.append("「通过并回群」" + ("另外" if base else "将") + "执行：" + names["reply"])
+    add(_txt("acts", "\n".join(lines) if lines else "没有可执行的动作（可以打回或放弃）", 3))
     add({"id": "fb", "component": "TextField", "label": "打回意见 / 放弃理由（选填）", "value": {"path": "/form/text"}})
     ev = lambda op, extra=None: {"event": {"name": "auto_" + op, "context": {"tid": t["id"], "nonce": nonce, "op": op, **(extra or {})}}}
     txt = {"text": {"path": "/form/text"}}
-    rows = ([[("approve", "通过并执行", ev("approve")), ("feedback", "打回修改", ev("feedback", txt))], [("reject", "放弃", ev("reject", txt))]]
-            if acts else [[("feedback", "打回修改", ev("feedback", txt)), ("reject", "放弃", ev("reject", txt))]])
+    ok_btns = ([("approve", "通过" if with_reply else "通过并执行", ev("approve"))] if base else []) + \
+              ([("approve_reply", "通过并回群", ev("approve_reply"))] if with_reply else [])
+    rest = [("feedback", "打回修改", ev("feedback", txt)), ("reject", "放弃", ev("reject", txt))]
+    rows = [ok_btns, rest] if ok_btns else [rest]
     bcomps, specs = button_block(rows)
     comps.extend(bcomps)
     kids.append("btns")
@@ -160,7 +172,7 @@ def send(t):
     state["sent"] += bool(biz)
 
 
-LABELS = {"approve": "通过并执行", "feedback": "打回修改", "reject": "放弃", "p_done": "已完成",
+LABELS = {"approve": "通过并执行", "approve_reply": "通过并回群", "feedback": "打回修改", "reject": "放弃", "p_done": "已完成",
           "p_snooze": "推迟 1 小时", "p_tomorrow": "推迟到明天", "p_drop": "不用跟了",
           "s_go": "确认开工", "s_no": "不做",
           "w_nudge": "帮我催一下", "w_done": "已收到", "w_tomorrow": "明天再说", "w_drop": "不用等了"}
@@ -386,8 +398,10 @@ def handle(ev):
         c["used"] = True
     state["handled"] += 1
     autorun.ledger(t["id"], "card_click", True, f"{op}：{text[:100]}")
-    if op == "approve":
+    if op in ("approve", "approve_reply"):
         acts = default_actions(t)
+        if op == "approve":          # 「通过」不含回群；回群必须点「通过并回群」单独确认
+            acts = [a for a in acts if a != "reply"]
         update(t, picked(op) + "\n⏳ 正在执行：" + "、".join(autorun.ACTION_NAMES[a] for a in acts), finish=False, pick=op)
         ok, msg = autorun.apply(t["id"], {a: True for a in acts})
         retry = not ok and t["status"] == "review"

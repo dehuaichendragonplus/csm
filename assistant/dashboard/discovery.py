@@ -384,7 +384,7 @@ def classify_with_ai(
         f"待归类仓库：{json.dumps(slim, ensure_ascii=False)}"
     )
     try:
-        p = platform_compat.run_utf8([exe, "-p", prompt, "--output-format", "text"], timeout=timeout)
+        p = platform_compat.run_utf8([exe, "-p", prompt, "--model", "sonnet", "--output-format", "text"], timeout=timeout)
         raw = (p.stdout or "").strip()
         m = re.search(r"\{[\s\S]*\}", raw)
         if not m:

@@ -162,8 +162,12 @@ def claude_status(timeout=15):
             "orgName": d.get("orgName") or "", "error": ""}
 
 
+LIGHT_MODEL = "sonnet"     # 需求识别、草拟回复、周报、承诺判定等辅助任务一律用 Sonnet；只有自主完成需求（autorun）用 Opus
+
+
 def call_claude(prompt, cwd, tools=True, timeout=900, model=None):
-    """返回 (ok, text, session_id, cost)"""
+    """返回 (ok, text, session_id, cost)；未指定 model 时用 LIGHT_MODEL"""
+    model = model or LIGHT_MODEL
     claude_bin = platform_compat.find_executable("claude")
     if not claude_bin:
         return False, "未检测到本机 claude CLI", None, None

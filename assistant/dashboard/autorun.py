@@ -44,6 +44,7 @@ LEDGER = os.path.join(DATA_DIR, "autorun_ledger.jsonl")
 DIFF_DIR = os.path.join(DATA_DIR, "autorun_diffs")
 WT_ROOT = os.environ.get("CSM_WORKTREE_ROOT") or os.path.join(DATA_DIR, "worktrees")
 BRANCH_PREFIX = "claude/auto-"
+TASK_MODEL = "opus"          # 自主完成需求任务的默认模型；其余辅助任务见 agent.LIGHT_MODEL（sonnet）
 
 ACTIONS = ["merge", "push", "jira", "reply", "rebuild"]
 ACTION_NAMES = {"merge": "合并到本地基线分支", "push": "推送到远端", "jira": "Jira 评论并流转已解决",
@@ -428,8 +429,7 @@ def claude_cmd(t, prompt, resume=None):
     if os.path.isdir(media_dir):
         cmd += ["--add-dir", media_dir]
     cmd += ["--allowedTools", *allowed, "--disallowedTools", *denied]
-    if S["settings"].get("model"):
-        cmd += ["--model", S["settings"]["model"]]
+    cmd += ["--model", S["settings"].get("model") or TASK_MODEL]   # 自主完成需求用 Opus（设置里可改）
     if resume:
         cmd += ["--resume", resume]
     return cmd
