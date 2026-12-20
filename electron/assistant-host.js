@@ -139,9 +139,12 @@ function summarizePendingFromData(payload) {
     if (dueMinLocal(w.due) < 0) decide++;
   }
 
+  // 和控制台「钉钉新需求」默认视图一致：只数指派给我的（某组需求里任一条消息在 mine.req 里）；
+  // 旧版助手没有 mine 字段时退回全量统计
+  const mineReq = d.mine && Array.isArray(d.mine.req) ? new Set(d.mine.req) : null;
   const reqRoots = new Set();
   for (const r of Array.isArray(d.requirements) ? d.requirements : []) {
-    if (r.show && !r.handled && isMyProj(r.project)) {
+    if (r.show && !r.handled && isMyProj(r.project) && (!mineReq || mineReq.has(r.message_id))) {
       reqRoots.add(r.req_root || r.message_id);
     }
   }
@@ -151,7 +154,7 @@ function summarizePendingFromData(payload) {
     .filter(b => isMyProj(b.project) && b.has_recent_failure).length;
   const jiraMine = (d.jira && Array.isArray(d.jira.mine)) ? d.jira.mine.length : 0;
 
-  const total = decide || reqs;
+  const total = decide + reqs;     // 入口角标 / 小部件大数字 = 待决定 + 新需求
   const urgent = decide > 0 || buildFailures > 0;
   const parts = [];
   if (decide > 0) parts.push(`${decide} 项待决定`);

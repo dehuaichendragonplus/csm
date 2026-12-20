@@ -816,7 +816,7 @@ $$("#metricChartSeg button").forEach(b => b.onclick = () => {
   $$("#metricChartSeg button").forEach(x => x.classList.toggle("active", x === b));
   renderMetrics();
 });
-$("#showNonMine").onchange = () => renderOverview();
+$("#showNonMine").onchange = () => { renderProjStrip(); renderBadges(); renderOverview(); };
 
 // Keyboard shortcuts
 document.addEventListener("keydown", e => {
@@ -886,11 +886,17 @@ function groupReqs() {
 }
 
 function mineReqSet() { return new Set((D.mine || {}).req || []); }
+// 列表、项目页签、左侧角标、桌面小部件统一口径：默认只算指派给我的，勾了「含非指派」才算全部
+function visibleReqGroups() {
+  const mineSet = mineReqSet();
+  const showNon = !!($("#showNonMine") || {}).checked;
+  return groupReqs().filter(g => showNon || g.items.some(i => mineSet.has(i.message_id)));
+}
 
 function renderProjStrip() {
   const projs = D.my_projects || [];
   const reqByProj = {};
-  for (const g of groupReqs()) {
+  for (const g of visibleReqGroups()) {
     const p = g.lead.project || "";
     if (p) reqByProj[p] = (reqByProj[p] || 0) + 1;
   }
@@ -950,9 +956,9 @@ function dueMin(dueStr) {
 
 function renderBadges() {
   const dec = buildDecideItems().length;
-  const reqs = groupReqs().length;
+  const reqs = visibleReqGroups().length;
   const ov = $("#nb-overview");
-  ov.textContent = dec || reqs;
+  ov.textContent = dec + reqs;
   ov.className = "nav-badge" + (dec ? " red" : "");
 
   const activeTasks = ((D.auto || {}).tasks || []).filter(t => isMyProj(t.project) && ["awaiting", "queued", "running", "review", "applying"].includes(t.status)).length;
@@ -1013,8 +1019,9 @@ function renderOverview() {
       }
       if (it.type === "reopen") {
         return `<div class="row"><div class="row-main">
-          <div class="row-title"><span class="tag red">QA 打回</span><span class="tag">${esc(o.project || '')}</span><span>${esc(o.title || o.ref)}</span></div>
-          <div class="row-desc">打回人：${esc(o.by || '未知')} · ${esc((o.reason || '').slice(0, 120))}</div>
+          <div class="row-title"><span class="tag red">QA 打回</span>${o.project ? `<span class="tag">${esc(o.project)}</span>` : ''}<span>${esc(o.source === 'req' ? (o.summary || o.key || '群需求返工') : `${o.key || ''} ${o.summary || ''}`.trim())}</span></div>
+          <div class="row-desc">${esc(o.who || '未知')} ${esc((o.at || '').slice(5, 16))} 打回${o.said ? `：「${esc(o.said.slice(0, 80))}」` : ''}</div>
+          ${o.comment ? `<div class="row-desc">要改的：${esc(o.comment.slice(0, 160))}</div>` : ''}
         </div><div class="row-acts">
           <button class="btn sm primary" onclick="reopenAct('${o.id}', true)">续做</button>
           <button class="btn sm" onclick="reopenAct('${o.id}', false)">忽略</button>
@@ -1072,8 +1079,7 @@ function renderOverview() {
 
   // Requirements (exclude non-mine unless checked)
   const mineSet = mineReqSet();
-  const showNon = $("#showNonMine").checked;
-  const reqs = groupReqs().filter(g => showNon || g.items.some(i => mineSet.has(i.message_id)));
+  const reqs = visibleReqGroups();
   $("#reqCount").textContent = reqs.length;
   // AI 拿不准（判为不是我的、但置信度居中）的消息：一键确认，确认结果进先例库，越用越准
   const asks = (D.requirements || []).filter(r => r.ask && !r.show && r.override == null && !r.handled && isMyProj(r.project) && matchProj(r.project || ""));

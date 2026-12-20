@@ -300,7 +300,14 @@ def start_any(eid):
 
 def payload():
     with autorun.lock:
-        items = [{k: v for k, v in r.items() if k != "spec"} for r in S().values() if r.get("state") in ("pending", "started")]
+        items = []
+        for r in S().values():
+            if r.get("state") not in ("pending", "started"):
+                continue
+            it = {k: v for k, v in r.items() if k != "spec"}
+            cs = (((r.get("spec") or {}).get("meta") or {}).get("reopen") or {}).get("comments") or []
+            it["said"] = (cs[-1].get("body") or "")[:200] if cs else ""      # 打回人的原话（面板上直接看到 QA 说了什么）
+            items.append(it)
     items.sort(key=lambda r: r.get("at") or "", reverse=True)
     return {"items": items[:20], "last_scan": _last["scan"] and datetime.fromtimestamp(_last["scan"]).strftime("%H:%M"),
             "error": _last["error"]}

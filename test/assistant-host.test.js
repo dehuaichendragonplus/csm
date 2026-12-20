@@ -267,6 +267,15 @@ test('assistant-host: summarizePendingFromData 按待办总览口径统计并区
     ],
     jira: { mine: [{ key: 'RM2-1' }] }
   });
+  // 有 mine 字段时只数指派给我的需求，和控制台默认视图一致
+  const mineOnly = summarizePendingFromData({
+    requirements: [
+      { message_id: 'm1', req_root: 'r1', project: 'A', show: true, handled: false },
+      { message_id: 'm5', req_root: 'r5', project: 'A', show: true, handled: false }
+    ],
+    mine: { req: ['m1'] }
+  });
+  assert.strictEqual(mineOnly.reqs, 1);
   // decide = awaiting(1) + review(1) + reopen(1) + collision(1) + soon promise(1) + overdue wait(1) = 6
   assert.strictEqual(s.decide, 6);
   // reqs grouped by req_root = 1 (r1)
@@ -274,7 +283,7 @@ test('assistant-host: summarizePendingFromData 按待办总览口径统计并区
   assert.strictEqual(s.buildFailures, 1);
   assert.strictEqual(s.jiraMine, 1);
   assert.strictEqual(s.urgent, true);
-  assert.strictEqual(s.total, 6);
+  assert.strictEqual(s.total, 7);   // 待决定 6 + 新需求 1
   assert.ok(s.summary.includes('6 项待决定'));
 
   const calm = summarizePendingFromData({
