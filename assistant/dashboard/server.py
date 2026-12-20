@@ -1900,8 +1900,18 @@ def auto_reply_send(ids, text):
     ok, info = reply_api("prepare", {"ids": ids})
     if not ok:
         return False, info.get("msg") or "查询失败"
+    # 返工后再次执行会清空 applied，回群要再发一轮：上次已送达且内容不同 → 作为更新照发；
+    # 内容完全相同 → 视为已发过；上次回执 unknown → 不得重发，先去群里核对
+    prev = info.get("prev") or {}
+    force = False
+    if prev:
+        if prev.get("status") == "unknown":
+            return False, "上次回复回执状态未知，请先去群里核对是否已送达，不要重发"
+        if (prev.get("content") or "").strip() == text.strip():
+            return True, "同样内容已回复过，不重复发送"
+        force = True
     ok, res = reply_api("send", {"ids": ids, "content": text, "at": info.get("at") or [], "target": info.get("target"),
-                                 "direct": info.get("direct"), "mark_done": True})
+                                 "direct": info.get("direct"), "mark_done": True, "force": force})
     return ok, res.get("msg") or res.get("status") or ""
 
 
