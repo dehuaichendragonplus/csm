@@ -90,6 +90,10 @@ class ClaudeCmdTest(unittest.TestCase):
         self.assertFalse(any(x.startswith("mcp__funplay") for x in allowed))
         self.assertIn("Bash(git commit:*)", denied)
 
+    def test_permission_mode_is_auto(self):
+        cmd = autorun.claude_cmd(self.task(repo_meta={"path": self.repo}), "p", claude_json=self.claude_json)
+        self.assertEqual(cmd[cmd.index("--permission-mode") + 1], "auto")
+
     def test_missing_cwd_injects_mcp_config(self):
         """配置的启动目录已不在磁盘上（~/.claude.json 的 key 是旧路径）：cwd 回退主仓库，MCP 用 --mcp-config 注入"""
         gone = os.path.join(self.tmp, "Moved", "MergeX11")

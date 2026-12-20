@@ -589,7 +589,7 @@ def claude_cmd(t, prompt, resume=None, claude_json=None):
         allowed += [f"mcp__{n}__*" for n in mcp_names]
         for n in mcp_names:
             denied += [f"mcp__{n}__{x}" for x in MCP_WRITE_TOOLS.get(n, [])]
-    cmd = [claude_bin, "-p", prompt, "--output-format", "json", "--permission-mode", "default"]
+    cmd = [claude_bin, "-p", prompt, "--output-format", "json", "--permission-mode", "auto"]   # 自动授权模式：由分类器审批，allowed/denied 规则仍生效
     if not legacy and extra:
         cmd += ["--mcp-config", mcp_file]
     for d in dict.fromkeys([wt, t["repo"]]):
