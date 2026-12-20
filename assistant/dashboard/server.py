@@ -183,7 +183,7 @@ def projects_in(text):
     return out
 
 
-def msg_project(chat, content, mid=None):
+def msg_project(chat, content="", mid=None):
     """消息归属项目：先看正文和图片识别结果（玩家反馈卡片标题里的包名等）；都没有时才看群名，
     且群名里只出现一个项目才算（「MX5&mx11&colorbean1玩家反馈群」这种多项目群不能按群名定）"""
     hit = projects_in((content or "") + "\n" + (refine.img_desc.get(mid, "") if mid else ""))
@@ -1343,7 +1343,11 @@ class Handler(BaseHTTPRequestHandler):
             ok, msg = handle_jira(body.get("key") or "")
             return self.send(200 if ok else 400, json.dumps({"ok": ok, "msg": msg}, ensure_ascii=False))
         if self.path.startswith("/api/auto/"):
-            ok, res = auto_api(self.path.rsplit("/", 1)[1], body)
+            try:
+                ok, res = auto_api(self.path.rsplit("/", 1)[1], body)
+            except Exception as ex:      # 别让异常把连接直接断掉：前端会毫无反应
+                autorun.ledger("-", "auto_api_error", False, f"{self.path}：{ex!r}"[:300])
+                ok, res = False, {"ok": False, "msg": f"后台出错：{ex}"}
             return self.send(200 if ok else 400, json.dumps(res, ensure_ascii=False))
         if self.path.startswith("/api/promise/"):
             ok, res = promise_api(self.path.rsplit("/", 1)[1], body)

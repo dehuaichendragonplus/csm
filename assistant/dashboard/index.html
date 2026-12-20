@@ -1587,7 +1587,15 @@ async function waitAct(root, go) {
   loadData();
 }
 async function startReq(ids, force = false) {
-  const r = await post("/api/auto/start_req", { ids, force });
+  toast("正在派活…", 15000);       // 点了立刻有反馈；后台建 worktree 可能要几秒
+  let r;
+  try {
+    r = await post("/api/auto/start_req", { ids, force });
+  } catch (e) {
+    toast("派活失败：连不上助手服务（" + (e && e.message || e) + "）", 8000);
+    return;
+  }
+  if (typeof r !== "object" || !r) r = { ok: false, msg: "派活失败：后台返回异常" };
   if (r.warn && !force) {  // 讨论可能没结束：让我确认后强制派活，而不是只弹一句提示
     if (confirm(r.msg)) return startReq(ids, true);
     return;

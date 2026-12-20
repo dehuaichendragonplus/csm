@@ -36,6 +36,10 @@ class MsgProjectTest(unittest.TestCase):
     def test_single_project_chat(self):
         self.assertEqual(server.msg_project("MergeX11", "订单计数坏了"), "MergeX11")
 
+    def test_single_arg_call(self):
+        # 仓库扫描 / 工作画像按仓库名单参调用 PROJECT_OF(name)，不能报错
+        self.assertEqual(server.msg_project("MergeX11"), "MergeX11")
+
     def test_removed_project_still_recognized(self):
         # 我把 MergeTM2 / MergeX5 从项目里删掉后：多项目群名仍然算歧义，不能落到剩下的 MergeX11 上
         server.CFG["projects"] = [{"name": "MergeX11", "jira": "MX11", "aliases": ["mergex11", "mx11"]}]
