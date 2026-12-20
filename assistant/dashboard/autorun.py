@@ -1062,26 +1062,52 @@ def _wt_sig(t):
     return hashlib.sha1((head + "\n" + diff + "\n" + "\n".join(keep)).encode("utf-8", "replace")).hexdigest()[:16]
 
 
+def _desktop_idle_secs(t):
+    """工作树对应的 Claude 会话记录（~/.claude/projects/<路径编码>/*.jsonl）最近一次写入距今多少秒；
+    桌面端还在对话 / 干活时它会一直更新。找不到记录返回很大的数（按已空闲处理）。"""
+    try:
+        enc = re.sub(r"[^A-Za-z0-9]", "-", t["worktree"])
+        d = os.path.join(os.path.expanduser("~"), ".claude", "projects", enc)
+        ms = [os.path.getmtime(os.path.join(d, x)) for x in os.listdir(d) if x.endswith(".jsonl")]
+        return time.time() - max(ms) if ms else 1e9
+    except Exception:
+        return 1e9
+
+
+DESKTOP_QUIET_SECS = 120
+
+
 def watch_worktree(t):
-    """待审任务的工作树被改动过（桌面端续接 / 手动改）→ 静置一轮后自动刷新改动，并让钉钉审批卡片重发（旧卡作废）。
-    由 cardapprove.sync_loop 每 15 秒调一次；连续两次指纹一致才认为改完了，避免你还在改时发半成品。"""
-    if t.get("status") != "review" or not t.get("worktree"):
+    """待审任务的工作树被改动过（桌面端续接 / 手动改）→ 全自动闭环：
+    等工作树静置 + 桌面端会话也静默一阵（认为续接做完了）→ 刷新改动 → 让 Claude 在原会话里核对并重写结论
+    → 跑完回到待审 → 钉钉审批卡片自动重发（旧卡作废）。整个过程不需要手动点任何按钮。
+    由 cardapprove.sync_loop 每 15 秒调一次。"""
+    if t.get("status") != "review" or not t.get("worktree") or not os.path.isdir(t["worktree"]):
         return False
     sig = _wt_sig(t)
     if sig is None:
         return False
-    if t.get("wt_sig") is None:           # 没有基线（旧任务 / 刚升级）：先记下，不触发
-        t["wt_sig"] = sig
-        return False
+    if t.get("wt_sig") is None:           # 没有基线（旧任务 / 刚升级）：有未提交改动或提交数对不上就当作被改过
+        _, dirty = git(["status", "--porcelain"], t["worktree"])
+        _, cm = git(["log", "--oneline", f"{t['base_sha']}..HEAD"], t["worktree"])
+        if not (dirty.strip() or len(cm.splitlines()) != len((t.get("commits") or "").splitlines())):
+            t["wt_sig"] = sig
+            return False
+        t["wt_sig"] = ""
     if sig == t["wt_sig"]:
         t.pop("wt_pending", None)
         return False
     if t.get("wt_pending") != sig:        # 还在变：等下一轮
         t["wt_pending"] = sig
         return False
+    if _desktop_idle_secs(t) < DESKTOP_QUIET_SECS:    # 工作树不动了，但桌面端对话还在继续：再等
+        return False
     t.pop("wt_pending", None)
-    refresh_changes(t["id"])              # 内部会更新 wt_sig 并 rev+1
-    ledger(t["id"], "wt_changed", True, "检测到工作树有新改动（桌面端续改？），已同步审批内容并重发钉钉卡片")
+    ledger(t["id"], "wt_changed", True, "检测到工作树有新改动（桌面端续改？），自动核对并重写结论，完成后重发钉钉审批卡片")
+    ok, msg = resummarize(t["id"])
+    if not ok:
+        ledger(t["id"], "wt_resummarize", False, msg)
+        refresh_changes(t["id"])          # 至少把改动同步进审批页并重发卡片
     return True
 
 
@@ -1376,10 +1402,14 @@ def takeover(tid):
         return False, "这个任务还没有会话"
     ok = agent.open_desktop("claude://resume?" + urllib.parse.urlencode({"session": t["session_id"]}))
     ledger(tid, "takeover", ok)
+    if ok:
+        with lock:
+            t["takeover_at"] = now()
+            save()
     if not ok:
         return False, "打开失败：请确认已安装桌面版 Claude"
     wt = t.get("worktree") or ""
-    tail = f"；工作树：{wt}（分支 {t.get('branch')}），续接改完记得回这里点「通过并执行」" if wt and os.path.isdir(wt) else ""
+    tail = f"；工作树：{wt}（分支 {t.get('branch')}），续接改完后这里会自动核对改动、重写结论并重发钉钉审批卡片，你只需审批" if wt and os.path.isdir(wt) else ""
     return True, "已在桌面版打开会话" + tail
 
 

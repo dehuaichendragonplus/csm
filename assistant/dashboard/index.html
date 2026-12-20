@@ -1734,12 +1734,7 @@ function previewMedia(id, source, label) {
     `<a class="btn" href="${url}" target="_blank">新窗口打开</a><button class="btn primary" onclick="closeModal()">关闭</button>`);
 }
 
-async function openApprove(tid, noRefresh) {
-  const t0 = ((D.auto || {}).tasks || []).find(x => x.id === tid);
-  if (!noRefresh && t0 && ['review', 'error'].includes(t0.status) && t0.worktree) {
-    await post("/api/auto/refresh", { id: tid }).catch(() => null);   // 桌面端续接改过的话，先同步最新改动
-    await loadData();
-  }
+async function openApprove(tid) {
   const t = ((D.auto || {}).tasks || []).find(x => x.id === tid);
   if (!t) return;
   const f = t.final || {};
@@ -1774,10 +1769,8 @@ async function openApprove(tid, noRefresh) {
   const [fLbl, fCls] = FS[f.status] || ["", ""];
   const list = (title, arr, color) => (arr && arr.length) ? `<div class="field"><label${color ? ` style="color:${color}"` : ''}>${title}</label><ul style="margin:0;padding-left:18px;font-size:12.5px;line-height:1.7">${arr.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>` : "";
   const stripJson = txt => String(txt || "").replace(/```json[\s\S]*?```\s*$/, "").trim();
-  const refreshBtns = (['review', 'error'].includes(t.status) && t.worktree)
-    ? `<button class="btn" title="桌面端续接改完后点这里：重新读取工作树里的最新改动（Diff、提交、校验）" onclick="refreshTask('${tid}')">刷新改动</button><button class="btn" title="让 Claude 在原会话里核对当前改动，并重写上面的结果 / 改动点 / 待确认 / 需要验证（会消耗一轮额度）" onclick="resummarizeTask('${tid}')">重新总结</button>` : '';
-  const takeoverBtn = refreshBtns + (t.session_id
-    ? `<button class="btn" title="在桌面版 Claude 的 Code 标签页打开这个会话，接着在它的工作树里继续做" onclick="takeoverTask('${tid}')">桌面端续接</button>` : '');
+  const takeoverBtn = (t.session_id
+    ? `<button class="btn" title="在桌面版 Claude 的 Code 标签页打开这个会话接着做。改完后这里会自动核对改动、重写结论并重发钉钉审批卡片" onclick="takeoverTask('${tid}')">桌面端续接</button>` : '');
   const rounds = (t.rounds || []).map((r, i, a) => `<details ${i === a.length - 1 ? 'open' : ''} style="border:1px solid var(--line);border-radius:8px;padding:6px 10px;margin-bottom:6px">
       <summary style="cursor:pointer;font-size:12.5px"><b>${esc(r.label || `第 ${i + 1} 轮`)}</b> <span class="mono" style="color:var(--ink-2)">${esc(r.at || '')}</span></summary>
       <div style="white-space:pre-wrap;font-size:12.5px;line-height:1.7;margin-top:6px;max-height:420px;overflow:auto">${esc(stripJson(r.text))}</div></details>`).join("");
@@ -1796,8 +1789,8 @@ async function openApprove(tid, noRefresh) {
     ${list("⚠ 待确认的问题", f.questions, "#fbbf24")}
     ${list("需要验证", f.verify)}
     ${appliedTxt ? `<div style="font-size:12px">已执行动作：${appliedTxt}</div>` : ''}
-    ${(t.uncommitted || []).length && ['review', 'error'].includes(t.status) ? `<div style="font-size:12px;color:#fbbf24">⚠ 工作树里有 ${t.uncommitted.length} 个文件还没提交（可能来自桌面端续改），通过并执行时会自动补提交</div>` : ''}
-    ${t.refreshed ? `<div class="muted" style="font-size:11.5px">改动已于 ${esc(tm(t.refreshed))} 同步自工作树</div>` : ''}
+    ${(t.uncommitted || []).length && ['review', 'error'].includes(t.status) ? `<div style="font-size:12px;color:#fbbf24">⚠ 工作树里有 ${t.uncommitted.length} 个文件还没提交（可能来自桌面端续改），通过并执行时会自动补提交；停手几分钟后系统会自动核对并重新总结</div>` : ''}
+    
     ${t.commits ? `<div class="field"><label>提交</label><pre class="code">${esc(t.commits)}</pre></div>` : ''}
     ${metaBanner}
     ${tokLine}
@@ -1817,18 +1810,6 @@ async function redoTask(tid) {
   const r = await post("/api/auto/redo", { id: tid, text: a.text, images: a.images });
   toast(r.msg || (r.ok ? "已打回重做" : "失败"));
   if (r.ok) closeModal();
-  loadData();
-}
-async function refreshTask(tid) {
-  const r = await post("/api/auto/refresh", { id: tid });
-  toast(r.msg || (r.ok ? "已刷新" : "刷新失败"));
-  await loadData();
-  openApprove(tid, true);
-}
-async function resummarizeTask(tid) {
-  const r = await post("/api/auto/resummarize", { id: tid });
-  toast(r.msg || (r.ok ? "Claude 正在重新总结" : "失败"));
-  closeModal();
   loadData();
 }
 async function takeoverTask(tid) {
