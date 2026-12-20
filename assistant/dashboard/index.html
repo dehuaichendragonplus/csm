@@ -1131,7 +1131,7 @@ function renderOverview() {
         <div class="row-meta"><span>${esc(l.chat)} · ${esc(l.sender)}</span><span class="mono">${shortTime(g.latest.when)}</span>${ids.length > 1 ? `<span>${ids.length} 条合并</span>` : ''}</div>
       </div><div class="row-acts">
         ${autoBtn}
-        <button class="btn sm" onclick='handleReq(${JSON.stringify(ids)})'>桌面</button>
+        <button class="btn sm" title="在桌面版 Claude 里新建会话，预填这条需求的上下文，由你确认后自己动手处理" onclick='handleReq(${JSON.stringify(ids)})'>桌面处理</button>
         <button class="btn sm ok" onclick='openReply(${JSON.stringify(ids)})'>回复</button>
         <button class="btn sm ghost" title="标记已处理" onclick='markHandled(${JSON.stringify(ids)},true)'>✓</button>
         ${g.items.some(i => i.ask && i.override == null) ? `<button class="btn sm ok" title="确认是我的" onclick="overrideReq('${l.message_id}',true)">是我的</button>` : ''}
@@ -1150,7 +1150,7 @@ function renderOverview() {
         <div class="row-desc">${esc(j.summary)}</div>
       </div><div class="row-acts">
         <button class="btn sm primary" onclick="startJira('${esc(j.key)}')">自主</button>
-        <button class="btn sm" onclick="handleJira('${esc(j.key)}')">桌面</button>
+        <button class="btn sm" title="在桌面版 Claude 里新建会话，预填这张工单的上下文，由你确认后自己动手处理" onclick="handleJira('${esc(j.key)}')">桌面处理</button>
       </div></div>`).join("");
 
   // Promises (deduplicated against decidePanel!)
