@@ -80,6 +80,8 @@ def normalize_repo(raw, default_type: str = "code") -> dict:
         "lfs_mode": lfs_mode,
         "checks": [str(c) for c in checks if c],
         "allow_auto_merge": allow_auto_merge,
+        # 自主任务 claude -p 的启动目录（留空 = 主仓库 path）。用于加载挂在另一份工程目录下的项目 MCP
+        "claude_cwd": str(raw_dict.get("claude_cwd") or "").strip(),
     }
 
 

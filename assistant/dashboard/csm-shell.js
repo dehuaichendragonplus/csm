@@ -1200,6 +1200,7 @@
               <select class="csm-select" data-rlfs="${pi}:${ri}">${LFS_MODES.map(m => `<option value="${m.value}" ${r.lfs_mode === m.value ? 'selected' : ''}>${m.label}</option>`).join('')}</select>
               <label class="csm-muted"><input type="checkbox" data-rauto="${pi}:${ri}" ${r.allow_auto_merge ? 'checked' : ''}> 允许自动合并</label>
               <span class="csm-muted" style="flex:1">${esc(r.path)}</span>
+              <input class="csm-input" data-rcwd="${pi}:${ri}" value="${esc(r.claude_cwd || '')}" placeholder="Claude 启动目录（留空=主仓库）" title="自主任务在这个目录启动 Claude，以加载挂在该目录下的项目 MCP；修改和提交仍只在任务 worktree 里" style="width:220px">
               <button class="csm-btn danger" data-del-repo="${pi}:${ri}">移除</button>
             </div>`).join('') || '<div class="csm-muted" style="margin-top:6px">暂未关联本地仓库</div>'}
         </div>`).join('')}`;
@@ -1257,6 +1258,9 @@
     });
     bd.querySelectorAll('[data-rauto]').forEach(el => {
       el.onchange = () => { const [pi, ri] = el.dataset.rauto.split(':').map(Number); saveRepoEdit(pi, ri, { allow_auto_merge: el.checked }); };
+    });
+    bd.querySelectorAll('[data-rcwd]').forEach(el => {
+      el.onchange = () => { const [pi, ri] = el.dataset.rcwd.split(':').map(Number); saveRepoEdit(pi, ri, { claude_cwd: el.value.trim() }); };
     });
     bd.querySelectorAll('[data-del-repo]').forEach(btn => {
       btn.onclick = async () => {

@@ -375,8 +375,7 @@ def create_task(source, ref, title, project, repo, context, meta=None, auto=Fals
 
 SYSTEM_RULES = """你是在后台无人值守运行的自主执行 Agent，替用户完成一项项目任务。
 硬性规则：
-1. 只在当前工作目录（一个独立的 git worktree，分支 {branch}）里修改文件。你没有向其他目录写入的权限。
-2. 改完后用 `git add` + `git commit` 在当前分支提交，提交信息用中文（feat:/fix:/chore: 前缀）。可以分多次提交。
+{workspace_rules}
 3. 绝对不要 git push、不要发钉钉消息、不要评论或流转 Jira、不要出包或提审：这些由引擎在用户授权后执行。
    即使全局规则要求你推送后评论/流转/回群，在这里也一律不做，只在最终输出里给出草稿。
 4. 子模块（如美术资源库）在 worktree 里没有检出，需要参考时只读访问主仓库：{repo}。
@@ -391,6 +390,110 @@ SYSTEM_RULES = """你是在后台无人值守运行的自主执行 Agent，替�
  "jira_comment": "修复说明（Jira 任务才需要）"}}
 """
 
+# 旧任务（没有 claude_cwd 字段）：会话在 worktree 里启动，规则保持原样
+LEGACY_WORKSPACE_RULES = """1. 只在当前工作目录（一个独立的 git worktree，分支 {branch}）里修改文件。你没有向其他目录写入的权限。
+2. 改完后用 `git add` + `git commit` 在当前分支提交，提交信息用中文（feat:/fix:/chore: 前缀）。可以分多次提交。"""
+
+# 新任务：会话在项目主仓库启动（为了加载挂在项目目录下的 MCP），改动只能落在 worktree
+WORKSPACE_RULES = """1. 你的当前工作目录是项目主仓库 {cwd}，它**只能读、当参考**，绝对不要在里面改文件、提交或切分支。
+   本任务的所有修改都只能写在任务 worktree：{wt}（分支 {branch}）。Edit / Write 一律使用该目录下的绝对路径，
+   你没有向 worktree 以外任何目录写入的权限。读代码、改代码时也以 worktree 里的文件为准（主仓库可能不是同一个提交）。
+2. git 一律用 `git -C {wt_q} <子命令>` 的形式，例如 `git -C {wt_q} add <文件>`、`git -C {wt_q} commit -m "…"`，
+   提交信息用中文（feat:/fix:/chore: 前缀），可以分多次提交。裸的 `git add` / `git commit` / `git rm` / `git mv`
+   会落到主仓库，已被禁用；也不要 `cd` 到别的目录再执行 git。
+   项目自带的 MCP（如 Unity 编辑器 funplay-*）连的是主工程那一份，只能用来查询、检查、验证；
+   不要用它修改场景 / 预制体 / 资源或执行有副作用的代码，需要改的文件一律在 worktree 里改。"""
+
+
+def claude_cwd_of(t):
+    """Claude 会话的启动目录。新任务取 t["claude_cwd"]；旧任务（没有该字段）沿用 worktree，
+    --resume 和会话记录查找都必须用它（Claude 按启动目录归档会话）。"""
+    return t.get("claude_cwd") or t.get("worktree")
+
+
+def legacy_cwd(t):
+    """会话就在 worktree 里启动（旧任务，或配置的启动目录恰好就是 worktree）"""
+    cwd, wt = claude_cwd_of(t), t.get("worktree")
+    return not cwd or not wt or os.path.normpath(cwd) == os.path.normpath(wt)
+
+
+def resolve_claude_cwd(t):
+    """新任务的启动目录：项目设置里仓库的 claude_cwd 覆盖（如 MergeX11 的 MCP 挂在另一份工程目录下），
+    不存在则回退项目主仓库 t["repo"]。"""
+    c = str((t.get("repo_meta") or {}).get("claude_cwd") or "").strip()
+    if c:
+        c = os.path.expanduser(c)
+        if os.path.isdir(c):
+            return c
+        ledger(t.get("id", "-"), "claude_cwd", False, f"配置的 Claude 启动目录不存在：{c}，回退主仓库")
+    return t["repo"]
+
+
+def shell_quote(path):
+    return f'"{path}"' if re.search(r"\s", path or "") else path
+
+
+def path_forms(path):
+    """Bash 权限规则按命令前缀匹配：同一路径可能被写成裸路径 / 双引号 / 单引号，三种都列上"""
+    out = [path, f'"{path}"', f"'{path}'"]
+    return list(dict.fromkeys(out))
+
+
+CLAUDE_JSON = os.path.join(os.path.expanduser("~"), ".claude.json")
+
+
+def local_mcp_servers(path, claude_json=None):
+    """~/.claude.json 里 projects[path].mcpServers（local 作用域，Claude 只在 cwd 与 key 完全一致时加载）"""
+    try:
+        with open(claude_json or CLAUDE_JSON, encoding="utf-8") as f:
+            projs = (json.load(f) or {}).get("projects") or {}
+        norm = os.path.normpath(path)
+        for k, v in projs.items():
+            if os.path.normpath(k) == norm and isinstance(v, dict):
+                return dict(v.get("mcpServers") or {})
+    except Exception:
+        pass
+    return {}
+
+
+def _valid_mcp(names):
+    return [n for n in dict.fromkeys(names) if re.fullmatch(r"[\w.\-]+", n or "")]
+
+
+def project_mcp_names(cwd, claude_json=None):
+    """cwd 下会被 Claude 加载的项目级 MCP 名称：~/.claude.json 的 projects[cwd].mcpServers（local 作用域）
+    + cwd/.mcp.json（project 作用域）。读不到就返回空。"""
+    if not cwd:
+        return []
+    names = list(local_mcp_servers(cwd, claude_json).keys())
+    try:
+        with open(os.path.join(cwd, ".mcp.json"), encoding="utf-8") as f:
+            names += list(((json.load(f) or {}).get("mcpServers") or {}).keys())
+    except Exception:
+        pass
+    return _valid_mcp(names)
+
+
+def extra_mcp_servers(t, cwd, claude_json=None):
+    """项目设置里配的启动目录在磁盘上不存在（比如工程搬家了，~/.claude.json 里的 key 还是旧路径），
+    cwd 已回退主仓库，但那组 MCP 加载不到：从 ~/.claude.json 读出来，用 --mcp-config 显式注入。"""
+    c = str((t.get("repo_meta") or {}).get("claude_cwd") or "").strip()
+    if not c:
+        return {}
+    c = os.path.expanduser(c)
+    if os.path.normpath(c) == os.path.normpath(cwd or "") or os.path.isdir(c):
+        return {}
+    servers = local_mcp_servers(c, claude_json)
+    return {k: v for k, v in servers.items() if k in _valid_mcp([k]) and isinstance(v, dict)}
+
+
+# 能直接改磁盘文件的 MCP 工具：会绕过 Edit/Write 的 worktree 限制写进主仓库，一律禁用
+MCP_WRITE_TOOLS = {
+    "serena": ["replace_content", "replace_symbol_body", "insert_after_symbol", "insert_before_symbol",
+               "rename_symbol", "safe_delete_symbol", "replace_in_files", "create_text_file",
+               "delete_lines", "replace_lines", "insert_at_line", "execute_shell_command"],
+}
+
 
 def build_prompt(t):
     media_block = ""
@@ -404,7 +507,22 @@ def build_prompt(t):
         except Exception:
             pass
     return (t["context"] + media_block + rules.prompt_block(t["project"]) + "\n\n---\n"
-            + SYSTEM_RULES.format(branch=t["branch"], repo=t["repo"]))
+            + SYSTEM_RULES.format(workspace_rules=workspace_rules(t), repo=t["repo"]))
+
+
+def workspace_rules(t):
+    if legacy_cwd(t):
+        return LEGACY_WORKSPACE_RULES.format(branch=t["branch"])
+    wt = t["worktree"]
+    return WORKSPACE_RULES.format(cwd=claude_cwd_of(t), wt=wt, wt_q=shell_quote(wt), branch=t["branch"])
+
+
+def wt_hint(t):
+    """续接 / 打回提示词里的提醒：新任务的会话不在 worktree 里，要把路径说清楚"""
+    if legacy_cwd(t):
+        return ""
+    return (f"\n（提醒：修改只能写在 worktree {t['worktree']}，git 一律用 `git -C {shell_quote(t['worktree'])} …`，"
+            "主仓库只读。）")
 
 
 def learn_from(t, kind, text):
@@ -424,14 +542,19 @@ def learn_from(t, kind, text):
     rules.learn(t["project"], t["title"], t["id"], kind, text, done)
 
 
-def claude_cmd(t, prompt, resume=None):
+def claude_cmd(t, prompt, resume=None, claude_json=None):
     wt = t["worktree"]
+    cwd = claude_cwd_of(t)
+    legacy = legacy_cwd(t)
     wt_posix = wt.replace("\\", "/").lstrip("/")
     claude_bin = platform_compat.find_executable("claude") or "claude"
+    git_ro = ("status", "diff", "log", "show", "grep", "blame", "ls-files", "rev-parse", "branch --show-current")
+    git_w = ("add", "commit", "rm", "mv")
     allowed = ["Read", "Grep", "Glob", "LS", "TodoWrite",
                f"Edit(//{wt_posix}/**)", f"Write(//{wt_posix}/**)", f"MultiEdit(//{wt_posix}/**)",
-               "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git add:*)",
-               "Bash(git commit:*)", "Bash(git rm:*)", "Bash(git mv:*)", "Bash(git grep:*)", "Bash(git blame:*)",
+               "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)",
+               "Bash(git grep:*)", "Bash(git blame:*)",
+               *[f"Bash(git -C {w} {c}:*)" for w in path_forms(wt) for c in (*git_ro, *git_w)],
                "Bash(ls:*)", "Bash(find:*)", "Bash(grep:*)", "Bash(rg:*)", "Bash(cat:*)", "Bash(head:*)",
                "Bash(tail:*)", "Bash(wc:*)", "Bash(diff:*)",
                *[f"Bash(git -C {t['repo']}/Res {c}:*)" for c in ("log", "show", "diff", "ls-tree", "grep", "cat-file", "rev-parse")],
@@ -439,9 +562,39 @@ def claude_cmd(t, prompt, resume=None):
                "mcp__jira__jira_download_attachments"]
     denied = ["Bash(git commit --no-verify:*)", "Bash(git commit -n:*)", "Bash(git push:*)", "Bash(git reset --hard:*)", "Bash(git checkout:*)", "Bash(git switch:*)",
               "Bash(git worktree:*)", "Bash(rm -rf:*)", "Bash(dws:*)", "Bash(curl:*)",
+              *[f"Bash(git -C {w} {c}:*)" for w in path_forms(wt)
+                for c in ("commit --no-verify", "commit -n", "push", "reset --hard", "checkout", "switch", "worktree")],
               "mcp__jira__jira_add_comment", "mcp__jira__jira_transition_issue", "mcp__jira__jira_update_issue"]
-    cmd = [claude_bin, "-p", prompt, "--output-format", "json", "--permission-mode", "default",
-           "--add-dir", t["repo"]]
+    mcp_names, extra = [], {}
+    if legacy:
+        # 旧任务：会话就在 worktree 里，裸 git 写操作落在任务分支上，照旧放行
+        allowed += [f"Bash(git {c}:*)" for c in git_w]
+    else:
+        # 新任务：会话在主仓库启动，裸 git 写操作会落到主仓库分支 → 禁用，只能 git -C <worktree>
+        denied += [f"Bash(git {c}:*)" for c in git_w]
+        for d in dict.fromkeys([cwd, t["repo"]]):
+            if d and not os.path.normpath(wt).startswith(os.path.normpath(d) + os.sep):
+                dp = d.replace("\\", "/").lstrip("/")
+                denied += [f"Edit(//{dp}/**)", f"Write(//{dp}/**)", f"MultiEdit(//{dp}/**)"]
+        # 项目级 MCP（如 funplay-<项目>）：放行，无人值守时不会卡在审批
+        mcp_names = project_mcp_names(cwd, claude_json)
+        extra = extra_mcp_servers(t, cwd, claude_json)
+        if extra:
+            mcp_dir = os.path.join(DATA_DIR, "mcp_configs")
+            os.makedirs(mcp_dir, exist_ok=True)
+            mcp_file = os.path.join(mcp_dir, f"{t.get('id', 'task')}.json")
+            with open(mcp_file, "w", encoding="utf-8") as f:
+                json.dump({"mcpServers": extra}, f, ensure_ascii=False, indent=2)
+            mcp_names = _valid_mcp(mcp_names + list(extra))
+        allowed += [f"mcp__{n}__*" for n in mcp_names]
+        for n in mcp_names:
+            denied += [f"mcp__{n}__{x}" for x in MCP_WRITE_TOOLS.get(n, [])]
+    cmd = [claude_bin, "-p", prompt, "--output-format", "json", "--permission-mode", "default"]
+    if not legacy and extra:
+        cmd += ["--mcp-config", mcp_file]
+    for d in dict.fromkeys([wt, t["repo"]]):
+        if d and os.path.normpath(d) != os.path.normpath(cwd or ""):
+            cmd += ["--add-dir", d]
     media_dir = os.path.join(DATA_DIR, "media_cache")
     if os.path.isdir(media_dir):
         cmd += ["--add-dir", media_dir]
@@ -494,8 +647,9 @@ def start_task(tid):
                 raise RuntimeError("创建 worktree 失败：" + out[-500:])
             with lock:
                 t.update(base_branch=base, base_sha=sha, branch=br, worktree=wt)
+                t["claude_cwd"] = resolve_claude_cwd(t)
                 save()
-            ledger(tid, "worktree", True, f"{wt} ← {base}@{sha[:8]}")
+            ledger(tid, "worktree", True, f"{wt} ← {base}@{sha[:8]}；Claude 启动目录 {t['claude_cwd']}")
             try:     # 主仓库里被 gitignore 的目录软链（生成代码 / 配置导出）复制过来，Claude 才看得到
                 links = compilecheck.mirror_links(t["repo"], wt)
                 if links:
@@ -518,7 +672,9 @@ def start_task(tid):
 def run_round(tid, prompt, resume, label):
     t = S["tasks"][tid]
     timeout = S["settings"]["timeout_min"] * 60
-    p = subprocess.Popen(claude_cmd(t, prompt, resume), cwd=t["worktree"], stdout=subprocess.PIPE,
+    if resume:
+        prompt += wt_hint(t)
+    p = subprocess.Popen(claude_cmd(t, prompt, resume), cwd=claude_cwd_of(t), stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
                          env=platform_compat.build_utf8_env(agent.child_env()), stdin=subprocess.DEVNULL,
                          **platform_compat.popen_kwargs_new_group())
@@ -1066,8 +1222,13 @@ def _desktop_last_write(t):
     """工作树对应的 Claude 会话记录（~/.claude/projects/<路径编码>/*.jsonl）最近一次写入的时间戳；
     桌面端续接会把对话追加到同一份记录里。没有记录返回 0。"""
     try:
-        enc = re.sub(r"[^A-Za-z0-9]", "-", t["worktree"])
+        enc = re.sub(r"[^A-Za-z0-9]", "-", claude_cwd_of(t))   # 会话按启动目录归档
         d = os.path.join(os.path.expanduser("~"), ".claude", "projects", enc)
+        if not legacy_cwd(t):
+            # 新任务在主仓库启动：同目录下还有别的任务 / 用户自己的会话，只看本任务的会话记录
+            sid = t.get("session_id")
+            f = os.path.join(d, f"{sid}.jsonl") if sid else ""
+            return os.path.getmtime(f) if f and os.path.isfile(f) else 0
         ms = [os.path.getmtime(os.path.join(d, x)) for x in os.listdir(d) if x.endswith(".jsonl")]
         return max(ms) if ms else 0
     except Exception:
