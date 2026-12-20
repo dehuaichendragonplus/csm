@@ -1062,16 +1062,28 @@ def _wt_sig(t):
     return hashlib.sha1((head + "\n" + diff + "\n" + "\n".join(keep)).encode("utf-8", "replace")).hexdigest()[:16]
 
 
-def _desktop_idle_secs(t):
-    """工作树对应的 Claude 会话记录（~/.claude/projects/<路径编码>/*.jsonl）最近一次写入距今多少秒；
-    桌面端还在对话 / 干活时它会一直更新。找不到记录返回很大的数（按已空闲处理）。"""
+def _desktop_last_write(t):
+    """工作树对应的 Claude 会话记录（~/.claude/projects/<路径编码>/*.jsonl）最近一次写入的时间戳；
+    桌面端续接会把对话追加到同一份记录里。没有记录返回 0。"""
     try:
         enc = re.sub(r"[^A-Za-z0-9]", "-", t["worktree"])
         d = os.path.join(os.path.expanduser("~"), ".claude", "projects", enc)
         ms = [os.path.getmtime(os.path.join(d, x)) for x in os.listdir(d) if x.endswith(".jsonl")]
-        return time.time() - max(ms) if ms else 1e9
+        return max(ms) if ms else 0
     except Exception:
-        return 1e9
+        return 0
+
+
+def _desktop_idle_secs(t):
+    m = _desktop_last_write(t)
+    return time.time() - m if m else 1e9
+
+
+def _finished_ts(t):
+    try:
+        return datetime.strptime(f"{datetime.now().year}-{t.get('finished')}", "%Y-%m-%d %H:%M:%S").timestamp()
+    except Exception:
+        return 0
 
 
 DESKTOP_QUIET_SECS = 120
@@ -1084,6 +1096,17 @@ def watch_worktree(t):
     由 cardapprove.sync_loop 每 15 秒调一次。"""
     if t.get("status") != "review" or not t.get("worktree") or not os.path.isdir(t["worktree"]):
         return False
+    # 桌面端续接过但没改文件（只是对话 / 讨论 / 排查）：会话记录在本轮结束后又被写入、且静默够久 → 也要重写结论
+    lw = _desktop_last_write(t)
+    if (lw > _finished_ts(t) + 30 and int(lw) != t.get("synced_mtime")
+            and time.time() - lw >= DESKTOP_QUIET_SECS):
+        t["synced_mtime"] = int(lw)
+        t.pop("wt_pending", None)
+        ledger(t["id"], "desktop_activity", True, "检测到桌面端续接对话已结束，自动核对并重写结论，完成后重发钉钉审批卡片")
+        ok, msg = resummarize(t["id"])
+        if not ok:
+            ledger(t["id"], "wt_resummarize", False, msg)
+        return True
     sig = _wt_sig(t)
     if sig is None:
         return False
@@ -1155,8 +1178,9 @@ def refresh_changes(tid):
 def resummarize(tid):
     """桌面端续改之后，让 Claude 在原会话里核对当前改动并重写结论（结果 / 改动点 / 待确认 / 需要验证）"""
     refresh_changes(tid)
-    return feedback(tid, "用户可能已在桌面端对这个任务的工作树做过续改。请先用 git diff / git log 核对当前 worktree 相对基线的"
-                         "全部改动（含未提交的），不要重新实现；确认改动无误后，按原规则重写最终结论，"
+    return feedback(tid, "用户刚在桌面端接着这个会话继续处理过（对话已在上文，可能还改了工作树）。请结合桌面端的讨论结论，"
+                         "再用 git diff / git log 核对当前 worktree 相对基线的全部改动（含未提交的），不要重新实现；"
+                         "确认无误后，按原规则重写最终结论（要体现桌面端讨论后的最新结论和取舍），"
                          "最后同样以 ```json 结论块结尾。", raw=True, label="桌面续改后重新总结")
 
 
