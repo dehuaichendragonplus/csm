@@ -2024,6 +2024,10 @@ def auto_api(action, body):
         ok, msg = autorun.stop_all()
     elif action == "takeover":
         ok, msg = autorun.takeover(tid)
+    elif action == "refresh":
+        ok, msg = autorun.refresh_changes(tid)
+    elif action == "resummarize":
+        ok, msg = autorun.resummarize(tid)
     else:
         return False, {"ok": False, "msg": "未知操作"}
     return ok, {"ok": ok, "msg": msg}

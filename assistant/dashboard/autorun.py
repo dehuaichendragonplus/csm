@@ -559,7 +559,9 @@ def run_round(tid, prompt, resume, label):
                             "tokens": tok, "duration_ms": res.get("duration_ms"), "num_turns": res.get("num_turns"),
                             "is_error": bool(res.get("is_error"))})
         t.update(final=final, diff_stat=stat[-3000:], commits=commits[-2000:], diff_size=len(patch),
-                 status="error" if res.get("is_error") else "review", finished=now(), error=None)
+                 status="error" if res.get("is_error") else "review", finished=now(), error=None,
+                 wt_sig=_wt_sig(t), uncommitted=[])
+        t.pop("wt_pending", None)
         if res.get("is_error"):
             t["error"] = agent.friendly_error(text)
         save()
@@ -1047,6 +1049,91 @@ def feedback(tid, text, raw=False, label="打回修改"):
     return True, "已打回，Claude 正在接着改"
 
 
+def _wt_sig(t):
+    """工作树当前状态指纹：HEAD + 相对基线的完整 diff（含未提交）+ 未跟踪文件。变了就说明有人（比如桌面端续接）改过。"""
+    import hashlib
+    wt, base = t.get("worktree"), t.get("base_sha")
+    if not wt or not base or not os.path.isdir(wt):
+        return None
+    _, head = git(["rev-parse", "HEAD"], wt)
+    _, diff = git(["diff", base], wt, timeout=60)
+    _, others = git(["ls-files", "--others", "--exclude-standard"], wt)
+    keep = [x for x in others.splitlines() if x and not x.startswith(JUNK) and not x.endswith(".DS_Store")]
+    return hashlib.sha1((head + "\n" + diff + "\n" + "\n".join(keep)).encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def watch_worktree(t):
+    """待审任务的工作树被改动过（桌面端续接 / 手动改）→ 静置一轮后自动刷新改动，并让钉钉审批卡片重发（旧卡作废）。
+    由 cardapprove.sync_loop 每 15 秒调一次；连续两次指纹一致才认为改完了，避免你还在改时发半成品。"""
+    if t.get("status") != "review" or not t.get("worktree"):
+        return False
+    sig = _wt_sig(t)
+    if sig is None:
+        return False
+    if t.get("wt_sig") is None:           # 没有基线（旧任务 / 刚升级）：先记下，不触发
+        t["wt_sig"] = sig
+        return False
+    if sig == t["wt_sig"]:
+        t.pop("wt_pending", None)
+        return False
+    if t.get("wt_pending") != sig:        # 还在变：等下一轮
+        t["wt_pending"] = sig
+        return False
+    t.pop("wt_pending", None)
+    refresh_changes(t["id"])              # 内部会更新 wt_sig 并 rev+1
+    ledger(t["id"], "wt_changed", True, "检测到工作树有新改动（桌面端续改？），已同步审批内容并重发钉钉卡片")
+    return True
+
+
+def refresh_changes(tid):
+    """桌面端续接 / 手动改过 worktree 后，重新读取改动（不提交、不动状态）：
+    更新 diff 补丁、统计、提交列表、涉及文件与仓库校验。工作区里没提交的改动也算进 diff，
+    「通过并执行」前会自动补提交。"""
+    t = S["tasks"].get(tid)
+    if not t or t["status"] not in ("review", "error", "done"):
+        return False, "当前状态不需要刷新"
+    wt = t.get("worktree")
+    if not wt or not os.path.isdir(wt) or not t.get("base_sha"):
+        return False, "工作树已不存在，无法刷新"
+    base = t["base_sha"]
+    _, dirty = git(["status", "--porcelain"], wt)
+    dirty_files = [p for p in (ln.strip().split(None, 1)[-1] for ln in dirty.splitlines() if ln.strip()) if not p.startswith(JUNK) and not p.endswith(".DS_Store")]
+    _, stat = git(["diff", "--stat", base], wt)
+    _, commits = git(["log", "--oneline", f"{base}..HEAD"], wt)
+    _, patch = git(["diff", base], wt, timeout=60)
+    ok_files, files_out = git(["diff", "--name-only", base], wt)
+    changed_files = [ln.strip() for ln in (files_out or "").splitlines() if ln.strip()] if ok_files else []
+    repo_meta = repo_policy.normalize_repo(t.get("repo_meta") or {"path": t.get("repo") or "", "type": t.get("repo_type") or "code"})
+    try:
+        change_summary = repo_policy.summarize_changes(wt, base, changed_files)
+    except Exception:
+        change_summary = t.get("change_summary")
+    try:
+        repo_checks = repo_policy.run_repo_checks(repo_meta, wt, changed_files)
+    except Exception:
+        repo_checks = t.get("repo_checks") or []
+    os.makedirs(DIFF_DIR, exist_ok=True)
+    with open(os.path.join(DIFF_DIR, tid + ".patch"), "w", encoding="utf-8") as fh:
+        fh.write(patch)
+    with lock:
+        sig = _wt_sig(t)
+        if sig != t.get("wt_sig"):
+            t["rev"] = t.get("rev", 0) + 1      # 内容变了：审批卡片作废并重发
+        t.update(diff_stat=stat[-3000:], commits=commits[-2000:], diff_size=len(patch), change_summary=change_summary,
+                 repo_checks=repo_checks, uncommitted=dirty_files[:50], refreshed=now(), wt_sig=sig)
+        save()
+    ledger(tid, "refresh", True, f"{len(changed_files)} 个文件，{len(commits.splitlines())} 个提交，{len(dirty_files)} 个未提交")
+    return True, f"已刷新：{len(changed_files)} 个文件改动" + (f"，其中 {len(dirty_files)} 个未提交（通过时自动补提交）" if dirty_files else "")
+
+
+def resummarize(tid):
+    """桌面端续改之后，让 Claude 在原会话里核对当前改动并重写结论（结果 / 改动点 / 待确认 / 需要验证）"""
+    refresh_changes(tid)
+    return feedback(tid, "用户可能已在桌面端对这个任务的工作树做过续改。请先用 git diff / git log 核对当前 worktree 相对基线的"
+                         "全部改动（含未提交的），不要重新实现；确认改动无误后，按原规则重写最终结论，"
+                         "最后同样以 ```json 结论块结尾。", raw=True, label="桌面续改后重新总结")
+
+
 def redo(tid, text):
     """已完成 / 已放弃 / 已出错且 worktree 已清理的任务，重新打回重做：
     在原 worktree 路径上从主仓库当前 HEAD 重建 worktree（保持路径不变才能 --resume 原会话），
@@ -1139,6 +1226,8 @@ def apply(tid, actions, reply_text=None, jira_text=None, auto=False):
             return False, "当前状态不能执行"
         t["status"] = "applying"
         save()
+    if t.get("worktree") and os.path.isdir(t["worktree"]):
+        commit_leftovers(t)        # 桌面端续改后没提交的改动，通过前补提交，才能被合并
     lv = S["settings"]["levels"]
     final = t.get("final") or {}
     steps = [a for a in ACTIONS if actions.get(a) and lv.get(a) != "L3" and applicable(t, a)]

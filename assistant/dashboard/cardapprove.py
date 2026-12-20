@@ -53,7 +53,7 @@ def me():
 
 
 def round_key(t):
-    return f'{t["id"]}:{len(t.get("rounds") or [])}:{t.get("finished") or ""}'
+    return f'{t["id"]}:{len(t.get("rounds") or [])}:{t.get("finished") or ""}:{t.get("rev", 0)}'
 
 
 def default_actions(t):
@@ -461,6 +461,11 @@ def sync_loop():
         try:
             if autorun.S["settings"].get("card_approve", True):
                 for t in list(autorun.S["tasks"].values()):
+                    if t["status"] == "review":
+                        try:
+                            autorun.watch_worktree(t)       # 桌面端续改过 → 同步改动并让下面的判断重发卡片
+                        except Exception as ex:
+                            autorun.ledger(t["id"], "wt_watch", False, repr(ex)[:200])
                     if t["status"] == "review" and (t.get("card") or {}).get("round") != round_key(t):
                         send(t)
         except Exception as ex:
