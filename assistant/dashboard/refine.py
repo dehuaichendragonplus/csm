@@ -548,8 +548,13 @@ def loop():
                         verdicts[e["message_id"]] = v
                     save()
                     status.update(state="ok", msg="", at=now, pending=max(0, len(todo) - len(batch)))
+                mine = {x.lower() for x in (PROJECTS() or [])}
                 for e in batch:
                     v = verdicts.get(e["message_id"])
+                    proj = ((v or {}).get("project") or PROJECT_OF(e.get("chat") or "", e.get("content") or "") or "").lower()
+                    if mine and proj not in mine:      # 不是我的项目（或认不出项目）：和面板一样不展示，也不弹横幅
+                        notified.add(e["message_id"])
+                        continue
                     if v and v.get("is_req") and e["message_id"] not in notified:
                         if v.get("merge_into"):
                             notify_update(e, v)

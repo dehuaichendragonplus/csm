@@ -36,6 +36,12 @@ class MsgProjectTest(unittest.TestCase):
     def test_single_project_chat(self):
         self.assertEqual(server.msg_project("MergeX11", "订单计数坏了"), "MergeX11")
 
+    def test_removed_project_still_recognized(self):
+        # 我把 MergeTM2 / MergeX5 从项目里删掉后：多项目群名仍然算歧义，不能落到剩下的 MergeX11 上
+        server.CFG["projects"] = [{"name": "MergeX11", "jira": "MX11", "aliases": ["mergex11", "mx11"]}]
+        self.assertEqual(server.msg_project(MULTI, "[图片消息](mediaId=@x)确实领不了"), "")
+        self.assertEqual(server.msg_project(MULTI, "玩家反馈 · merge_match · 游戏故障"), "MergeTM2")
+
 
 class GuardMergeTest(unittest.TestCase):
     def setUp(self):

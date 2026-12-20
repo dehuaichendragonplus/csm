@@ -160,21 +160,33 @@ def load_config():
 CFG = load_config()
 
 
+def all_projects():
+    """识别用的全部项目：我配置的 + 团队模板里的（删掉的「不是我的项目」也要认得出，才能把它的消息正确归属并过滤掉，
+    而不是被群名里剩下的某个我的项目「抢走」）"""
+    seen, out = set(), []
+    for p in list(CFG["projects"]) + list(_load_template_config().get("projects") or []):
+        n = (p.get("name") or "").lower()
+        if n and n not in seen:
+            seen.add(n)
+            out.append({"name": p["name"], "jira": p.get("jira") or "", "aliases": p.get("aliases") or []})
+    return out
+
+
 def projects_in(text):
-    """文本里出现的所有项目（按配置顺序去重）"""
+    """文本里出现的所有项目（我的 + 团队模板，按顺序去重）"""
     blob = (text or "").lower()
     out = []
-    for p in CFG["projects"]:
+    for p in all_projects():
         if p["name"].lower() in blob or any(a and a.lower() in blob for a in p["aliases"]) \
                 or (p.get("jira") and re.search(r"\b" + re.escape(p["jira"].lower()) + r"-\d+", blob)):
             out.append(p["name"])
     return out
 
 
-def msg_project(chat, content):
-    """消息归属项目：先看正文（玩家反馈卡片标题里的包名等）；正文没有时才看群名，
+def msg_project(chat, content, mid=None):
+    """消息归属项目：先看正文和图片识别结果（玩家反馈卡片标题里的包名等）；都没有时才看群名，
     且群名里只出现一个项目才算（「MX5&mx11&colorbean1玩家反馈群」这种多项目群不能按群名定）"""
-    hit = projects_in(content)
+    hit = projects_in((content or "") + "\n" + (refine.img_desc.get(mid, "") if mid else ""))
     if hit:
         return hit[0]
     hit = projects_in(chat)
@@ -291,7 +303,7 @@ def collect_messages():
     state = load_json(STATE, {"handled": {}})
     overrides = state.get("override", {})
     verdicts, _ = refine.snapshot()
-    known = {p["name"].lower(): p["name"] for p in CFG["projects"]}
+    known = {p["name"].lower(): p["name"] for p in all_projects()}
     since = (datetime.now() - timedelta(days=refine.LOOKBACK_DAYS)).strftime("%Y-%m-%d")
     reqs, live_builds = [], []
     if os.path.exists(EVENTS):
@@ -325,8 +337,10 @@ def collect_messages():
                        and learning.ASK_LOW <= conf <= learning.ASK_HIGH and not (v or {}).get("merge_into"))
             if not show and not (ai_ok and rule_ok) and mid not in overrides and not ask:
                 continue  # 规则和 AI 都不认为是需求的候选不进列表；规则命中但被 AI 否决的进「AI 判定非需求」
-            ai_proj = known.get(((v or {}).get("project") or "").lower(), "")
-            e.update(project=ai_proj or msg_project(e.get("chat"), e.get("content")),
+            raw_proj = ((v or {}).get("project") or "").strip()
+            # AI 给的项目不在名单里也照原样保留（多半是不属于我的项目），不能退回去按群名套到我的项目上
+            ai_proj = known.get(raw_proj.lower(), raw_proj)
+            e.update(project=ai_proj or msg_project(e.get("chat"), e.get("content"), mid),
                      handled=state["handled"].get(mid), when=when, clean_content=clean_req_content(e.get("content", "")),
                      attachments=media.extract_media(e.get("content", "")),
                      reason=rule_reason, rule_req=rule_ok, ai=v if ai_ok else None, show=show,
@@ -2037,7 +2051,7 @@ def main():
         threading.Thread(target=fn, daemon=True).start()
     refine.PROJECTS = my_projects
     refine.PROJECT_OF = msg_project
-    refine.ALIASES = lambda: [(p["name"], p.get("aliases") or []) for p in CFG["projects"]]
+    refine.ALIASES = lambda: [(p["name"], p.get("aliases") or []) for p in all_projects()]
     refine.OVERRIDES = lambda: load_json(STATE, {}).get("override") or {}
     refine.CONTEXT = lambda: {"state": load_json(STATE, {}), "tasks": list((autorun.S.get("tasks") or {}).values())}
     threading.Thread(target=refine.loop, daemon=True).start()
