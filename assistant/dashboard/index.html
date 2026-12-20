@@ -1249,7 +1249,7 @@ function renderEngine() {
 function renderTaskRow(t) {
   const [lbl, cls] = STATUS_LABEL[t.status] || [t.status, ""];
   const comp = (t.compile || {}).status;
-  return `<div class="row"><div class="row-main">
+  return `<div class="row"><div class="row-main" style="cursor:pointer" onclick="openApprove('${t.id}')" title="点击查看执行详情和结果">
     <div class="row-title">
       <span class="tag ${cls}">${lbl}</span>
       <span class="tag">${esc(SRC_MAP[t.source] || t.source)}</span>
@@ -1261,7 +1261,7 @@ function renderTaskRow(t) {
     <div class="row-meta mono"><span>${esc(t.id)}</span><span>${shortTime(t.created)}</span>${t.branch ? `<span>${esc(t.branch)}</span>` : ''}${(t.token_totals || {}).total ? `<span title="输入 ${t.token_totals.input} / 输出 ${t.token_totals.output} / 缓存创建 ${t.token_totals.cache_create} / 缓存读取 ${t.token_totals.cache_read}">${fmtTok(t.token_totals.total)} tok</span>` : ''}</div>
   </div><div class="row-acts">
     ${t.status === 'awaiting' ? `<button class="btn sm ok" onclick="startDecision('${t.id}',true)">确认开工</button><button class="btn sm" onclick="startDecision('${t.id}',false)">不做</button>` : ''}
-    ${['review', 'error', 'applied', 'done'].includes(t.status) ? `<button class="btn sm primary" onclick="openApprove('${t.id}')">详情 / Diff</button>` : ''}
+    <button class="btn sm ${['review', 'error'].includes(t.status) ? 'primary' : ''}" onclick="openApprove('${t.id}')">${t.status === 'review' ? '审批 / 详情' : '详情'}</button>
     ${['running', 'queued'].includes(t.status) ? `<button class="btn sm danger" onclick="cancelTask('${t.id}')">停止</button>` : ''}
   </div></div>`;
 }
@@ -1710,14 +1710,39 @@ async function openApprove(tid) {
       ${cs && (cs.binary_files || []).length ? `<div class="mono" style="font-size:11px;color:var(--ink-2)">${cs.binary_files.map(b => `${esc(b.path)} (${b.before_bytes}B → ${b.after_bytes}B)`).join('<br>')}</div>` : ''}
       ${rchecks.map(c => `<div style="color:${c.ok ? '#34d399' : '#f87171'}">${c.ok ? '✓' : '✗'} ${esc(c.check)}: ${esc(c.detail)}</div>`).join('')}
     </div>` : "";
+  const [stLbl, stCls] = STATUS_LABEL[t.status] || [t.status, ""];
+  const tm = x => { x = String(x || ""); return /^\d{4}-/.test(x) ? x.slice(5, 16) : x.slice(0, 11); };
+  const FS = { done: ["做完了", "green"], need_info: ["需要确认", "amber"], cannot: ["处理不了", "red"], env: ["环境问题", "amber"] };
+  const [fLbl, fCls] = FS[f.status] || ["", ""];
+  const list = (title, arr, color) => (arr && arr.length) ? `<div class="field"><label${color ? ` style="color:${color}"` : ''}>${title}</label><ul style="margin:0;padding-left:18px;font-size:12.5px;line-height:1.7">${arr.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>` : "";
+  const stripJson = txt => String(txt || "").replace(/```json[\s\S]*?```\s*$/, "").trim();
+  const rounds = (t.rounds || []).map((r, i, a) => `<details ${i === a.length - 1 ? 'open' : ''} style="border:1px solid var(--line);border-radius:8px;padding:6px 10px;margin-bottom:6px">
+      <summary style="cursor:pointer;font-size:12.5px"><b>${esc(r.label || `第 ${i + 1} 轮`)}</b> <span class="mono" style="color:var(--ink-2)">${esc(r.at || '')}</span></summary>
+      <div style="white-space:pre-wrap;font-size:12.5px;line-height:1.7;margin-top:6px;max-height:420px;overflow:auto">${esc(stripJson(r.text))}</div></details>`).join("");
+  const timeline = (t.log || []).map(l => `<div class="mono" style="font-size:11.5px;line-height:1.6;color:${l.ok === false ? '#f87171' : 'var(--ink-2)'}">${esc((l.t || '').slice(5, 16))} · ${esc(l.action)} · ${esc(String(l.detail || '').slice(0, 220))}</div>`).join("");
+  const appliedTxt = Object.entries(applied).map(([k, v]) => `${esc(acts[k] || k)}（${esc(v)}）`).join("、");
+  const errText = t.apply_error || t.error;
+  const head = `<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px">
+      <span class="tag ${stCls}">${stLbl}</span>${fLbl ? `<span class="tag ${fCls}">${fLbl}</span>` : ''}
+      <span class="tag">${esc(SRC_MAP[t.source] || t.source)}</span>${t.project ? `<span class="tag accent">${esc(t.project)}</span>` : ''}
+      <span class="mono" style="color:var(--ink-2)">创建 ${esc(tm(t.created))}${t.started ? ` · 开始 ${esc(tm(t.started))}` : ''}${t.finished ? ` · 结束 ${esc(tm(t.finished))}` : ''}${t.branch ? ` · ${esc(t.branch)}` : ''}</span></div>`;
   openModal(t.title, `
-    <div style="font-size:12.5px">${esc(f.summary || t.error || '')}</div>
+    ${head}
+    ${errText ? `<div style="font-size:12.5px;color:#f87171">❌ ${esc(errText)}</div>` : ''}
+    <div class="field"><label>结果</label><div style="font-size:12.5px;line-height:1.7">${esc(f.summary || (['queued', 'running', 'awaiting'].includes(t.status) ? '还在执行中，下面是目前的进度' : '（没有结论）'))}</div></div>
+    ${list("改动点", f.changes)}
+    ${list("⚠ 待确认的问题", f.questions, "#fbbf24")}
+    ${list("需要验证", f.verify)}
+    ${appliedTxt ? `<div style="font-size:12px">已执行动作：${appliedTxt}</div>` : ''}
+    ${t.commits ? `<div class="field"><label>提交</label><pre class="code">${esc(t.commits)}</pre></div>` : ''}
     ${metaBanner}
     ${tokLine}
     ${t.source === 'req' && f.reply_draft ? `<div class="field"><label>回群草稿</label><textarea class="textarea" id="apReply">${esc(f.reply_draft)}</textarea></div>` : ''}
     ${t.source === 'jira' ? `<div class="field"><label>Jira 评论</label><textarea class="textarea" id="apJira">${esc(f.jira_comment || f.summary || '')}</textarea></div>` : ''}
     ${t.status === 'review' ? `<div class="field"><label>勾选「通过」后执行的动作（顺序：合并 → 推送 → Jira / 回群 / 重构建）</label><div style="display:flex;flex-direction:column;gap:5px">${cbs}</div></div>` : ''}
     <div class="field"><label>Diff 改动</label><pre class="code">${esc(typeof diff === 'string' ? diff : JSON.stringify(diff))}</pre></div>
+    ${rounds ? `<div class="field"><label>Claude 执行过程（每一轮的完整输出）</label>${rounds}</div>` : ''}
+    ${timeline ? `<details class="field"><summary style="cursor:pointer;font-size:12px">执行时间线（${(t.log || []).length} 条）</summary><div style="margin-top:6px">${timeline}</div></details>` : ''}
   `, t.status === 'review'
     ? `<button class="btn" onclick="feedbackTask('${tid}')">打回接着改</button><button class="btn danger" onclick="quickReject('${tid}');closeModal()">放弃</button><button class="btn primary" onclick="applyTask('${tid}')">通过并执行</button>`
     : `<button class="btn primary" onclick="closeModal()">关闭</button>`, "wide");
