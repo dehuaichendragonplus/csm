@@ -1152,6 +1152,22 @@ function createAssistantHost({
     if (typeof widgetPollTimer.unref === 'function') widgetPollTimer.unref();
   }
 
+  function applyWidgetWindowLevel(win, alwaysOnTop) {
+    if (!win || win.isDestroyed()) return;
+    if (typeof win.setAlwaysOnTop === 'function') {
+      if (process.platform === 'darwin' && alwaysOnTop) {
+        win.setAlwaysOnTop(true, 'floating');
+      } else {
+        win.setAlwaysOnTop(Boolean(alwaysOnTop));
+      }
+    }
+    if (process.platform === 'darwin' && typeof win.setVisibleOnAllWorkspaces === 'function') {
+      try {
+        win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+      } catch (_) { /* ignore */ }
+    }
+  }
+
   function setWidgetVisible(show) {
     if (!show) {
       stopWidgetPoll();
@@ -1164,9 +1180,12 @@ function createAssistantHost({
     }
     const s = loadWidgetSettingsRaw();
     if (widgetWindow && !widgetWindow.isDestroyed()) {
-      if (typeof widgetWindow.setAlwaysOnTop === 'function') widgetWindow.setAlwaysOnTop(s.alwaysOnTop);
+      applyWidgetWindowLevel(widgetWindow, s.alwaysOnTop);
       if (typeof widgetWindow.setOpacity === 'function') widgetWindow.setOpacity(s.opacity);
-      if (typeof widgetWindow.show === 'function') widgetWindow.show();
+      if (typeof widgetWindow.show === 'function') {
+        if (typeof widgetWindow.showInactive === 'function') widgetWindow.showInactive();
+        else widgetWindow.show();
+      }
       refreshWidgetNow().catch(() => {});
       return;
     }
@@ -1183,6 +1202,7 @@ function createAssistantHost({
         : { width, height });
     const win = new BrowserWindow({
       ...initBounds,
+      ...(process.platform === 'darwin' ? { type: 'panel' } : {}),
       frame: false,
       transparent: true,
       backgroundColor: '#00000000',
@@ -1193,7 +1213,7 @@ function createAssistantHost({
       skipTaskbar: true,
       alwaysOnTop: s.alwaysOnTop,
       opacity: s.opacity,
-      show: true,
+      show: false,
       title: '钉钉助手小部件',
       webPreferences: {
         contextIsolation: true,
@@ -1203,6 +1223,9 @@ function createAssistantHost({
       }
     });
     widgetWindow = win;
+    applyWidgetWindowLevel(win, s.alwaysOnTop);
+    if (typeof win.showInactive === 'function') win.showInactive();
+    else if (typeof win.show === 'function') win.show();
     win.on('move', () => saveWidgetBounds(win));
     win.on('close', () => saveWidgetBounds(win, true));
     win.on('closed', () => {
