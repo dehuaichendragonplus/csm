@@ -1195,7 +1195,7 @@
         <div class="csm-row"><strong>新增项目</strong><span class="csm-muted">仅修改助手配置，删除项目或仓库绝不删除磁盘文件</span></div>
         <div class="csm-row" style="margin-top:8px;justify-content:flex-start">
           <button class="csm-btn" id="csm-autolink">⚡ 智能关联仓库</button>
-          <span class="csm-muted" id="csm-autolink-msg">按项目名 / 别名 / Jira Key / remote 地址，自动把本机仓库挂到对应项目（只读扫描）</span>
+          <span class="csm-muted" id="csm-autolink-msg">由 AI 结合目录名 / remote / Unity 产品名 / 提交记录，判断本机仓库属于哪个项目（只读扫描，拿不准的不关联）</span>
         </div>
         <div class="csm-row" style="margin-top:8px;justify-content:flex-start">
           <input class="csm-input" id="csm-new-name" placeholder="项目名称">
@@ -1229,7 +1229,7 @@
       const msg = bd.querySelector('#csm-autolink-msg');
       if (!btn) return;
       btn.disabled = true;
-      msg.textContent = '正在扫描本机仓库并匹配项目…';
+      msg.textContent = 'AI 正在分析仓库与项目的归属（可能需要几十秒）…';
       try {
         const csmProjects = bridge && bridge.getCsmProjects ? await bridge.getCsmProjects().catch(() => []) : [];
         const csmDirs = (csmProjects || []).map(p => p.dir || p.path || '').filter(Boolean);
@@ -1238,7 +1238,7 @@
         if (n) {
           await renderProjects(bd);
           const m2 = bd.querySelector('#csm-autolink-msg');
-          if (m2) m2.textContent = `已自动关联 ${n} 个仓库：` + res.linked.map(x => `${x.project} ← ${String(x.path).split(/[\\/]/).pop()}`).join('；');
+          if (m2) m2.textContent = `${res.used_ai ? 'AI' : '名称规则（未用上 AI）'}已关联 ${n} 个仓库：` + res.linked.map(x => `${x.project} ← ${String(x.path).split(/[\\/]/).pop()}${x.reason ? '（' + x.reason + '）' : ''}`).join('；');
         } else {
           msg.textContent = silent ? '未发现可自动关联的新仓库，可展开「探索本机项目」手动添加' : '没有发现新的可关联仓库（已关联、已忽略或疑似备份的目录会被跳过）';
           btn.disabled = false;

@@ -509,43 +509,129 @@ def merge_discovered_projects(
     return out
 
 
+def _repo_hints(repo_path: str) -> dict:
+    """读取帮助判断归属的只读线索：Unity 产品名、包名、README 开头。"""
+    hints = {}
+    ps = os.path.join(repo_path, "ProjectSettings", "ProjectSettings.asset")
+    try:
+        with open(ps, encoding="utf-8", errors="ignore") as f:
+            txt = f.read(60000)
+        for key in ("productName", "companyName", "applicationIdentifier"):
+            m = re.search(rf"^\s*{key}:\s*(.+)$", txt, re.M)
+            if m:
+                hints[key] = m.group(1).strip()[:80]
+        m = re.search(r"applicationIdentifier:\s*\n((?:\s+\S.*\n)+)", txt)
+        if m and "applicationIdentifier" not in hints:
+            hints["applicationIdentifier"] = " ".join(m.group(1).split())[:120]
+    except Exception:
+        pass
+    for name in ("README.md", "readme.md", "README.txt"):
+        fp = os.path.join(repo_path, name)
+        if os.path.isfile(fp):
+            try:
+                with open(fp, encoding="utf-8", errors="ignore") as f:
+                    hints["readme_head"] = f.read(300).strip().replace("\n", " ")
+            except Exception:
+                pass
+            break
+    return hints
+
+
+def _ai_assign(projects_slim: list[dict], repos_slim: list[dict], claude_bin: str | None, timeout: int = 150) -> dict | None:
+    """让 claude -p 判断每个仓库属于哪个已配置项目。返回 {norm_path: {project, confidence, reason}}，失败返回 None。"""
+    exe = claude_bin or platform_compat.find_executable("claude")
+    if not exe or not repos_slim:
+        return None
+    prompt = (
+        "你是游戏项目仓库归属判定助手。下面是已配置的项目（含别名、Jira Key、已关联仓库）和本机扫描到的候选仓库只读元数据（不要调用任何工具）。\n"
+        "请判断每个候选仓库属于哪个已配置项目。判断依据：目录名、remote 地址、Unity 产品名/包名、README、最近提交信息、已关联仓库的命名规律（例如同项目的代码仓与美术仓）。\n"
+        "规则：只能从已配置项目里选；拿不准就填 null，宁缺毋滥；不同项目名相近时（如 MergeX1 与 MergeX11）要看清完整名称；备份/临时/无关仓库填 null。\n"
+        '输出严格 JSON：{"repos":[{"path":"...","project":"项目名或null","confidence":"high|medium|low","reason":"一句中文依据"}]}\n'
+        f"已配置项目：{json.dumps(projects_slim, ensure_ascii=False)}\n"
+        f"候选仓库：{json.dumps(repos_slim, ensure_ascii=False)}"
+    )
+    try:
+        p = platform_compat.run_utf8([exe, "-p", prompt, "--model", _discovery_model(), "--output-format", "text"], timeout=timeout)
+        m = re.search(r"\{[\s\S]*\}", (p.stdout or "").strip())
+        if not m:
+            return None
+        parsed = json.loads(m.group(0))
+        out = {}
+        for x in parsed.get("repos") or []:
+            if isinstance(x, dict) and x.get("path"):
+                out[platform_compat.normalize_path(str(x["path"]))] = x
+        return out or None
+    except Exception:
+        return None
+
+
 def autolink_projects(
     projects: list[dict],
     roots: list[str],
     template_projects: list[dict] | None = None,
     ignored_paths: list[str] | None = None,
     max_depth: int = 3,
+    use_ai: bool = True,
+    claude_bin: str | None = None,
 ) -> dict:
-    """智能关联：把本机扫描到的仓库按名称/别名/Jira Key/remote 自动挂到已配置项目上。
+    """智能关联：用 AI（失败回退名称规则）把本机仓库归到已配置项目上。
 
-    只读扫描；仅处理「已配置的项目」，不新建项目；跳过已关联、已忽略、疑似备份/归档的目录。
-    返回 {"projects": 合并后的项目列表, "linked": [{project, path, type}], "unmatched": [路径...]}。
+    只读扫描；只关联「已配置的项目」，不新建项目；跳过已关联、已忽略、疑似备份的目录；
+    AI 判为 low/null 的不关联。返回 {"projects", "linked": [{project,path,type,reason}], "unmatched", "used_ai"}。
     """
     configured = {str(p.get("name") or "").lower(): p for p in projects or []}
-    # 以已配置项目为准，并补上模板里同名项目的别名，提高命中率
     tpl_alias = {str(t.get("name") or "").lower(): list(t.get("aliases") or []) for t in template_projects or []}
-    match_pool = []
+    pool = []
     for p in projects or []:
         key = str(p.get("name") or "").lower()
         aliases = list(dict.fromkeys(list(p.get("aliases") or []) + tpl_alias.get(key, [])))
-        match_pool.append({"name": p.get("name"), "jira": p.get("jira") or "", "aliases": aliases})
+        pool.append({"name": p.get("name"), "jira": p.get("jira") or "", "aliases": aliases})
     existing_paths = [r.get("path") for p in projects or [] for r in (p.get("repos") or []) if isinstance(r, dict) and r.get("path")]
     groups = scan_projects(
         roots,
-        template_projects=match_pool,
+        template_projects=pool,
         ignored_paths=ignored_paths,
         existing_paths=existing_paths,
         max_depth=max_depth,
     )
-    selected, linked, unmatched = [], [], []
+    cands = []  # (规则猜测的项目名, repo)
     for g in groups:
-        repos = [r for r in g["repos"] if not r["is_stale_or_backup"] and not r["already_added"]]
-        if g["name"].lower() not in configured:
-            unmatched.extend(r["path"] for r in repos)
+        for r in g["repos"]:
+            if r["is_stale_or_backup"] or r["already_added"]:
+                continue
+            cands.append((g["name"] if g["name"].lower() in configured else "", r))
+
+    ai = None
+    if use_ai and cands:
+        projects_slim = [{
+            "name": p.get("name"), "jira": p.get("jira") or "",
+            "aliases": next((x["aliases"] for x in pool if x["name"] == p.get("name")), []),
+            "linked_repos": [os.path.basename(str(r.get("path") or "").rstrip("/\\")) for r in (p.get("repos") or []) if isinstance(r, dict)],
+        } for p in projects or []]
+        repos_slim = [{
+            "path": r["path"], "folder": r["label"], "rule_guess": guess or None,
+            "remote_url": r.get("remote_url"), "branch": r.get("base_branch"),
+            "type": r.get("type"), "recent_commits": (r.get("recent_commits") or [])[:3],
+            "hints": _repo_hints(r["path"]),
+        } for guess, r in cands[:80]]
+        ai = _ai_assign(projects_slim, repos_slim, claude_bin)
+
+    by_project, linked, unmatched = {}, [], []
+    for guess, r in cands:
+        proj, reason = "", ""
+        if ai is not None:
+            a = ai.get(platform_compat.normalize_path(r["path"]))
+            name = str((a or {}).get("project") or "").strip()
+            if a and name.lower() in configured and str(a.get("confidence") or "").lower() != "low":
+                proj = configured[name.lower()]["name"]
+                reason = str(a.get("reason") or "AI 判定")
+        elif guess:
+            proj, reason = configured[guess.lower()]["name"], "名称规则匹配"
+        if not proj:
+            unmatched.append(r["path"])
             continue
-        if not repos:
-            continue
-        selected.append({"name": g["name"], "repos": repos})
-        linked.extend({"project": g["name"], "path": r["path"], "type": r["type"]} for r in repos)
+        by_project.setdefault(proj, []).append(r)
+        linked.append({"project": proj, "path": r["path"], "type": r["type"], "reason": reason})
+    selected = [{"name": n, "repos": rs} for n, rs in by_project.items()]
     merged = merge_discovered_projects(projects, selected, ignored_paths) if selected else projects
-    return {"projects": merged, "linked": linked, "unmatched": unmatched}
+    return {"projects": merged, "linked": linked, "unmatched": unmatched, "used_ai": ai is not None}

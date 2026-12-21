@@ -1256,6 +1256,7 @@ class Handler(BaseHTTPRequestHandler):
                     roots,
                     template_projects=DEFAULT_CONFIG.get("projects") or [],
                     ignored_paths=load_ignored_paths(),
+                    use_ai=bool(body.get("use_ai", True)),
                 )
                 if res["linked"]:
                     CFG["projects"] = res["projects"]
@@ -1263,6 +1264,7 @@ class Handler(BaseHTTPRequestHandler):
             out = self._projects_payload()
             out["linked"] = res["linked"]
             out["unmatched"] = res["unmatched"]
+            out["used_ai"] = res["used_ai"]
             return self.send(200, json.dumps(out, ensure_ascii=False))
         if path_only == "/api/projects/discover/apply":
             ignored = load_ignored_paths()
