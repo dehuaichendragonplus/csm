@@ -127,18 +127,51 @@
       .csm-step-no { flex: 0 0 26px; height: 26px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; background: rgba(148,163,184,.18); color: var(--ink-2, #cbd5e1); }
       .csm-step-no.ok { background: rgba(16,185,129,.2); color: #34d399; }
       .csm-step-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
-      .csm-sec-title { font-size: 12px; font-weight: 600; color: var(--ink-2, #9aa5b5); letter-spacing: .04em; margin: 2px 2px 0; }
-      .csm-two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
+      .csm-sec-title { font-size: 12px; font-weight: 600; color: var(--ink-2, #9aa5b5); letter-spacing: .04em; margin: 8px 2px 0; display: flex; align-items: center; gap: 6px; }
+      .csm-sec-title:first-child { margin-top: 0; }
+      .csm-sec-title::before { content: ''; width: 3px; height: 12px; border-radius: 2px; background: var(--accent, #38bdf8); opacity: .8; }
+      .csm-two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: stretch; }
       @media (max-width: 860px) { .csm-two { grid-template-columns: 1fr; } }
-      .csm-kv { display: grid; grid-template-columns: 96px 1fr; gap: 6px 12px; align-items: baseline; font-size: 12px; }
+      .csm-kv { display: grid; grid-template-columns: 96px 1fr; gap: 8px 12px; align-items: baseline; font-size: 12px; }
       .csm-kv > .k { color: var(--ink-2, #9aa5b5); }
-      .csm-chip { display: inline-block; font-size: 11px; padding: 2px 8px; margin: 0 6px 6px 0; border-radius: 6px; background: rgba(255,255,255,.06); color: var(--ink, #eef2f6); }
+      .csm-kv.wide { grid-template-columns: 144px 1fr; gap: 10px 14px; align-items: start; }
+      .csm-kv.wide > .k { line-height: 22px; }
+      @media (max-width: 680px) { .csm-kv.wide { grid-template-columns: 1fr; gap: 4px 0; } .csm-kv.wide > .k { margin-top: 6px; line-height: 1.4; } }
+      .csm-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+      .csm-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; line-height: 1.4; padding: 3px 8px; border-radius: 6px; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.06); color: var(--ink, #eef2f6); }
+      .csm-chip.muted { color: var(--ink-2, #9aa5b5); background: rgba(255,255,255,.03); }
+      .csm-chip-meta { color: var(--ink-2, #9aa5b5); font-variant-numeric: tabular-nums; }
+      .csm-wp-sec { padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--border, rgba(255,255,255,.08)); }
+      .csm-wp-sec:first-child { padding-top: 0; margin-top: 0; border-top: 0; }
+      .csm-wp-sec-hd { font-size: 11px; font-weight: 600; color: var(--ink-2, #9aa5b5); letter-spacing: .04em; margin-bottom: 8px; }
+      .csm-rule-list { display: flex; flex-direction: column; gap: 7px; font-size: 12px; line-height: 1.55; }
+      .csm-rule-row { display: grid; grid-template-columns: 64px 1fr; gap: 10px; align-items: baseline; }
+      .csm-rule-tag { font-size: 11px; font-weight: 500; text-align: center; padding: 1px 6px; border-radius: 5px; background: rgba(148,163,184,.14); color: var(--ink-2, #cbd5e1); white-space: nowrap; }
+      .csm-rule-tag.do { background: rgba(16,185,129,.14); color: #34d399; }
+      .csm-rule-tag.dont { background: rgba(245,158,11,.14); color: #fbbf24; }
+      .csm-rule-tag.role { background: rgba(56,189,248,.14); color: #7dd3fc; }
+      .csm-person-list { display: flex; flex-wrap: wrap; gap: 8px; }
+      .csm-person-card { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 5px 9px; border-radius: 8px; background: rgba(255,255,255,.035); border: 1px solid var(--border, rgba(255,255,255,.08)); font-size: 12px; }
+      .csm-person-role { font-size: 11px; color: var(--ink-2, #9aa5b5); }
+      .csm-person-proj { font-size: 11px; padding: 1px 6px; border-radius: 4px; background: rgba(56,189,248,.10); color: #7dd3fc; }
+      .csm-wp-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border, rgba(255,255,255,.08)); }
+      .csm-wp-footer-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+      .csm-review-bar { margin-top: 10px; padding: 9px 12px; border-radius: 8px; background: rgba(255,255,255,.035); border: 1px solid var(--border, rgba(255,255,255,.08)); font-size: 12px; line-height: 1.55; }
+      .csm-review-bar .k { color: var(--ink-2, #9aa5b5); font-size: 11px; margin-bottom: 3px; }
+      .csm-kpi-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
+      @media (max-width: 680px) { .csm-kpi-grid { grid-template-columns: 1fr; } }
+      .csm-kpi { padding: 10px 12px; border-radius: 8px; background: rgba(255,255,255,.03); border: 1px solid var(--border, rgba(255,255,255,.07)); }
+      .csm-kpi-label { font-size: 11px; color: var(--ink-2, #9aa5b5); }
+      .csm-kpi-val { font-size: 18px; font-weight: 600; color: var(--ink, #eef2f6); margin-top: 4px; font-variant-numeric: tabular-nums; line-height: 1.2; }
+      .csm-kpi-sub { font-size: 11px; color: var(--ink-2, #9aa5b5); margin-top: 2px; }
       .csm-proj { display: grid; grid-template-columns: 46px minmax(110px, 160px) 1fr; gap: 10px; align-items: baseline; padding: 7px 0; border-top: 1px solid var(--border, rgba(255,255,255,.08)); font-size: 12px; }
       .csm-proj:first-child { border-top: 0; }
       .csm-lv { font-size: 11px; text-align: center; padding: 1px 0; border-radius: 5px; background: rgba(148,163,184,.16); color: var(--ink-2, #cbd5e1); }
       .csm-lv.main { background: rgba(16,185,129,.16); color: #34d399; }
       .csm-lv.part { background: rgba(56,189,248,.16); color: #38bdf8; }
-      details.csm-fold > summary { cursor: pointer; color: var(--ink-2, #9aa5b5); font-size: 12px; list-style: none; padding: 4px 0; }
+      details.csm-fold { border-top: 1px solid var(--border, rgba(255,255,255,.06)); padding-top: 6px; margin-top: 6px; }
+      details.csm-fold > summary { cursor: pointer; color: var(--ink-2, #9aa5b5); font-size: 12px; list-style: none; padding: 3px 0; user-select: none; }
+      details.csm-fold > summary:hover { color: var(--ink, #eef2f6); }
       details.csm-fold > summary::before { content: '▸ '; }
       details.csm-fold[open] > summary::before { content: '▾ '; }
       .csm-wp-text { background: #05080d; color: #cbd5e1; font-size: 12px; line-height: 1.6; padding: 10px 12px; border-radius: 8px; max-height: 300px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
@@ -876,10 +909,12 @@
     return r || { ok: false };
   }
 
-  // 把画像文本拆成「项目分工」和「其他信息」两块，便于阅读；解析不了的行原样保留
+  // 把画像文本拆成「项目分工 / 职责与边界 / 数据概览 / 相关人物」四个清晰区块，便于阅读；解析不了的行原样保留
   function renderWpStructured(text) {
     const LV = { '主力': 'main', '参与': 'part', '偶尔': '' };
-    const projRows = [], kv = [], raw = [];
+    const dutyOrder = ['工种', '常规', '不做'];
+    const statKeys = ['近2年提交', '本机有仓库但无我提交', '本机有仓库但无提交', '已确认需求数', '常给我派活'];
+    const projRows = [], rules = [], duties = [], stats = [], people = [], other = [], raw = [];
     String(text || '').split('\n').forEach(line => {
       const t = line.trim();
       if (!t) return;
@@ -889,17 +924,73 @@
       if (k in LV) {
         if (v.includes('|')) { const [n, ...rest] = v.split('|'); projRows.push({ k, name: n.trim(), desc: rest.join('|').trim() }); }
         else v.split(/[、,，]/).map(x => x.trim()).filter(Boolean).forEach(n => projRows.push({ k, name: n, desc: '' }));
-      } else kv.push({ k, v });
+      } else if (k === '分工原则') {
+        const sm = v.match(/^(主动接|不接)[：:]\s*(.+)$/);
+        if (sm) rules.push({ tag: sm[1], cls: sm[1] === '主动接' ? 'do' : 'dont', text: sm[2].trim() });
+        else rules.push({ tag: '原则', cls: '', text: v });
+      } else if (dutyOrder.includes(k)) {
+        duties.push({ k, v });
+      } else if (k === '人物') {
+        const parts = v.split(/[|｜]/).map(s => s.trim()).filter(Boolean);
+        if (parts.length >= 2) {
+          people.push({ name: parts[0], role: parts[1], projs: parts.slice(2).join('、').split(/[、,，]/).map(s => s.trim()).filter(Boolean) });
+        } else {
+          people.push({ name: v, role: '', projs: [] });
+        }
+      } else if (statKeys.some(c => k.startsWith(c))) {
+        stats.push({ k, v });
+      } else {
+        other.push({ k, v });
+      }
     });
-    const projHtml = projRows.length ? `<div>${projRows.map(r => `<div class="csm-proj"><span class="csm-lv ${LV[r.k]}">${esc(r.k)}</span><strong>${esc(r.name)}</strong><span class="csm-muted">${esc(r.desc)}</span></div>`).join('')}</div>` : '';
-    const chipKeys = ['近2年提交', '本机有仓库但无提交', '已确认需求数', '常给我派活', '人物'];
-    const kvHtml = kv.length ? `<div class="csm-kv" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border,rgba(255,255,255,.08))">${kv.map(x => {
-      const isChip = chipKeys.some(c => x.k.startsWith(c)) && /[、]/.test(x.v);
-      const body = isChip ? x.v.split('、').map(c => `<span class="csm-chip">${esc(c.trim())}</span>`).join('') : esc(x.v);
-      return `<div class="k">${esc(x.k)}</div><div>${body}</div>`;
-    }).join('')}</div>` : '';
-    const rawHtml = raw.length ? `<div class="csm-muted" style="margin-top:10px;white-space:pre-wrap">${esc(raw.join('\n'))}</div>` : '';
-    return projHtml + kvHtml + rawHtml;
+
+    const parts = [];
+    if (projRows.length) {
+      parts.push(`<div class="csm-wp-sec"><div class="csm-wp-sec-hd">项目分工</div><div>${projRows.map(r => `<div class="csm-proj"><span class="csm-lv ${LV[r.k]}">${esc(r.k)}</span><strong>${esc(r.name)}</strong><span class="csm-muted">${esc(r.desc)}</span></div>`).join('')}</div></div>`);
+    }
+
+    const dutyRows = [];
+    duties.sort((a, b) => dutyOrder.indexOf(a.k) - dutyOrder.indexOf(b.k));
+    duties.forEach(d => {
+      if (d.k === '工种') dutyRows.push({ tag: '工种', cls: 'role', text: d.v });
+      else if (d.k === '常规') dutyRows.push({ tag: '常规', cls: '', text: d.v });
+      else if (d.k === '不做') {
+        const dup = rules.some(r => r.tag === '不接' && r.text === d.v);
+        if (!dup) dutyRows.push({ tag: '不做', cls: 'dont', text: d.v });
+      }
+    });
+    const combinedRules = [...dutyRows, ...rules];
+    if (combinedRules.length) {
+      parts.push(`<div class="csm-wp-sec"><div class="csm-wp-sec-hd">职责与边界</div><div class="csm-rule-list">${combinedRules.map(r => `<div class="csm-rule-row"><span class="csm-rule-tag ${r.cls}">${esc(r.tag)}</span><span>${esc(r.text)}</span></div>`).join('')}</div></div>`);
+    }
+
+    const formatStatVal = (k, v) => {
+      const items = v.split('、').map(c => c.trim()).filter(Boolean);
+      const isIdle = k.startsWith('本机有仓库但无');
+      if (items.length <= 1 && !k.startsWith('近2年提交') && !k.startsWith('已确认需求数') && !isIdle) {
+        return esc(v);
+      }
+      return `<div class="csm-chips">${items.map(item => {
+        if (k.startsWith('近2年提交') || k.startsWith('已确认需求数')) {
+          const sm = item.match(/^(\S+)\s+(.+)$/);
+          if (sm) return `<span class="csm-chip"><span>${esc(sm[1])}</span><span class="csm-chip-meta">${esc(sm[2])}</span></span>`;
+        }
+        return `<span class="csm-chip${isIdle ? ' muted' : ''}">${esc(item)}</span>`;
+      }).join('')}</div>`;
+    };
+    const kvRows = [...stats, ...other];
+    if (kvRows.length) {
+      parts.push(`<div class="csm-wp-sec"><div class="csm-wp-sec-hd">数据概览</div><div class="csm-kv wide">${kvRows.map(x => `<div class="k">${esc(x.k)}</div><div>${formatStatVal(x.k, x.v)}</div>`).join('')}</div></div>`);
+    }
+
+    if (people.length) {
+      parts.push(`<div class="csm-wp-sec"><div class="csm-wp-sec-hd">相关人物</div><div class="csm-person-list">${people.map(p => `<div class="csm-person-card"><strong>${esc(p.name)}</strong>${p.role ? `<span class="csm-person-role">${esc(p.role)}</span>` : ''}${p.projs.map(pr => `<span class="csm-person-proj">${esc(pr)}</span>`).join('')}</div>`).join('')}</div></div>`);
+    }
+
+    if (raw.length) {
+      parts.push(`<div class="csm-wp-sec"><div class="csm-muted" style="white-space:pre-wrap">${esc(raw.join('\n'))}</div></div>`);
+    }
+    return parts.join('');
   }
 
   // 工作画像卡片：生成 / 查看 / 补充纠正 / 确认（首次引导第 3 步与「项目与身份」页共用）
@@ -929,11 +1020,13 @@
           <div class="csm-muted" style="margin:2px 0 6px">一行一条，例如：MergeTM2 也归我负责；JigsawPuzzle1 已不归我</div>
           <textarea class="csm-textarea" id="csm-wp-notes" style="min-height:64px">${esc(st.notes || '')}</textarea>
         </details>
-        <div class="csm-row" style="margin-top:8px;justify-content:flex-end">
-          <button class="csm-btn" id="csm-wp-save" ${hasText ? '' : 'disabled'}>保存补充并刷新画像</button>
-          <button class="csm-btn primary" id="csm-wp-confirm" ${hasText && !st.building ? '' : 'disabled'}>${st.confirmed_at ? '重新确认' : '确认画像，开启 AI 研判'}</button>
+        <div class="csm-wp-footer">
+          <div class="csm-muted" id="csm-wp-msg"></div>
+          <div class="csm-wp-footer-actions">
+            <button class="csm-btn" id="csm-wp-save" ${hasText ? '' : 'disabled'}>保存补充并刷新画像</button>
+            <button class="csm-btn primary" id="csm-wp-confirm" ${hasText && !st.building ? '' : 'disabled'}>${st.confirmed_at ? '重新确认' : '确认画像，开启 AI 研判'}</button>
+          </div>
         </div>
-        <div class="csm-muted" id="csm-wp-msg" style="margin-top:6px"></div>
       </div>`;
     const msg = t => { box.querySelector('#csm-wp-msg').textContent = t || ''; };
     const notes = () => box.querySelector('#csm-wp-notes').value;
@@ -974,17 +1067,33 @@
     const mods = Object.values(L.modules || {});
     const rules = L.rules || [];
     const ruleSig = sig => { const p = String(sig).split('|'); return `${esc(p[0])} · ${esc(p[1] || '')}：「${esc(p.slice(2).join('|'))}」`; };
+    const totalTerms = mods.reduce((a, m) => a + (m.terms || 0), 0);
     box.innerHTML = `
       <div class="csm-card">
         <div class="csm-row"><strong>越用越聪明</strong><span class="csm-muted">${L.updated_at ? '更新于 ' + esc(L.updated_at) : '尚未学习'}</span></div>
         <div class="csm-muted" style="margin-top:6px">全部在本机计算、不消耗 token：从你的回复、认领/否决、自动执行、处理结果里学习，研判时逐条附上「模块线索」和「相似先例」。</div>
-        <div class="csm-grid" style="margin-top:10px">
-          <div><div class="csm-muted">研判复盘</div><div style="font-size:12px">${esc(rv.text || '数据积累中')}</div></div>
-          <div><div class="csm-muted">已学到的判定先例</div><div>${L.labels || 0} 条（其中自动发现 ${L.implicit || 0} 条）</div></div>
-          <div><div class="csm-muted">处理结果回流</div><div>${L.outcomes || 0} 条需求已关联到提交</div></div>
-          <div><div class="csm-muted">模块归属索引</div><div>${mods.length} 个仓库 · ${mods.reduce((a, m) => a + (m.terms || 0), 0)} 个模块词</div></div>
+        <div class="csm-review-bar">
+          <div class="k">研判复盘</div>
+          <div>${esc(rv.text || '数据积累中')}</div>
         </div>
-        ${L.people_line ? `<div class="csm-muted" style="margin-top:8px">人物：${esc(L.people_line)}</div>` : ''}
+        <div class="csm-kpi-grid">
+          <div class="csm-kpi">
+            <div class="csm-kpi-label">已学到的判定先例</div>
+            <div class="csm-kpi-val">${L.labels || 0}</div>
+            <div class="csm-kpi-sub">条（其中自动发现 ${L.implicit || 0} 条）</div>
+          </div>
+          <div class="csm-kpi">
+            <div class="csm-kpi-label">处理结果回流</div>
+            <div class="csm-kpi-val">${L.outcomes || 0}</div>
+            <div class="csm-kpi-sub">条需求已关联到提交</div>
+          </div>
+          <div class="csm-kpi">
+            <div class="csm-kpi-label">模块归属索引</div>
+            <div class="csm-kpi-val">${mods.length}</div>
+            <div class="csm-kpi-sub">个仓库 · ${totalTerms} 个模块词</div>
+          </div>
+        </div>
+        ${L.people_line ? `<div class="csm-muted" style="margin-top:10px">人物：${esc(L.people_line)}</div>` : ''}
         <details class="csm-fold" style="margin-top:10px"><summary><strong>学到的跳过规则（${rules.filter(r => !r.disabled && !r.stale).length} 条生效）</strong></summary>
           <div class="csm-muted" style="margin:2px 0 6px">同群同人同模板的消息连续 ${6} 次以上都不是你的，就直接判掉、不再花 token。你认领过一次就自动失效，也可以手动撤销。</div>
           ${rules.length ? rules.slice(0, 20).map(r => `<div class="csm-repo-line"><span class="csm-muted" style="flex:1">${ruleSig(r.sig)} · ${r.n} 次${r.stale ? ' · 已失效' : ''}</span>
@@ -1094,7 +1203,7 @@
         <div class="csm-card">
           <strong>常用别名 / 群内称呼</strong>
           <div class="csm-muted" style="margin:4px 0 8px">逗号分隔。用于精准匹配「@我 / 我答应的事 / 我的提交」，所有统计均仅限本人。</div>
-          ${(p.aliases || []).length ? `<div style="margin-bottom:8px">${(p.aliases || []).map(a => `<span class="csm-chip">${esc(a)}</span>`).join('')}</div>` : ''}
+          ${(p.aliases || []).length ? `<div class="csm-chips" style="margin-bottom:10px">${(p.aliases || []).map(a => `<span class="csm-chip">${esc(a)}</span>`).join('')}</div>` : ''}
           <div class="csm-row">
             <input class="csm-input" id="csm-id-aliases" value="${esc((p.aliases || []).join(', '))}" style="flex:1">
             <button class="csm-btn primary" id="csm-id-save">保存别名</button>
