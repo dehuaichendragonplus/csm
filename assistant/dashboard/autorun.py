@@ -1624,6 +1624,83 @@ def jira_resolve_issue(key, max_steps=3):
             "detail": f"流转：{path_txt}"}
 
 
+DOC_UNION_EXTS = (".md", ".markdown")
+DOC_ENTRY_ID_RE = re.compile(r"^\|\s*\**\s*([A-Z][A-Z0-9]{0,7}-\d+)\s*\**\s*\|", re.M)
+_DIFF3_HUNK_RE = re.compile(r"^<<<<<<< [^\n]*\n(.*?)^\|\|\|\|\|\|\| [^\n]*\n(.*?)^=======\n(.*?)^>>>>>>> [^\n]*\n",
+                            re.S | re.M)
+
+
+def _git_blob(repo, spec):
+    p = subprocess.run(["git", "show", spec], cwd=repo, capture_output=True, stdin=subprocess.DEVNULL)
+    return p.stdout if p.returncode == 0 else b""
+
+
+def _union_resolve_doc(repo, path):
+    """文档冲突：两边都只是在同一位置追加内容（冲突块里的基线为空）时两边都保留，主线在前。
+    改了同一段、或两边新增了同一个条目编号（如都用了 UI-129）则拒绝，返回 (是否解决, 说明)。"""
+    import tempfile
+    base, ours, theirs = (_git_blob(repo, f":{n}:{path}") for n in (1, 2, 3))
+    if not ours or not theirs:
+        return False, f"{path}：一侧删除了文件"
+    with tempfile.TemporaryDirectory() as d:
+        files = []
+        for name, blob in (("ours", ours), ("base", base), ("theirs", theirs)):
+            fp = os.path.join(d, name)
+            with open(fp, "wb") as f:
+                f.write(blob)
+            files.append(fp)
+        diff3 = subprocess.run(["git", "merge-file", "-p", "--diff3", *files],
+                               capture_output=True, stdin=subprocess.DEVNULL).stdout.decode("utf-8", "replace")
+        hunks = _DIFF3_HUNK_RE.findall(diff3)
+        if not hunks or "<<<<<<< " in _DIFF3_HUNK_RE.sub("", diff3):
+            return False, f"{path}：冲突块格式无法识别"
+        if any(b.strip() for _, b, _ in hunks):
+            return False, f"{path}：两边改了同一段内容，需要人工合并"
+        b_ids = set(DOC_ENTRY_ID_RE.findall(base.decode("utf-8", "replace")))
+        o_ids = set(DOC_ENTRY_ID_RE.findall(ours.decode("utf-8", "replace"))) - b_ids
+        t_ids = set(DOC_ENTRY_ID_RE.findall(theirs.decode("utf-8", "replace"))) - b_ids
+        clash = sorted(o_ids & t_ids)
+        if clash:
+            return False, f"{path}：主线和任务分支都新增了编号 {'、'.join(clash)}，需要改编号后再合并"
+        merged = subprocess.run(["git", "merge-file", "-p", "--union", *files],
+                                capture_output=True, stdin=subprocess.DEVNULL).stdout
+    with open(os.path.join(repo, path), "wb") as f:
+        f.write(merged)
+    ok, out = git(["add", "--", path], repo)
+    return ok, path if ok else out
+
+
+def merge_task_branch(repo, branch, message):
+    """把任务分支合并进主仓库当前分支：能快进就快进；否则普通合并；
+    冲突只出在文档、且都是两边追加时自动两边保留；其余冲突回滚并返回 (False, 原因)。"""
+    ok, out = git(["merge", "--ff-only", branch], repo)
+    if ok:
+        return True, out
+    ok, out = git(["merge", "--no-ff", "-m", message, branch], repo)
+    if ok:
+        return True, out
+    _, names = git(["diff", "--name-only", "--diff-filter=U", "-z"], repo)
+    conflicted = [n for n in names.split("\0") if n]
+    if not conflicted:
+        git(["merge", "--abort"], repo)
+        return False, out
+    if any(not n.lower().endswith(DOC_UNION_EXTS) for n in conflicted):
+        git(["merge", "--abort"], repo)
+        return False, out
+    resolved = []
+    for n in conflicted:
+        r_ok, why = _union_resolve_doc(repo, n)
+        if not r_ok:
+            git(["merge", "--abort"], repo)
+            return False, f"{out}\n{why}"
+        resolved.append(n)
+    ok, c_out = git(["commit", "--no-edit"], repo)
+    if not ok:
+        git(["merge", "--abort"], repo)
+        return False, f"{out}\n提交合并失败：{c_out}"
+    return True, f"文档冲突已自动两边保留：{'、'.join(resolved)}\n{c_out}"
+
+
 def apply(tid, actions, reply_text=None, jira_text=None, auto=False):
     """按顺序执行 merge → push → jira → reply；任一步失败即停止"""
     with lock:
@@ -1651,12 +1728,9 @@ def apply(tid, actions, reply_text=None, jira_text=None, auto=False):
                 ok, cur = git(["rev-parse", "--abbrev-ref", "HEAD"], repo)
                 if cur != base:
                     raise RuntimeError(f"主仓库当前在 {cur}，不是任务基线分支 {base}，请先切回再合并")
-                ok, out = git(["merge", "--ff-only", t["branch"]], repo)
+                ok, out = merge_task_branch(repo, t["branch"], f"合并 Claude 自主任务：{t['title'][:50]}")
                 if not ok:
-                    ok, out = git(["merge", "--no-ff", "-m", f"合并 Claude 自主任务：{t['title'][:50]}", t["branch"]], repo)
-                    if not ok:
-                        git(["merge", "--abort"], repo)
-                        raise RuntimeError("合并失败（已回滚）：" + out[-400:])
+                    raise RuntimeError("合并失败（已回滚）：" + out[-400:])
                 ledger(tid, "merge", True, out[-200:])
             elif a == "push" and t["source"] in ("build", "res"):
                 rb = t["meta"]["remote_branch"]
