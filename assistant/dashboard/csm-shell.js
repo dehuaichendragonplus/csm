@@ -127,6 +127,20 @@
       .csm-step-no { flex: 0 0 26px; height: 26px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; background: rgba(148,163,184,.18); color: var(--ink-2, #cbd5e1); }
       .csm-step-no.ok { background: rgba(16,185,129,.2); color: #34d399; }
       .csm-step-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+      .csm-sec-title { font-size: 12px; font-weight: 600; color: var(--ink-2, #9aa5b5); letter-spacing: .04em; margin: 2px 2px 0; }
+      .csm-two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
+      @media (max-width: 860px) { .csm-two { grid-template-columns: 1fr; } }
+      .csm-kv { display: grid; grid-template-columns: 96px 1fr; gap: 6px 12px; align-items: baseline; font-size: 12px; }
+      .csm-kv > .k { color: var(--ink-2, #9aa5b5); }
+      .csm-chip { display: inline-block; font-size: 11px; padding: 2px 8px; margin: 0 6px 6px 0; border-radius: 6px; background: rgba(255,255,255,.06); color: var(--ink, #eef2f6); }
+      .csm-proj { display: grid; grid-template-columns: 46px minmax(110px, 160px) 1fr; gap: 10px; align-items: baseline; padding: 7px 0; border-top: 1px solid var(--border, rgba(255,255,255,.08)); font-size: 12px; }
+      .csm-proj:first-child { border-top: 0; }
+      .csm-lv { font-size: 11px; text-align: center; padding: 1px 0; border-radius: 5px; background: rgba(148,163,184,.16); color: var(--ink-2, #cbd5e1); }
+      .csm-lv.main { background: rgba(16,185,129,.16); color: #34d399; }
+      .csm-lv.part { background: rgba(56,189,248,.16); color: #38bdf8; }
+      details.csm-fold > summary { cursor: pointer; color: var(--ink-2, #9aa5b5); font-size: 12px; list-style: none; padding: 4px 0; }
+      details.csm-fold > summary::before { content: '▸ '; }
+      details.csm-fold[open] > summary::before { content: '▾ '; }
       .csm-wp-text { background: #05080d; color: #cbd5e1; font-size: 12px; line-height: 1.6; padding: 10px 12px; border-radius: 8px; max-height: 300px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
       .csm-textarea { width: 100%; min-height: 64px; resize: vertical; box-sizing: border-box; background: var(--bg, #0a0d12); color: var(--ink, #eef2f6); border: 1px solid var(--border-strong, rgba(255,255,255,.16)); border-radius: 6px; padding: 6px 8px; font-size: 12px; font-family: inherit; }
       .csm-card-pulse { border-color: var(--accent, #38bdf8) !important; box-shadow: 0 0 0 2px rgba(56,189,248,.35); transition: box-shadow .3s ease, border-color .3s ease; }
@@ -808,12 +822,15 @@
 
   async function renderIdentityHub(bd) {
     bd.innerHTML = `
+      <div class="csm-sec-title">我是谁</div>
+      <div class="csm-stack" id="csm-hub-identity"></div>
+      <div class="csm-sec-title">我负责什么</div>
       <div class="csm-stack" id="csm-hub-profile"></div>
-      <div class="csm-stack" id="csm-hub-learning"></div>
-      <div class="csm-stack" id="csm-hub-identity"></div>`;
+      <div class="csm-sec-title">助手学到了什么</div>
+      <div class="csm-stack" id="csm-hub-learning"></div>`;
+    await renderIdentity(bd.querySelector('#csm-hub-identity'));
     await renderWorkProfile(bd.querySelector('#csm-hub-profile'));
     await renderLearning(bd.querySelector('#csm-hub-learning'));
-    await renderIdentity(bd.querySelector('#csm-hub-identity'));
   }
 
   async function renderProjectsHub(bd, opts = {}) {
@@ -859,6 +876,32 @@
     return r || { ok: false };
   }
 
+  // 把画像文本拆成「项目分工」和「其他信息」两块，便于阅读；解析不了的行原样保留
+  function renderWpStructured(text) {
+    const LV = { '主力': 'main', '参与': 'part', '偶尔': '' };
+    const projRows = [], kv = [], raw = [];
+    String(text || '').split('\n').forEach(line => {
+      const t = line.trim();
+      if (!t) return;
+      const m = t.match(/^([^：:|]{1,14})[：:]\s*(.+)$/);
+      if (!m) { raw.push(t); return; }
+      const k = m[1].trim(), v = m[2].trim();
+      if (k in LV) {
+        if (v.includes('|')) { const [n, ...rest] = v.split('|'); projRows.push({ k, name: n.trim(), desc: rest.join('|').trim() }); }
+        else v.split(/[、,，]/).map(x => x.trim()).filter(Boolean).forEach(n => projRows.push({ k, name: n, desc: '' }));
+      } else kv.push({ k, v });
+    });
+    const projHtml = projRows.length ? `<div>${projRows.map(r => `<div class="csm-proj"><span class="csm-lv ${LV[r.k]}">${esc(r.k)}</span><strong>${esc(r.name)}</strong><span class="csm-muted">${esc(r.desc)}</span></div>`).join('')}</div>` : '';
+    const chipKeys = ['近2年提交', '本机有仓库但无提交', '已确认需求数', '常给我派活', '人物'];
+    const kvHtml = kv.length ? `<div class="csm-kv" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border,rgba(255,255,255,.08))">${kv.map(x => {
+      const isChip = chipKeys.some(c => x.k.startsWith(c)) && /[、]/.test(x.v);
+      const body = isChip ? x.v.split('、').map(c => `<span class="csm-chip">${esc(c.trim())}</span>`).join('') : esc(x.v);
+      return `<div class="k">${esc(x.k)}</div><div>${body}</div>`;
+    }).join('')}</div>` : '';
+    const rawHtml = raw.length ? `<div class="csm-muted" style="margin-top:10px;white-space:pre-wrap">${esc(raw.join('\n'))}</div>` : '';
+    return projHtml + kvHtml + rawHtml;
+  }
+
   // 工作画像卡片：生成 / 查看 / 补充纠正 / 确认（首次引导第 3 步与「项目与身份」页共用）
   async function renderWorkProfile(box, opts = {}) {
     stopWpPoll();
@@ -869,21 +912,23 @@
     box.innerHTML = `
       <div class="csm-card">
         <div class="csm-row">
-          <strong>${opts.onboarding ? '' : '我的工作画像'}</strong>
-          <span class="csm-badge ${st.confirmed_at ? 'ok' : 'warn'}">${st.confirmed_at ? '已确认 · AI 研判已开启' : '未确认 · AI 研判未开启'}</span>
+          <strong>${opts.onboarding ? '工作画像' : '我的工作画像'}</strong>
+          <div style="display:flex;gap:8px;align-items:center">
+            <span class="csm-badge ${st.confirmed_at ? 'ok' : 'warn'}">${st.confirmed_at ? '已确认 · AI 研判已开启' : '未确认 · AI 研判未开启'}</span>
+            <button class="csm-btn ${hasText ? '' : 'primary'}" id="csm-wp-gen" ${claudeOk && !st.building ? '' : 'disabled'}>${st.building ? '生成中…' : (hasText ? '重新生成' : '生成工作画像')}</button>
+          </div>
         </div>
-        <div class="csm-muted" style="margin-top:6px">AI 读取本机 Claude 记忆与各仓库的长期提交，提炼出你负责的项目、工种和分工，用来判断钉钉消息该不该你处理。画像会随工作持续积累：提交统计和你的纠正随时在本地更新；职责只在出现新项目或记忆积累较多时（至少间隔 3 天）才由 AI 重新提炼，以节省 token。个人项目不会纳入；所有数据只在本机读取，提炼时交给你本人的 Claude 账号处理。</div>
+        <div class="csm-muted" style="margin-top:6px" id="csm-wp-meta">${st.building ? '正在读取记忆与仓库并由 AI 提炼，约 1 分钟…' : (st.generated_at ? '生成于 ' + esc(st.generated_at) : '')}${st.confirmed_at ? ' · 确认于 ' + esc(st.confirmed_at) : ''}${st.distilled_at ? ` · 职责由 AI 提炼于 ${esc(st.distilled_at)}${st.distill_reason ? '（' + esc(st.distill_reason) + '）' : ''}` : ''}</div>
         ${!claudeOk ? '<div class="csm-auth-bar" style="margin:10px 0 0">⚠️ 需要先安装并登录 Claude（claude CLI）才能生成画像。</div>' : ''}
-        <div class="csm-row" style="margin-top:10px;justify-content:flex-start">
-          <button class="csm-btn ${hasText ? '' : 'primary'}" id="csm-wp-gen" ${claudeOk && !st.building ? '' : 'disabled'}>${st.building ? '生成中…' : (hasText ? '重新生成' : '生成工作画像')}</button>
-          <span class="csm-muted" id="csm-wp-meta">${st.building ? '正在读取记忆与仓库并由 AI 提炼，约 1 分钟…' : (st.generated_at ? '生成于 ' + esc(st.generated_at) : '')}${st.confirmed_at ? ' · 确认于 ' + esc(st.confirmed_at) : ''}${st.distilled_at ? ` · 职责由 AI 提炼于 ${esc(st.distilled_at)}${st.distill_reason ? '（' + esc(st.distill_reason) + '）' : ''}` : ''}</span>
-        </div>
-        ${hasText ? `<div class="csm-wp-text" style="margin-top:10px">${esc(st.text)}</div>` : ''}
+        ${hasText ? `<div style="margin-top:12px">${renderWpStructured(st.text)}</div>` : ''}
         ${st.error ? `<div class="csm-muted" style="color:#f87171;margin-top:6px">${esc(st.error)}</div>` : ''}
-        <div style="margin-top:10px">
-          <div class="csm-muted" style="margin-bottom:4px">补充或纠正（最高优先，一行一条），例如：MergeTM2 也归我负责；JigsawPuzzle1 已不归我</div>
-          <textarea class="csm-textarea" id="csm-wp-notes">${esc(st.notes || '')}</textarea>
-        </div>
+        <details class="csm-fold" style="margin-top:10px"><summary>这份画像是怎么来的</summary>
+          <div class="csm-muted" style="margin-top:4px">AI 读取本机 Claude 记忆与各仓库的长期提交，提炼出你负责的项目、工种和分工，用来判断钉钉消息该不该你处理。提交统计和你的纠正随时在本地更新；职责只在出现新项目或记忆积累较多时（至少间隔 3 天）才由 AI 重新提炼，以节省 token。个人项目不会纳入；所有数据只在本机读取，提炼时交给你本人的 Claude 账号处理。</div>
+        </details>
+        <details class="csm-fold" ${st.notes ? 'open' : ''}><summary>补充或纠正（最高优先）</summary>
+          <div class="csm-muted" style="margin:2px 0 6px">一行一条，例如：MergeTM2 也归我负责；JigsawPuzzle1 已不归我</div>
+          <textarea class="csm-textarea" id="csm-wp-notes" style="min-height:64px">${esc(st.notes || '')}</textarea>
+        </details>
         <div class="csm-row" style="margin-top:8px;justify-content:flex-end">
           <button class="csm-btn" id="csm-wp-save" ${hasText ? '' : 'disabled'}>保存补充并刷新画像</button>
           <button class="csm-btn primary" id="csm-wp-confirm" ${hasText && !st.building ? '' : 'disabled'}>${st.confirmed_at ? '重新确认' : '确认画像，开启 AI 研判'}</button>
@@ -940,11 +985,11 @@
           <div><div class="csm-muted">模块归属索引</div><div>${mods.length} 个仓库 · ${mods.reduce((a, m) => a + (m.terms || 0), 0)} 个模块词</div></div>
         </div>
         ${L.people_line ? `<div class="csm-muted" style="margin-top:8px">人物：${esc(L.people_line)}</div>` : ''}
-        <div style="margin-top:10px"><strong style="font-size:12px">学到的跳过规则（${rules.filter(r => !r.disabled && !r.stale).length} 条生效）</strong>
+        <details class="csm-fold" style="margin-top:10px"><summary><strong>学到的跳过规则（${rules.filter(r => !r.disabled && !r.stale).length} 条生效）</strong></summary>
           <div class="csm-muted" style="margin:2px 0 6px">同群同人同模板的消息连续 ${6} 次以上都不是你的，就直接判掉、不再花 token。你认领过一次就自动失效，也可以手动撤销。</div>
           ${rules.length ? rules.slice(0, 20).map(r => `<div class="csm-repo-line"><span class="csm-muted" style="flex:1">${ruleSig(r.sig)} · ${r.n} 次${r.stale ? ' · 已失效' : ''}</span>
             ${r.stale ? '' : `<button class="csm-btn${r.disabled ? '' : ' danger'}" data-sig="${esc(r.sig)}" data-act="${r.disabled ? 'enable_rule' : 'disable_rule'}">${r.disabled ? '恢复' : '撤销'}</button>`}</div>`).join('') : '<div class="csm-muted">暂无</div>'}
-        </div>
+        </details>
       </div>`;
     box.querySelectorAll('[data-sig]').forEach(b => {
       b.onclick = async () => {
@@ -1034,23 +1079,26 @@
     const res = await api('/api/identity');
     const p = res.profile || {};
     bd.innerHTML = `
-      <div class="csm-card">
-        <div class="csm-row"><strong>自动识别的个人身份</strong><button class="csm-btn primary" id="csm-id-refresh">重新识别</button></div>
-        <div class="csm-grid" style="margin-top:10px">
-          <div><div class="csm-muted">钉钉姓名</div><div>${esc(p.user_name || '未授权')}</div></div>
-          <div><div class="csm-muted">组织</div><div>${esc(p.corp_name || '-')}</div></div>
-          <div><div class="csm-muted">Git 用户名</div><div>${esc(p.git_name || '未检测到')}</div></div>
-          <div><div class="csm-muted">Git 邮箱</div><div>${esc(p.git_email || '-')}</div></div>
-          <div><div class="csm-muted">Jira 显示名</div><div>${esc(p.jira_display_name || '未配置')}</div></div>
-          <div><div class="csm-muted">自动推断工作画像</div><div><span class="csm-badge ro">${esc(p.inferred_profile || '待项目探索后生成')}</span></div></div>
+      <div class="csm-two">
+        <div class="csm-card">
+          <div class="csm-row"><strong>自动识别的身份</strong><button class="csm-btn" id="csm-id-refresh">重新识别</button></div>
+          <div class="csm-kv" style="margin-top:10px">
+            <div class="k">钉钉姓名</div><div>${esc(p.user_name || '未授权')}</div>
+            <div class="k">组织</div><div>${esc(p.corp_name || '-')}</div>
+            <div class="k">Git 用户名</div><div>${esc(p.git_name || '未检测到')}</div>
+            <div class="k">Git 邮箱</div><div>${esc(p.git_email || '-')}</div>
+            <div class="k">Jira 显示名</div><div>${esc(p.jira_display_name || '未配置')}</div>
+            <div class="k">工作画像</div><div><span class="csm-badge ro">${esc(p.inferred_profile || '待项目探索后生成')}</span></div>
+          </div>
         </div>
-      </div>
-      <div class="csm-card">
-        <strong>常用别名 / 群内称呼（逗号分隔）</strong>
-        <div class="csm-muted" style="margin:4px 0 8px">用于精准匹配「@我 / 我答应的事 / 我的提交」，所有统计均仅限本人。</div>
-        <div class="csm-row">
-          <input class="csm-input" id="csm-id-aliases" value="${esc((p.aliases || []).join(', '))}" style="flex:1">
-          <button class="csm-btn primary" id="csm-id-save">保存别名</button>
+        <div class="csm-card">
+          <strong>常用别名 / 群内称呼</strong>
+          <div class="csm-muted" style="margin:4px 0 8px">逗号分隔。用于精准匹配「@我 / 我答应的事 / 我的提交」，所有统计均仅限本人。</div>
+          ${(p.aliases || []).length ? `<div style="margin-bottom:8px">${(p.aliases || []).map(a => `<span class="csm-chip">${esc(a)}</span>`).join('')}</div>` : ''}
+          <div class="csm-row">
+            <input class="csm-input" id="csm-id-aliases" value="${esc((p.aliases || []).join(', '))}" style="flex:1">
+            <button class="csm-btn primary" id="csm-id-save">保存别名</button>
+          </div>
         </div>
       </div>`;
     bd.querySelector('#csm-id-refresh').onclick = async () => {
