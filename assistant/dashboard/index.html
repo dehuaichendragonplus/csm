@@ -432,9 +432,6 @@ pre.code {
       <button class="nav-item" type="button" id="nav-settings-btn" onclick="window.CSM_ASSISTANT_SHELL ? window.CSM_ASSISTANT_SHELL.openTab('auth') : openSettings()" title="设置">
         <span class="nav-ico">⚙</span><span class="nav-lbl">设置</span>
       </button>
-      <button class="nav-item" onclick="toggleTheme()" title="切换明暗主题">
-        <span class="nav-ico" id="themeIco">◐</span><span class="nav-lbl" id="themeLbl">切换亮色</span>
-      </button>
       <div class="rail-meta"><span id="syncClock" class="mono">--:--:--</span><span id="costPill" class="mono">$0.00</span></div>
     </div>
   </aside>
@@ -782,11 +779,11 @@ function toggleTheme() {
   const cur = document.documentElement.dataset.theme === "light" ? "dark" : "light";
   document.documentElement.dataset.theme = cur;
   localStorage.setItem("dd_theme", cur);
-  $("#themeLbl").textContent = cur === "light" ? "切换暗色" : "切换亮色";
+  const lbl = document.getElementById("csm-theme-cur");
+  if (lbl) lbl.textContent = cur === "light" ? "亮色" : "暗色";
 }
 if (localStorage.getItem("dd_theme") === "light") {
   document.documentElement.dataset.theme = "light";
-  $("#themeLbl").textContent = "切换暗色";
 }
 
 function switchView(v) {
@@ -2112,7 +2109,8 @@ function openPalette() {
     ...Object.entries(VIEW_TITLES).map(([k, v]) => ({ lbl: `切换视图：${v}`, act: () => switchView(k) })),
     { lbl: "打开设置：账号授权", act: () => window.CSM_ASSISTANT_SHELL?.openTab("auth") },
     { lbl: "打开设置：自动化规则", act: () => window.CSM_ASSISTANT_SHELL?.openTab("automation") },
-    { lbl: "打开设置：项目与身份", act: () => window.CSM_ASSISTANT_SHELL?.openTab("projects") },
+    { lbl: "打开设置：项目", act: () => window.CSM_ASSISTANT_SHELL?.openTab("projects") },
+    { lbl: "打开设置：身份", act: () => window.CSM_ASSISTANT_SHELL?.openTab("identity") },
     { lbl: "打开设置：桌面与外观", act: () => window.CSM_ASSISTANT_SHELL?.openTab("desktop") },
     { lbl: "打开设置：运行环境", act: () => window.CSM_ASSISTANT_SHELL?.openTab("env") },
     { lbl: "新建 AI 任务", act: () => openManualTask() },

@@ -1247,6 +1247,23 @@ class Handler(BaseHTTPRequestHandler):
                 "used_ai": ai_res["used_ai"],
                 "jenkins": jenkins.probe_permissions(),
             }, ensure_ascii=False))
+        if path_only == "/api/projects/autolink":
+            roots = body.get("roots") or [r["path"] for r in discovery.candidate_roots(body.get("csm_project_dirs") or [])]
+            roots = list(dict.fromkeys(list(roots) + [r for r in (CFG.get("repo_roots") or []) if r]))
+            with cfg_lock:
+                res = discovery.autolink_projects(
+                    CFG.get("projects") or [],
+                    roots,
+                    template_projects=DEFAULT_CONFIG.get("projects") or [],
+                    ignored_paths=load_ignored_paths(),
+                )
+                if res["linked"]:
+                    CFG["projects"] = res["projects"]
+                    save_projects_cfg()
+            out = self._projects_payload()
+            out["linked"] = res["linked"]
+            out["unmatched"] = res["unmatched"]
+            return self.send(200, json.dumps(out, ensure_ascii=False))
         if path_only == "/api/projects/discover/apply":
             ignored = load_ignored_paths()
             if isinstance(body.get("ignored_paths"), list):

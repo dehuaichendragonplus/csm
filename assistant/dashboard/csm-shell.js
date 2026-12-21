@@ -156,7 +156,8 @@
         <div class="csm-shell-tabs">
           <button class="csm-shell-tab active" data-tab="auth">账号授权</button>
           <button class="csm-shell-tab" data-tab="automation">自动化规则</button>
-          <button class="csm-shell-tab" data-tab="projects">项目与身份</button>
+          <button class="csm-shell-tab" data-tab="projects">项目</button>
+          <button class="csm-shell-tab" data-tab="identity">身份</button>
           <button class="csm-shell-tab" data-tab="desktop">桌面与外观</button>
           <button class="csm-shell-tab" data-tab="env">运行环境</button>
         </div>
@@ -271,7 +272,6 @@
     let targetTab = tab;
     const effOpts = { ...(opts || {}) };
     if (tab === 'setup') targetTab = (effOpts.focusCard === 'python') ? 'env' : 'auth';
-    else if (tab === 'identity') targetTab = 'projects';
     else if (tab === 'discover') { targetTab = 'projects'; effOpts.expandDiscover = true; }
 
     const ov = ensureShellOverlay();
@@ -295,6 +295,8 @@
       await renderAutomation(bd);
     } else if (targetTab === 'projects') {
       await renderProjectsHub(bd, effOpts);
+    } else if (targetTab === 'identity') {
+      await renderIdentityHub(bd);
     } else if (targetTab === 'desktop') {
       await renderDesktop(bd);
     } else if (targetTab === 'env') {
@@ -604,7 +606,16 @@
 
   async function renderDesktop(bd) {
     const widgetCfg = bridge && bridge.getWidgetSettings ? await bridge.getWidgetSettings().catch(() => null) : null;
+    const curTheme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
     bd.innerHTML = `
+      <div class="csm-card" id="csm-card-theme">
+        <div class="csm-row">
+          <strong>界面皮肤</strong>
+          <span class="csm-badge" id="csm-theme-cur">${curTheme === 'light' ? '亮色' : '暗色'}</span>
+        </div>
+        <div class="csm-muted" style="margin-top:6px">在亮色与暗色主题之间切换，选择会记住。</div>
+        <div class="csm-row" style="margin-top:10px;justify-content:flex-start"><button class="csm-btn" id="csm-theme-toggle">◐ 切换皮肤</button></div>
+      </div>
       <div class="csm-card" id="csm-card-widget">
         <div class="csm-row">
           <strong>桌面悬浮小部件（Windows / Mac 通用）</strong>
@@ -623,6 +634,7 @@
         <div class="csm-muted" style="margin-top:8px">开启「开机自启动」后，登录系统时会自动启动 CSM 并在桌面显示小部件（Windows / Mac 通用）。</div>
         ${!widgetCfg ? '<div class="csm-muted" style="margin-top:6px">请在 CSM 桌面客户端中调整桌面小部件设置。</div>' : ''}
       </div>`;
+    bd.querySelector('#csm-theme-toggle').onclick = () => { if (typeof toggleTheme === 'function') toggleTheme(); };
     const wEn = bd.querySelector('#csm-widget-enabled');
     const wTop = bd.querySelector('#csm-widget-top');
     const wAuto = bd.querySelector('#csm-widget-autostart');
@@ -794,11 +806,18 @@
     };
   }
 
-  async function renderProjectsHub(bd, opts = {}) {
+  async function renderIdentityHub(bd) {
     bd.innerHTML = `
       <div class="csm-stack" id="csm-hub-profile"></div>
       <div class="csm-stack" id="csm-hub-learning"></div>
-      <div class="csm-stack" id="csm-hub-identity"></div>
+      <div class="csm-stack" id="csm-hub-identity"></div>`;
+    await renderWorkProfile(bd.querySelector('#csm-hub-profile'));
+    await renderLearning(bd.querySelector('#csm-hub-learning'));
+    await renderIdentity(bd.querySelector('#csm-hub-identity'));
+  }
+
+  async function renderProjectsHub(bd, opts = {}) {
+    bd.innerHTML = `
       <div class="csm-card">
         <div class="csm-row">
           <strong>探索本机项目（全程只读）</strong>
@@ -807,16 +826,11 @@
         <div id="csm-hub-discover" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border,rgba(255,255,255,.08));display:${opts.expandDiscover ? 'flex' : 'none'};flex-direction:column;gap:10px"></div>
       </div>
       <div class="csm-stack" id="csm-hub-projects"></div>`;
-    const idBox = bd.querySelector('#csm-hub-identity');
     const projBox = bd.querySelector('#csm-hub-projects');
     const discBox = bd.querySelector('#csm-hub-discover');
     const togBtn = bd.querySelector('#csm-hub-toggle-disc');
-    await renderWorkProfile(bd.querySelector('#csm-hub-profile'));
-    await renderLearning(bd.querySelector('#csm-hub-learning'));
-    await renderIdentity(idBox);
     await renderProjects(projBox);
     const onApplied = async () => {
-      await renderIdentity(idBox);
       await renderProjects(projBox);
       discBox.style.display = 'none';
       togBtn.textContent = '✦ 展开探索本机项目';
@@ -1172,12 +1186,17 @@
     };
   }
 
+  let autolinkTried = false;
   async function renderProjects(bd) {
     projectsCache = await api('/api/projects');
     const projs = projectsCache.projects || [];
     bd.innerHTML = `
       <div class="csm-card">
         <div class="csm-row"><strong>新增项目</strong><span class="csm-muted">仅修改助手配置，删除项目或仓库绝不删除磁盘文件</span></div>
+        <div class="csm-row" style="margin-top:8px;justify-content:flex-start">
+          <button class="csm-btn" id="csm-autolink">⚡ 智能关联仓库</button>
+          <span class="csm-muted" id="csm-autolink-msg">按项目名 / 别名 / Jira Key / remote 地址，自动把本机仓库挂到对应项目（只读扫描）</span>
+        </div>
         <div class="csm-row" style="margin-top:8px;justify-content:flex-start">
           <input class="csm-input" id="csm-new-name" placeholder="项目名称">
           <input class="csm-input" id="csm-new-jira" placeholder="Jira Key（可选）" style="width:120px">
@@ -1204,6 +1223,37 @@
               <button class="csm-btn danger" data-del-repo="${pi}:${ri}">移除</button>
             </div>`).join('') || '<div class="csm-muted" style="margin-top:6px">暂未关联本地仓库</div>'}
         </div>`).join('')}`;
+
+    const runAutolink = async (silent) => {
+      const btn = bd.querySelector('#csm-autolink');
+      const msg = bd.querySelector('#csm-autolink-msg');
+      if (!btn) return;
+      btn.disabled = true;
+      msg.textContent = '正在扫描本机仓库并匹配项目…';
+      try {
+        const csmProjects = bridge && bridge.getCsmProjects ? await bridge.getCsmProjects().catch(() => []) : [];
+        const csmDirs = (csmProjects || []).map(p => p.dir || p.path || '').filter(Boolean);
+        const res = await api('/api/projects/autolink', { method: 'POST', body: { csm_project_dirs: csmDirs } });
+        const n = (res.linked || []).length;
+        if (n) {
+          await renderProjects(bd);
+          const m2 = bd.querySelector('#csm-autolink-msg');
+          if (m2) m2.textContent = `已自动关联 ${n} 个仓库：` + res.linked.map(x => `${x.project} ← ${String(x.path).split(/[\\/]/).pop()}`).join('；');
+        } else {
+          msg.textContent = silent ? '未发现可自动关联的新仓库，可展开「探索本机项目」手动添加' : '没有发现新的可关联仓库（已关联、已忽略或疑似备份的目录会被跳过）';
+          btn.disabled = false;
+        }
+      } catch (err) {
+        msg.textContent = `智能关联失败：${err.message}`;
+        btn.disabled = false;
+      }
+    };
+    bd.querySelector('#csm-autolink').onclick = () => runAutolink(false);
+    // 有项目还没关联仓库时，首次打开自动跑一次智能关联
+    if (!autolinkTried && projs.some(p => !(p.repos || []).length)) {
+      autolinkTried = true;
+      runAutolink(true);
+    }
 
     bd.querySelector('#csm-new-add').onclick = async () => {
       const name = bd.querySelector('#csm-new-name').value.trim();

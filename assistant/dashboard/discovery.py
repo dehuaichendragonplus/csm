@@ -199,14 +199,29 @@ def infer_repo_type(ext_counts: dict, markers: dict) -> tuple[str, list[str]]:
     return best_type, reasons
 
 
+def _norm_token(text: str) -> str:
+    return re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "", str(text or "").lower())
+
+
 def _match_template(folder_name: str, remote_url: str, template_projects: list[dict] | None) -> dict | None:
+    """按项目名/别名/Jira Key 匹配仓库；命中多个时取最长（最具体）的别名，避免 mx1 抢 mx11。"""
     blob = f"{folder_name} {remote_url}".lower()
+    blob_norm = _norm_token(blob)
+    best, best_len = None, 0
     for proj in template_projects or []:
         name = str(proj.get("name") or "")
-        aliases = [name.lower()] + [str(a).lower() for a in (proj.get("aliases") or []) if a]
-        if any(a and a in blob for a in aliases):
-            return proj
-    return None
+        cands = [name.lower()] + [str(a).lower() for a in (proj.get("aliases") or []) if a]
+        jira = str(proj.get("jira") or "").strip().lower()
+        if len(jira) >= 3:
+            cands.append(jira)
+        for a in cands:
+            if not a:
+                continue
+            an = _norm_token(a)
+            hit = a in blob or (len(an) >= 3 and an in blob_norm)
+            if hit and len(an) > best_len:
+                best, best_len = proj, len(an)
+    return best
 
 
 def _default_policy_for_type(repo_type: str, has_lfs: bool) -> dict:
@@ -492,3 +507,45 @@ def merge_discovered_projects(
                 "allow_auto_merge": bool(raw_r.get("allow_auto_merge") if raw_r.get("allow_auto_merge") is not None else policy["allow_auto_merge"]),
             })
     return out
+
+
+def autolink_projects(
+    projects: list[dict],
+    roots: list[str],
+    template_projects: list[dict] | None = None,
+    ignored_paths: list[str] | None = None,
+    max_depth: int = 3,
+) -> dict:
+    """智能关联：把本机扫描到的仓库按名称/别名/Jira Key/remote 自动挂到已配置项目上。
+
+    只读扫描；仅处理「已配置的项目」，不新建项目；跳过已关联、已忽略、疑似备份/归档的目录。
+    返回 {"projects": 合并后的项目列表, "linked": [{project, path, type}], "unmatched": [路径...]}。
+    """
+    configured = {str(p.get("name") or "").lower(): p for p in projects or []}
+    # 以已配置项目为准，并补上模板里同名项目的别名，提高命中率
+    tpl_alias = {str(t.get("name") or "").lower(): list(t.get("aliases") or []) for t in template_projects or []}
+    match_pool = []
+    for p in projects or []:
+        key = str(p.get("name") or "").lower()
+        aliases = list(dict.fromkeys(list(p.get("aliases") or []) + tpl_alias.get(key, [])))
+        match_pool.append({"name": p.get("name"), "jira": p.get("jira") or "", "aliases": aliases})
+    existing_paths = [r.get("path") for p in projects or [] for r in (p.get("repos") or []) if isinstance(r, dict) and r.get("path")]
+    groups = scan_projects(
+        roots,
+        template_projects=match_pool,
+        ignored_paths=ignored_paths,
+        existing_paths=existing_paths,
+        max_depth=max_depth,
+    )
+    selected, linked, unmatched = [], [], []
+    for g in groups:
+        repos = [r for r in g["repos"] if not r["is_stale_or_backup"] and not r["already_added"]]
+        if g["name"].lower() not in configured:
+            unmatched.extend(r["path"] for r in repos)
+            continue
+        if not repos:
+            continue
+        selected.append({"name": g["name"], "repos": repos})
+        linked.extend({"project": g["name"], "path": r["path"], "type": r["type"]} for r in repos)
+    merged = merge_discovered_projects(projects, selected, ignored_paths) if selected else projects
+    return {"projects": merged, "linked": linked, "unmatched": unmatched}
