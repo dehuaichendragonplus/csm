@@ -291,11 +291,12 @@ def update_settings(patch):
             elif k == "settle_min":
                 st[k] = max(0, min(240, int(v)))
             elif k in ("paused", "auto_req", "auto_jira", "auto_build", "auto_res"):
+                prev = bool(st.get(k))
                 st[k] = bool(v)
-                if k in ("auto_req", "auto_jira", "auto_build", "auto_res") and v:   # 打开自动派活时只认之后出现的新单
+                if k in ("auto_req", "auto_jira", "auto_build", "auto_res") and st[k] and not prev:   # 仅在从未开启切到开启时建立新基线
                     S["baseline"][k] = None
             elif k == "projects":
-                st[k] = [str(x) for x in v or []]
+                st[k] = list(dict.fromkeys(str(x).strip() for x in (v or []) if str(x).strip()))
             elif k == "max_parallel":
                 st[k] = max(1, min(3, int(v)))
             elif k in ("daily_budget",):
@@ -660,6 +661,8 @@ def start_task(tid):
                 t["context"] += build_commit_ctx(t)
             if t["source"] == "res":
                 res_bump(t, t["meta"]["res_target"], t["meta"].get("res_summary") or "")
+        if t.get("source") == "jira" and not t.get("jira_started_at"):
+            _try_jira_start(t, tid, reason="开工", allow_reopen=False)
         run_round(tid, build_prompt(t), None, "首次执行")
     except Exception as ex:
         with lock:
@@ -1187,6 +1190,8 @@ def feedback(tid, text, raw=False, label="打回修改"):
 
     def work():
         try:
+            if t.get("source") == "jira" and not raw:
+                _try_jira_start(t, tid, reason=label, allow_reopen=True)
             prompt = text if raw else (f"用户审核后打回，意见如下，请在当前 worktree 里接着改并提交：\n{text}\n\n"
                                        "规则不变，最后同样以 ```json 结论块结尾。")
             pend = None if raw else t.pop("pending_updates", None)
@@ -1387,7 +1392,7 @@ def redo(tid, text):
             hist = t.setdefault("applied_history", [])
             if t.get("applied"):
                 hist.append({"at": now(), "applied": t["applied"], "commits": t.get("commits")})
-            t.update(base_branch=base, base_sha=sha, applied={}, closed=None, error=None, compile_fixes=0)
+            t.update(base_branch=base, base_sha=sha, applied={}, jira_comment_at=None, jira_started_at=None, closed=None, error=None, compile_fixes=0)
             save()
         ledger(tid, "redo", True, f"{wt} ← {base}@{sha[:8]}：{text[:200]}")
         learn_from(t, "打回重做意见", text)
@@ -1400,6 +1405,8 @@ def redo(tid, text):
 
     def work():
         try:
+            if t.get("source") == "jira":
+                _try_jira_start(t, tid, reason="打回重做", allow_reopen=True)
             prompt = ("这个任务你之前已经完成，结果也已合并" + ("并推送" if pushed else "") + "进了主仓库。"
                       "现在用户复查后认为有问题，要求重做 / 修正。我已在原路径为你重建了 worktree（基于包含上次结果的最新代码，"
                       f"新分支 {br}）。\n用户的意见和新信息：\n{text}\n\n"
@@ -1418,6 +1425,15 @@ def redo(tid, text):
     return True, "已打回重做，Claude 正在原会话里接着改"
 
 
+JIRA_OPEN_STATUSES = {"开放", "open", "待办", "to do"}
+JIRA_REOPENED_STATUSES = {"重新打开", "reopened"}
+JIRA_STARTABLE_STATUSES = JIRA_OPEN_STATUSES | JIRA_REOPENED_STATUSES
+JIRA_IN_PROGRESS_STATUSES = {"处理中", "in progress"}
+JIRA_RESOLVED_STATUSES = {"已解决", "resolved"}
+JIRA_DONE_STATUSES = JIRA_RESOLVED_STATUSES | {"qa review", "已关闭", "closed", "done", "完成"}
+JIRA_BUG_TYPES = {"故障", "bug", "defect", "缺陷"}
+
+
 def jira_call(method, path, body=None):
     token = HOOKS["jira_token"]()
     req = urllib.request.Request(HOOKS["jira_base"] + path, method=method,
@@ -1427,6 +1443,185 @@ def jira_call(method, path, body=None):
     with urllib.request.urlopen(req, timeout=30) as r:
         raw = r.read()
         return json.loads(raw) if raw else {}
+
+
+def _jira_status_name(issue):
+    return (((issue or {}).get("fields") or {}).get("status") or {}).get("name") or ""
+
+
+def _jira_pick_transition(transitions, target_statuses, name_pattern, exclude_pattern=None):
+    """优先按目标状态名（to.name）精确匹配，其次按流转名正则匹配；绝不硬编码 transition id。"""
+    for tr in transitions or []:
+        to_name = ((tr.get("to") or {}).get("name") or "").strip().lower()
+        if to_name in target_statuses:
+            return tr
+    for tr in transitions or []:
+        name = (tr.get("name") or "").strip()
+        to_name = ((tr.get("to") or {}).get("name") or "").strip()
+        if exclude_pattern and (re.search(exclude_pattern, name, re.I) or re.search(exclude_pattern, to_name, re.I)):
+            continue
+        if re.search(name_pattern, name, re.I):
+            return tr
+    return None
+
+
+def _jira_transition_payload(tr, issue_type=""):
+    """按 transitions?expand=transitions.fields 只填必填且无默认值的字段。
+    BUB3/FOODF1/RM2 等工作流的「解决问题」没有 resolution 字段，多传会报错。"""
+    payload = {"transition": {"id": tr["id"]}}
+    fields = {}
+    missing = []
+    for fname, meta in (tr.get("fields") or {}).items():
+        if not isinstance(meta, dict) or not meta.get("required") or meta.get("hasDefaultValue"):
+            continue
+        if fname == "resolution":
+            allowed = meta.get("allowedValues") or []
+            is_bug = (issue_type or "").strip().lower() in JIRA_BUG_TYPES
+            prefer = ("已修复", "fixed", "10004") if is_bug else ("完成", "done", "10000")
+            picked = None
+            for want in prefer:
+                picked = next((a for a in allowed if str(a.get("name") or "").strip().lower() == want
+                               or str(a.get("id") or "") == want), None)
+                if picked:
+                    break
+            if picked:
+                fields["resolution"] = {"id": picked["id"]} if picked.get("id") else {"name": picked["name"]}
+            else:
+                names = "、".join(str(a.get("name") or a.get("id")) for a in allowed) or "无"
+                missing.append(f"resolution（可选：{names}）")
+        else:
+            missing.append(meta.get("name") or fname)
+    if missing:
+        raise RuntimeError(f"流转「{tr.get('name') or tr.get('id')}」缺少必填字段：{'、'.join(missing)}")
+    if fields:
+        payload["fields"] = fields
+    return payload
+
+
+def _try_jira_start(t, tid, reason="开工", allow_reopen=False):
+    """安全调用 jira_start_issue，失败只记账不阻塞任务执行。"""
+    if not HOOKS.get("jira_token") or not HOOKS.get("jira_base"):
+        return
+    try:
+        if not HOOKS["jira_token"]():
+            return
+        ok_js, js_msg = jira_start_issue(t["ref"], allow_reopen=allow_reopen)
+        if ok_js:
+            with lock:
+                t["jira_started_at"] = now()
+                save()
+        ledger(tid, "jira_start", ok_js, f"[{reason}] {js_msg}")
+    except Exception as ex:
+        ledger(tid, "jira_start", False, f"[{reason}] 流转处理中失败（不阻塞执行）：{ex}")
+
+
+def jira_start_issue(key, allow_reopen=False, max_steps=3):
+    """把工单流转到「处理中」并回查校验。
+    - 开放 / 重新打开：执行「开始任务」→「处理中」；
+    - 已是「处理中」：幂等返回 True；
+    - 已解决（仅 allow_reopen=True，如用户显式打回/重做）：先「重新打开」再「开始任务」→「处理中」；
+    - 其他状态（QA Review / 已关闭等）：不自动流转。"""
+    issue = jira_call("GET", f"/rest/api/2/issue/{key}?fields=status,issuetype")
+    orig = _jira_status_name(issue)
+    issue_type = ((issue.get("fields") or {}).get("issuetype") or {}).get("name") or ""
+    orig_low = orig.strip().lower()
+    if orig_low in JIRA_IN_PROGRESS_STATUSES:
+        return True, f"当前已是「{orig}」"
+    allowed_starts = JIRA_STARTABLE_STATUSES | (JIRA_RESOLVED_STATUSES if allow_reopen else set())
+    if orig_low not in allowed_starts:
+        return False, f"当前状态「{orig or '未知'}」，不自动流转为处理中"
+    cur = orig
+    steps = []
+    visited = set()
+    for _ in range(max_steps):
+        cur_low = cur.strip().lower()
+        if cur_low in visited:
+            break
+        visited.add(cur_low)
+        trs = jira_call("GET", f"/rest/api/2/issue/{key}/transitions?expand=transitions.fields").get("transitions") or []
+        tr = _jira_pick_transition(trs, JIRA_IN_PROGRESS_STATUSES, r"开始任务|开始处理|开始|Start\s*Progress|Start",
+                                   r"关闭|解决|重开|重新打开|Close|Resolve|Reopen")
+        if tr:
+            jira_call("POST", f"/rest/api/2/issue/{key}/transitions", _jira_transition_payload(tr, issue_type))
+            steps.append(tr.get("name") or "开始任务")
+            break
+        if allow_reopen and cur_low in JIRA_RESOLVED_STATUSES:
+            tr_reopen = _jira_pick_transition(trs, JIRA_REOPENED_STATUSES, r"重新打开|重开|Reopen",
+                                              r"关闭|解决|QA|Close|Resolve")
+            if not tr_reopen:
+                avail = "、".join(x.get("name") or "?" for x in trs) or "无"
+                return False, f"「{cur}」下未找到「重新打开」流转（可用：{avail}）"
+            jira_call("POST", f"/rest/api/2/issue/{key}/transitions", _jira_transition_payload(tr_reopen, issue_type))
+            steps.append(tr_reopen.get("name") or "重新打开")
+            issue = jira_call("GET", f"/rest/api/2/issue/{key}?fields=status,issuetype")
+            cur = _jira_status_name(issue)
+            if cur.strip().lower() in JIRA_IN_PROGRESS_STATUSES:
+                break
+            continue
+        avail = "、".join(x.get("name") or "?" for x in trs) or "无"
+        return False, f"「{cur}」下未找到「开始任务」流转（可用：{avail}）"
+    verified = jira_call("GET", f"/rest/api/2/issue/{key}?fields=status")
+    after = _jira_status_name(verified)
+    if after.strip().lower() not in JIRA_IN_PROGRESS_STATUSES:
+        return False, f"流转后状态仍为「{after or '未知'}」，未变为「处理中」（已执行：{' → '.join(steps) or '无'}）"
+    return True, f"流转：{' → '.join([orig] + steps + [after])}"
+
+
+def jira_resolve_issue(key, max_steps=3):
+    """参考 jira-dev：将工单流转到「已解决」并回查校验。
+    - 开放 / 重新打开：先「开始任务」→「处理中」，再「解决问题」→「已解决」；
+    - 处理中：直接「解决问题」→「已解决」；
+    - 已是已解决 / QA Review / 已关闭：不强行改状态。"""
+    issue = jira_call("GET", f"/rest/api/2/issue/{key}?fields=status,issuetype,assignee")
+    orig = _jira_status_name(issue)
+    issue_type = ((issue.get("fields") or {}).get("issuetype") or {}).get("name") or ""
+    assignee = (issue.get("fields") or {}).get("assignee") or {}
+    if orig.strip().lower() in JIRA_DONE_STATUSES:
+        return {"ok": True, "already": True, "from_status": orig, "to_status": orig, "steps": [],
+                "assignee_name": assignee.get("name") or assignee.get("key") or "",
+                "assignee_display": assignee.get("displayName") or assignee.get("name") or "",
+                "detail": f"当前已是「{orig}」，无需流转"}
+    cur = orig
+    steps = []
+    visited = set()
+    for _ in range(max_steps):
+        cur_low = cur.strip().lower()
+        if cur_low in visited:
+            break
+        visited.add(cur_low)
+        trs = jira_call("GET", f"/rest/api/2/issue/{key}/transitions?expand=transitions.fields").get("transitions") or []
+        tr = _jira_pick_transition(trs, JIRA_RESOLVED_STATUSES, r"已解决|解决问题|解决|Resolve",
+                                   r"重新打开|关闭|QA|Reopen|Close")
+        if tr:
+            jira_call("POST", f"/rest/api/2/issue/{key}/transitions", _jira_transition_payload(tr, issue_type))
+            steps.append(tr.get("name") or "解决问题")
+            break
+        if cur_low in JIRA_STARTABLE_STATUSES:
+            tr_start = _jira_pick_transition(trs, JIRA_IN_PROGRESS_STATUSES,
+                                             r"开始任务|开始处理|开始|Start\s*Progress|Start",
+                                             r"关闭|解决|重开|重新打开|Close|Resolve|Reopen")
+            if not tr_start:
+                avail = "、".join(x.get("name") or "?" for x in trs) or "无"
+                raise RuntimeError(f"当前状态「{cur or '未知'}」下没找到「已解决」或「开始任务」流转（可用：{avail}）")
+            jira_call("POST", f"/rest/api/2/issue/{key}/transitions", _jira_transition_payload(tr_start, issue_type))
+            steps.append(tr_start.get("name") or "开始任务")
+            issue = jira_call("GET", f"/rest/api/2/issue/{key}?fields=status,issuetype,assignee")
+            cur = _jira_status_name(issue)
+            if cur.strip().lower() in JIRA_RESOLVED_STATUSES:
+                break
+            continue
+        avail = "、".join(x.get("name") or "?" for x in trs) or "无"
+        raise RuntimeError(f"当前状态「{cur or '未知'}」下没找到「已解决」流转（可用：{avail}）")
+    verified = jira_call("GET", f"/rest/api/2/issue/{key}?fields=status,assignee")
+    after = _jira_status_name(verified)
+    v_assignee = (verified.get("fields") or {}).get("assignee") or {}
+    if after.strip().lower() not in JIRA_RESOLVED_STATUSES:
+        raise RuntimeError(f"流转后状态仍为「{after or '未知'}」，未变为「已解决」（已执行：{' → '.join(steps) or '无'}）")
+    path_txt = " → ".join([orig] + steps + [after]) if steps else after
+    return {"ok": True, "already": False, "from_status": orig, "to_status": after, "steps": steps,
+            "assignee_name": v_assignee.get("name") or v_assignee.get("key") or "",
+            "assignee_display": v_assignee.get("displayName") or v_assignee.get("name") or "",
+            "detail": f"流转：{path_txt}"}
 
 
 def apply(tid, actions, reply_text=None, jira_text=None, auto=False):
@@ -1492,18 +1687,27 @@ def apply(tid, actions, reply_text=None, jira_text=None, auto=False):
                 text = jira_text or final.get("jira_comment") or final.get("summary") or ""
                 if t.get("pushed_sha"):
                     text += f"\n\n分支 {base}，提交 {t['pushed_sha']}"
-                jira_call("POST", f"/rest/api/2/issue/{t['ref']}/comment", {"body": text})
-                trs = jira_call("GET", f"/rest/api/2/issue/{t['ref']}/transitions").get("transitions", [])
-                tr = next((x for x in trs if re.search(r"已解决|解决|Resolve", x.get("name", ""))), None)
-                if tr:
-                    jira_call("POST", f"/rest/api/2/issue/{t['ref']}/transitions", {"transition": {"id": tr["id"]}})
+                if not t.get("jira_comment_at"):
+                    if text.strip():
+                        jira_call("POST", f"/rest/api/2/issue/{t['ref']}/comment", {"body": text})
+                        with lock:
+                            t["jira_comment_at"] = now()
+                            save()
+                    c_note = "评论" if text.strip() else "跳过空评论"
+                else:
+                    c_note = "已评论（不重复发）"
+                res = jira_resolve_issue(t["ref"])
                 back = (t["meta"].get("reopen") or {}).get("assign_back")
-                if back:        # 返工：解决后指派回打回的人（和手工处理的习惯一致）
+                assign_note = ""
+                if back and res.get("assignee_name") != back:        # 返工：工作流未自动转回时才补指派回打回的人
                     try:
                         jira_call("PUT", f"/rest/api/2/issue/{t['ref']}/assignee", {"name": back})
+                        assign_note = f" + 指派回 {back}"
                     except Exception as ex:
                         ledger(tid, "jira_assign", False, f"指派回 {back} 失败：{ex}")
-                ledger(tid, "jira", True, f"评论 + {'流转 ' + tr['name'] if tr else '没找到「已解决」流转'}" + (f" + 指派回 {back}" if back else ""))
+                elif res.get("assignee_display"):
+                    assign_note = f"（经办人：{res['assignee_display']}）"
+                ledger(tid, "jira", True, f"{c_note} + {res['detail']}{assign_note}")
             elif a == "reply":
                 text = reply_text or final.get("reply_draft") or ""
                 if not text.strip():
@@ -1767,8 +1971,11 @@ def pick_builds(pool, allow):
     for k in new:
         b = pool[k][0]
         proj = b.get("project") or ""
-        if proj in allow:
-            create_build_task(b, proj, HOOKS["repo_path_of"](proj), auto=True)
+        if proj not in allow:
+            reason = "未配置白名单项目" if not allow else f"项目 {proj or '未识别'} 不在白名单"
+            ledger("-", "build_skip", True, f"{b.get('job') or k} #{b.get('number') or ''}（{reason}）")
+            continue
+        create_build_task(b, proj, HOOKS["repo_path_of"](proj), auto=True)
 
 
 def check_waiting(groups, builder):

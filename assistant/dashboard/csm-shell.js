@@ -141,6 +141,9 @@
       .csm-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; line-height: 1.4; padding: 3px 8px; border-radius: 6px; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.06); color: var(--ink, #eef2f6); }
       .csm-chip.muted { color: var(--ink-2, #9aa5b5); background: rgba(255,255,255,.03); }
       .csm-chip-meta { color: var(--ink-2, #9aa5b5); font-variant-numeric: tabular-nums; }
+      .csm-proj-pick { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 5px 10px; border-radius: 7px; border: 1px solid var(--border, rgba(255,255,255,.10)); background: rgba(255,255,255,.03); color: var(--ink, #eef2f6); cursor: pointer; user-select: none; }
+      .csm-proj-pick:has(input:checked) { border-color: rgba(56,189,248,.45); background: rgba(56,189,248,.12); color: #e0f2fe; }
+      .csm-proj-pick input { accent-color: #38bdf8; margin: 0; }
       .csm-wp-sec { padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--border, rgba(255,255,255,.08)); }
       .csm-wp-sec:first-child { padding-top: 0; margin-top: 0; border-top: 0; }
       .csm-wp-sec-hd { font-size: 11px; font-weight: 600; color: var(--ink-2, #9aa5b5); letter-spacing: .04em; margin-bottom: 8px; }
@@ -719,7 +722,22 @@
     const actionNames = (data.auto && data.auto.action_names) || {};
     const aiPurposes = (data.auto && data.auto.ai_purposes) || [];
     const aiCfg = Object.assign({}, st.model ? { task: st.model } : {}, st.ai_models || {});
-    const catMap = Array.isArray(window.CAT_MAP) ? window.CAT_MAP : [];
+    let projCandidates = Array.isArray(data.my_projects) ? data.my_projects.filter(Boolean) : [];
+    if (!projCandidates.length) {
+      const pdata = await api('/api/projects').catch(() => ({ projects: [] }));
+      projCandidates = (pdata.projects || []).map(p => p && p.name).filter(Boolean);
+    }
+    const savedProjs = Array.isArray(st.projects) ? st.projects.filter(Boolean) : [];
+    const savedProjSet = new Set(savedProjs);
+    const allProjs = Array.from(new Set([...projCandidates, ...savedProjs]));
+    const projChecks = allProjs.map(p => `
+      <label class="csm-proj-pick">
+        <input type="checkbox" class="csm-st-proj" value="${esc(p)}" ${savedProjSet.has(p) ? 'checked' : ''}>
+        <span>${esc(p)}</span>
+      </label>`).join('');
+    const catMap = Array.isArray(window.CAT_MAP)
+      ? window.CAT_MAP
+      : (typeof CAT_MAP !== 'undefined' && Array.isArray(CAT_MAP) ? CAT_MAP : []);
     const lvOpts = cur => ['L1', 'L2', 'L3'].map(l => `<option value="${l}" ${cur === l ? 'selected' : ''}>${l === 'L1' ? 'L1 自动' : l === 'L2' ? 'L2 确认' : 'L3 禁用'}</option>`).join('');
     const catRows = catMap.map(([k, sw, lbl]) => {
       const mode = !st[sw] ? 'off' : ((st.start_confirm || {})[k] ? 'confirm' : 'auto');
@@ -734,6 +752,21 @@
       <div class="csm-card">
         <strong>分类自主接单 & 开工确认</strong>
         <div style="margin-top:8px;display:flex;flex-direction:column;gap:4px">${catRows || '<div class="csm-muted">暂无可配置分类</div>'}</div>
+      </div>
+      <div class="csm-card">
+        <div class="csm-row">
+          <strong>自动派活项目白名单</strong>
+          <div style="display:flex;align-items:center;gap:6px">
+            <span class="csm-badge ${savedProjs.length ? 'ok' : 'warn'}" id="csm-st-proj-cnt">已选 ${savedProjs.length} / ${allProjs.length}</span>
+            <button type="button" class="csm-btn" id="csm-st-proj-all">全选</button>
+            <button type="button" class="csm-btn" id="csm-st-proj-none">清空</button>
+          </div>
+        </div>
+        <div class="csm-muted" style="margin-top:4px">仅勾选项目内的需求 / Jira / 构建失败自愈 / 资源接力 / QA 打回会自动派活（手动派活不受限）。</div>
+        <div class="csm-auth-bar" id="csm-st-proj-warn" style="margin:8px 0 0;${savedProjs.length ? 'display:none' : ''}">
+          <span>⚠ 当前白名单为空，所有自动接单（含构建失败自动开工与重触发）均不会生效。</span>
+        </div>
+        <div class="csm-chips" style="margin-top:10px">${projChecks || '<div class="csm-muted">暂无可选项目，请先在「项目」页添加。</div>'}</div>
       </div>
       <div class="csm-card">
         <strong>执行后动作授权</strong>
@@ -765,6 +798,26 @@
         <span class="csm-muted" id="csm-auto-msg" style="margin-right:auto"></span>
         <button class="csm-btn primary" id="csm-auto-save">保存自动化规则</button>
       </div>`;
+    const syncProjBadge = () => {
+      const boxes = Array.from(bd.querySelectorAll('.csm-st-proj'));
+      const n = boxes.filter(el => el.checked).length;
+      const badge = bd.querySelector('#csm-st-proj-cnt');
+      const warn = bd.querySelector('#csm-st-proj-warn');
+      if (badge) {
+        badge.textContent = `已选 ${n} / ${boxes.length}`;
+        badge.className = `csm-badge ${n ? 'ok' : 'warn'}`;
+      }
+      if (warn) warn.style.display = n ? 'none' : '';
+    };
+    bd.querySelectorAll('.csm-st-proj').forEach(el => { el.onchange = syncProjBadge; });
+    bd.querySelector('#csm-st-proj-all').onclick = () => {
+      bd.querySelectorAll('.csm-st-proj').forEach(el => { el.checked = true; });
+      syncProjBadge();
+    };
+    bd.querySelector('#csm-st-proj-none').onclick = () => {
+      bd.querySelectorAll('.csm-st-proj').forEach(el => { el.checked = false; });
+      syncProjBadge();
+    };
     bd.querySelector('#csm-auto-save').onclick = async () => {
       const btn = bd.querySelector('#csm-auto-save');
       const msg = bd.querySelector('#csm-auto-msg');
@@ -772,6 +825,9 @@
       msg.textContent = '正在保存…';
       try {
         const patch = { levels: {}, start_confirm: {}, daily_budget: Number(bd.querySelector('#csm-st-budget').value || 20) };
+        if (allProjs.length) {
+          patch.projects = Array.from(bd.querySelectorAll('.csm-st-proj:checked')).map(el => el.value);
+        }
         bd.querySelectorAll('.csm-st-cat').forEach(el => {
           const v = el.value;
           patch[el.dataset.sw] = v !== 'off';
