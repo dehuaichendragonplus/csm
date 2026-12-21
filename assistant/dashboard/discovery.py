@@ -186,6 +186,11 @@ def infer_repo_type(ext_counts: dict, markers: dict) -> tuple[str, list[str]]:
         scores["config"] += 5
         reasons.append("配置表目录特征")
 
+    # 整个引擎工程（Unity/Unreal）或含脚本的仓库，资源本来就在代码仓里，统一视为代码仓；
+    # 只有「没有任何脚本、也不是引擎工程」的纯资源/配置仓才归 art/level/config
+    if markers.get("unity") or markers.get("unreal") or scores["code"] > 0:
+        reasons.append("工程内含代码与资源，按代码仓处理")
+        return "code", reasons
     best_type = "code"
     best_score = -1
     for t in ("art", "level", "config", "code"):
