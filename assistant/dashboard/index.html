@@ -300,6 +300,22 @@ details.fold > summary {
 details.fold > summary::-webkit-details-marker { display: none; }
 details.fold > summary::before { content: "▸"; margin-right: 6px; font-size: 10px; color: var(--ink-3); }
 details.fold[open] > summary::before { content: "▾"; }
+.rel-group { border-top: 1px solid var(--border); }
+.rel-group > summary {
+  list-style: none; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 9px 14px; background: var(--surface-2); font-size: 12px; user-select: none;
+  transition: background .1s;
+}
+.rel-group > summary:hover { background: var(--surface-hover); }
+.rel-group > summary::-webkit-details-marker { display: none; }
+.rel-group-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.rel-group-left::before { content: "▸"; font-size: 10px; color: var(--ink-3); }
+.rel-group[open] > summary .rel-group-left::before { content: "▾"; }
+.rel-group-meta { font-size: 11px; color: var(--ink-3); display: flex; align-items: center; gap: 8px; flex: none; }
+.rel-group-body .row { padding-left: 28px; border-top: 1px solid var(--border); border-bottom: none; }
+.row-main.rel-item-row { display: grid; grid-template-columns: 82px minmax(0, 1fr); gap: 10px; align-items: baseline; }
+.rel-item-date { font-size: 11px; color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 680px) { .row-main.rel-item-row { grid-template-columns: 1fr; gap: 2px; } }
 
 /* Modal / Sheet */
 .backdrop {
@@ -1193,15 +1209,41 @@ function renderOverview() {
     <div class="row-meta"><span>等 ${esc(w.to)}</span><span class="mono">${shortTime(w.closed || w.when)}</span></div>
   </div></div>`).join("");
 
-  // Release reminders fold (scoped to configured projects)
-  const relRows = (D.releases || []).filter(g => isMyProj(g.project) && matchProj(g.project))
-    .flatMap(g => (g.action_items || []).map(it => ({ project: g.project, date: it.date || "", text: it.clean_text || it.text || "" })));
-  $("#relTodoPanel").hidden = !relRows.length;
-  $("#relTodoSum").textContent = `发版前待确认提醒（${relRows.length} 条，来自项目发版记忆）`;
-  $("#relTodoList").innerHTML = relRows.slice(0, 20).map(it => `<div class="row"><div class="row-main">
-    <div class="row-title"><span class="tag accent">${esc(it.project)}</span>${it.date ? `<span class="mono" style="font-size:11px;color:var(--ink-3)">${esc(it.date)}</span>` : ''}</div>
-    <div class="row-desc">${esc(it.text)}</div>
-  </div></div>`).join("");
+  // Release reminders fold (grouped by project, scoped to configured projects)
+  const relOpenMap = window._relOpenMap || (window._relOpenMap = {});
+  const relGroups = [];
+  const relByProj = new Map();
+  (D.releases || []).filter(g => isMyProj(g.project) && matchProj(g.project)).forEach(g => {
+    const items = (g.action_items || []).map(it => ({ date: it.date || "", text: it.clean_text || it.text || "" }));
+    if (!items.length) return;
+    if (!relByProj.has(g.project)) {
+      const grp = { project: g.project, items: [], latest: "" };
+      relByProj.set(g.project, grp);
+      relGroups.push(grp);
+    }
+    const grp = relByProj.get(g.project);
+    items.forEach(it => {
+      grp.items.push(it);
+      if (it.date && it.date > grp.latest) grp.latest = it.date;
+    });
+  });
+  relGroups.sort((a, b) => (b.latest || "").localeCompare(a.latest || "") || b.items.length - a.items.length);
+  const relTotal = relGroups.reduce((s, g) => s + g.items.length, 0);
+  $("#relTodoPanel").hidden = !relTotal;
+  $("#relTodoSum").textContent = `发版前待确认提醒（${relTotal} 条 · ${relGroups.length} 个项目，来自项目发版记忆）`;
+  $("#relTodoList").innerHTML = relGroups.map(g => {
+    const isOpen = (g.project in relOpenMap) ? !!relOpenMap[g.project] : (relGroups.length === 1);
+    return `<details class="rel-group"${isOpen ? ' open' : ''} data-rel-proj="${esc(g.project)}" ontoggle="window._relOpenMap[this.dataset.relProj]=this.open">
+      <summary>
+        <span class="rel-group-left"><span class="tag accent">${esc(g.project)}</span><span style="color:var(--ink-2);font-size:11.5px">${g.items.length} 条待确认</span></span>
+        <span class="rel-group-meta">${g.latest ? `<span class="mono">最新 ${esc(g.latest)}</span>` : ''}</span>
+      </summary>
+      <div class="rel-group-body">${g.items.map(it => `<div class="row"><div class="row-main rel-item-row">
+        ${it.date ? `<span class="mono rel-item-date">${esc(it.date)}</span>` : `<span class="rel-item-date"></span>`}
+        <div class="row-desc" style="flex:1">${esc(it.text)}</div>
+      </div></div>`).join("")}</div>
+    </details>`;
+  }).join("");
 }
 
 // ========== 2. ENGINE ==========
