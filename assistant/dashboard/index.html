@@ -188,6 +188,7 @@ a:hover { text-decoration: underline; }
 }
 .panel.alert { border-color: var(--red-bd); }
 .panel.warn { border-color: var(--amber-bd); }
+.panel.accent { border-color: var(--accent-bd); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent); }
 .panel-hd {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   padding: 10px 14px;
@@ -317,24 +318,75 @@ details.fold[open] > summary::before { content: "▾"; }
 .rel-item-date { font-size: 11px; color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
 @media (max-width: 680px) { .row-main.rel-item-row { grid-template-columns: 1fr; gap: 2px; } }
 .req-card {
-  display: flex; flex-direction: column; gap: 7px;
-  padding: 12px 14px;
+  position: relative;
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 13px 15px 12px 14px;
   border-bottom: 1px solid var(--border);
-  transition: background .1s;
+  border-left: 3px solid transparent;
+  transition: background .12s, border-color .12s;
 }
 .req-card:last-child { border-bottom: none; }
 .req-card:hover { background: var(--surface-hover); }
+.req-card.is-mine {
+  border-left-color: var(--accent);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent-bg) 82%, transparent) 0%, transparent 65%);
+}
+.req-card.is-mine:hover {
+  background: linear-gradient(90deg, var(--accent-bg) 0%, var(--surface-hover) 72%);
+}
+.req-card.is-ask {
+  border-left-color: var(--amber);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--amber-bg) 85%, transparent) 0%, transparent 65%);
+}
+.req-card.is-ask:hover {
+  background: linear-gradient(90deg, var(--amber-bg) 0%, var(--surface-hover) 72%);
+}
+.req-card.is-high {
+  border-left-color: var(--red);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--red-bg) 88%, transparent) 0%, transparent 68%);
+}
+.req-card.is-high:hover {
+  background: linear-gradient(90deg, var(--red-bg) 0%, var(--surface-hover) 74%);
+}
+.req-card.is-other { opacity: 0.72; }
+.req-card.is-other:hover { opacity: 1; }
 .req-card-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .req-card-tags { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .req-card-time { font-size: 11px; color: var(--ink-3); flex: none; font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: 6px; }
-.req-card-title { font-size: 13.5px; font-weight: 600; line-height: 1.4; color: var(--ink); word-break: break-word; }
+.req-card-title { font-size: 14px; font-weight: 650; line-height: 1.42; color: var(--ink); word-break: break-word; letter-spacing: -0.01em; }
 .req-card-desc { font-size: 12.5px; color: var(--ink-2); line-height: 1.55; word-break: break-word; }
+.req-card-action {
+  font-size: 12.5px; line-height: 1.55; color: var(--ink);
+  padding: 6px 9px; border-radius: 6px;
+  background: color-mix(in srgb, var(--surface-2) 80%, transparent);
+  border-left: 2px solid var(--accent-bd);
+  word-break: break-word;
+}
+.req-card.is-high .req-card-action { border-left-color: var(--red-bd); }
+.req-card.is-ask .req-card-action { border-left-color: var(--amber-bd); }
+.req-pulse {
+  width: 6px; height: 6px; border-radius: 50%; background: currentColor;
+  display: inline-block; animation: reqPulse 1.5s ease-in-out infinite;
+}
+@keyframes reqPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.35; transform: scale(0.8); } }
 .req-card-ft {
   display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
   margin-top: 2px; padding-top: 8px; border-top: 1px solid var(--border);
 }
 .req-card-meta { font-size: 11px; color: var(--ink-3); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .req-card-acts { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-left: auto; }
+.handled-task-box {
+  margin-top: 6px; padding: 8px 10px; border-radius: 8px;
+  background: color-mix(in srgb, var(--surface-2) 86%, transparent);
+  border: 1px solid var(--border); border-left: 2px solid var(--accent-bd);
+  display: flex; flex-direction: column; gap: 4px; font-size: 12px;
+}
+.handled-task-box.is-err { border-left-color: var(--red-bd); }
+.handled-task-box.is-done { border-left-color: var(--green-bd); }
+.handled-task-box.is-review { border-left-color: var(--amber-bd); }
+.handled-task-hd { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; color: var(--ink-2); }
+.handled-task-sum { color: var(--ink); line-height: 1.5; word-break: break-word; }
+.handled-task-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--ink-3); }
 
 /* Modal / Sheet */
 .backdrop {
@@ -497,7 +549,7 @@ pre.code {
         </div>
 
         <div class="grid-2">
-          <div class="panel">
+          <div class="panel" id="reqPanel">
             <div class="panel-hd">
               <h2>钉钉新需求 <span class="tag" id="reqCount">0</span></h2>
               <div style="display:flex;gap:6px;align-items:center">
@@ -778,6 +830,7 @@ const CAT_MAP = [
   ["res", "auto_res", "资源"],
   ["reopen", "auto_reopen", "打回"],
 ];
+window.CAT_MAP = CAT_MAP;
 const SRC_MAP = { req: "钉钉需求", jira: "Jira", build: "构建修复", res: "资源接力", manual: "手动", reopen: "QA返工" };
 
 // ========== Helpers ==========
@@ -989,8 +1042,9 @@ function dueMin(dueStr) {
 function renderBadges() {
   const dec = buildDecideItems().length;
   const reqs = visibleReqGroups().length;
+  const jiraMine = ((D.jira || {}).mine || []).filter(j => isMyProj(j.mapped_project)).length;
   const ov = $("#nb-overview");
-  ov.textContent = dec + reqs;
+  ov.textContent = dec + reqs + jiraMine;
   ov.className = "nav-badge" + (dec ? " red" : "");
 
   const activeTasks = ((D.auto || {}).tasks || []).filter(t => isMyProj(t.project) && ["awaiting", "queued", "running", "review", "applying"].includes(t.status)).length;
@@ -1015,6 +1069,31 @@ function renderBadges() {
 }
 
 // ========== 1. OVERVIEW ==========
+function buildReqTaskMap() {
+  const reqTask = {};
+  for (const t of ((D.auto || {}).tasks || []).filter(t => t.source === "req")) {
+    for (const mid of [t.ref, ...((t.meta || {}).ids || [])]) {
+      if (mid && (!reqTask[mid] || String(t.created || "") > String(reqTask[mid].created || ""))) reqTask[mid] = t;
+    }
+  }
+  return reqTask;
+}
+function buildJiraTaskMap() {
+  const jiraTask = {};
+  for (const t of ((D.auto || {}).tasks || []).filter(t => t.source === "jira")) {
+    const k = String(t.ref || (t.meta || {}).key || "").toUpperCase();
+    if (k && (!jiraTask[k] || String(t.created || "") > String(jiraTask[k].created || ""))) jiraTask[k] = t;
+  }
+  return jiraTask;
+}
+function jiraTaskBorderStyle(t) {
+  if (!t || ["rejected", "cancelled"].includes(t.status)) return "";
+  if (t.status === "error") return "border-left:3px solid var(--red);background:linear-gradient(90deg,color-mix(in srgb,var(--red-bg) 80%,transparent) 0%,transparent 65%)";
+  if (t.status === "review" || t.status === "awaiting") return "border-left:3px solid var(--amber);background:linear-gradient(90deg,color-mix(in srgb,var(--amber-bg) 80%,transparent) 0%,transparent 65%)";
+  if (["done", "applied"].includes(t.status)) return "border-left:3px solid var(--green);background:linear-gradient(90deg,color-mix(in srgb,var(--green-bg) 70%,transparent) 0%,transparent 65%)";
+  return "border-left:3px solid var(--accent);background:linear-gradient(90deg,color-mix(in srgb,var(--accent-bg) 80%,transparent) 0%,transparent 65%)";
+}
+
 function renderOverview() {
   const dec = buildDecideItems();
   const dp = $("#decidePanel");
@@ -1112,7 +1191,13 @@ function renderOverview() {
   // Requirements (exclude non-mine unless checked)
   const mineSet = mineReqSet();
   const reqs = visibleReqGroups();
-  $("#reqCount").textContent = reqs.length;
+  const mineReqsCount = reqs.filter(g => g.items.some(i => mineSet.has(i.message_id))).length;
+  const hasHighReq = reqs.some(g => g.items.some(i => mineSet.has(i.message_id)) && (g.lead.ai || {}).priority === 'high');
+  const rp = $("#reqPanel");
+  const rc = $("#reqCount");
+  if (rp) rp.className = "panel" + (hasHighReq ? " alert" : mineReqsCount > 0 ? " accent" : "");
+  rc.className = "tag" + (hasHighReq ? " red" : mineReqsCount > 0 ? " accent" : "");
+  rc.textContent = reqs.length;
   // AI 拿不准（判为不是我的、但置信度居中）的消息：一键确认，确认结果进先例库，越用越准
   const asks = (D.requirements || []).filter(r => r.ask && !r.show && r.override == null && !r.handled && isMyProj(r.project) && matchProj(r.project || ""));
   const askHtml = asks.length ? `<div class="row" style="background:rgba(245,158,11,.06)"><div class="row-main">
@@ -1126,12 +1211,7 @@ function renderOverview() {
     $("#reqList").innerHTML = askHtml + `<div class="empty">暂无待处理的指派需求</div>`;
   } else {
     // 需求 → 最近一次自主任务（按消息 id 关联），用于让「自主」按钮随任务状态变化
-    const reqTask = {};
-    for (const t of ((D.auto || {}).tasks || []).filter(t => t.source === "req")) {
-      for (const mid of [t.ref, ...((t.meta || {}).ids || [])]) {
-        if (mid && (!reqTask[mid] || String(t.created || "") > String(reqTask[mid].created || ""))) reqTask[mid] = t;
-      }
-    }
+    const reqTask = buildReqTaskMap();
     $("#reqList").innerHTML = askHtml + reqs.slice(0, 20).map(g => {
       const l = g.lead;
       const ai = l.ai || {};
@@ -1149,14 +1229,20 @@ function renderOverview() {
       const mediaHtml = atts.length ? `<div class="media-strip">${atts.slice(0, 4).map(a =>
         `<button class="media-chip" onclick="previewMedia('${esc(a.id)}','${esc(a.source)}','${esc(a.label)}')">${a.kind === 'image' ? '🖼' : '📎'} ${esc(a.label.slice(0, 20))}</button>`
       ).join("")}</div>` : "";
-      return `<div class="req-card">
+      const isAsk = g.items.some(i => i.ask && i.override == null);
+      const isHigh = ai.priority === 'high';
+      const isRunning = tActive && task.status === 'running';
+      const cardCls = isHigh ? 'is-high' : isAsk ? 'is-ask' : isMine ? 'is-mine' : 'is-other';
+      const descText = ai.action || ai.summary || (l.clean_content || '').slice(0, 120);
+      const hasAction = Boolean(ai.action);
+      return `<div class="req-card ${cardCls}">
         <div class="req-card-hd">
           <div class="req-card-tags">
             ${l.project ? `<span class="tag accent">${esc(l.project)}</span>` : ''}
             ${!isMine ? '<span class="tag">非指派</span>' : ''}
-            ${tActive ? `<span class="tag ${tCls}" title="自主任务 ${esc(task.id)}">自主·${tLbl}</span>` : ''}
-            ${ai.priority === 'high' ? '<span class="tag red">高优</span>' : ''}
-            ${g.items.some(i => i.ask && i.override == null) ? '<span class="tag amber" title="AI 置信度不高，请确认是不是你的">待确认</span>' : ''}
+            ${tActive ? `<span class="tag ${tCls}" title="自主任务 ${esc(task.id)}">${isRunning ? '<span class="req-pulse"></span>' : ''}自主·${tLbl}</span>` : ''}
+            ${isHigh ? '<span class="tag red">高优</span>' : ''}
+            ${isAsk ? '<span class="tag amber" title="AI 置信度不高，请确认是不是你的">待确认</span>' : ''}
           </div>
           <div class="req-card-time">
             ${ids.length > 1 ? `<span>${ids.length} 条合并</span>` : ''}
@@ -1164,7 +1250,7 @@ function renderOverview() {
           </div>
         </div>
         <div class="req-card-title">${esc(ai.title || (l.clean_content || '').slice(0, 52))}</div>
-        <div class="req-card-desc">${esc(ai.action || ai.summary || (l.clean_content || '').slice(0, 120))}</div>
+        <div class="${hasAction ? 'req-card-action' : 'req-card-desc'}">${esc(descText)}</div>
         ${mediaHtml}
         <div class="req-card-ft">
           <div class="req-card-meta">${esc(l.chat)} · ${esc(l.sender)}</div>
@@ -1183,16 +1269,30 @@ function renderOverview() {
 
   // Jira (mine only)
   const jMine = ((D.jira || {}).mine || []).filter(j => isMyProj(j.mapped_project) && matchProj(j.mapped_project || ""));
+  const jiraTask = buildJiraTaskMap();
   $("#jiraCount").textContent = jMine.length;
   $("#jiraList").innerHTML = !jMine.length
     ? `<div class="empty">名下无待处理 Jira 工单</div>`
-    : jMine.slice(0, 20).map(j => `<div class="row"><div class="row-main">
-        <div class="row-title"><a class="mono" href="${esc(j.url)}" target="_blank">${esc(j.key)}</a><span class="tag">${esc(j.mapped_project || j.project || '')}</span><span class="tag">${esc(j.status)}</span></div>
-        <div class="row-desc">${esc(j.summary)}</div>
-      </div><div class="row-acts">
-        <button class="btn sm primary" onclick="startJira('${esc(j.key)}')">自主</button>
-        <button class="btn sm" title="在桌面版 Claude 里新建会话，预填这张工单的上下文，由你确认后自己动手处理" onclick="handleJira('${esc(j.key)}')">桌面处理</button>
-      </div></div>`).join("");
+    : jMine.slice(0, 20).map(j => {
+        const task = jiraTask[String(j.key || "").toUpperCase()];
+        const tActive = task && !["rejected", "cancelled"].includes(task.status);
+        const [tLbl, tCls] = task ? (STATUS_LABEL[task.status] || [task.status, ""]) : ["", ""];
+        const isRunning = tActive && task.status === "running";
+        const autoBtn = !tActive
+          ? `<button class="btn sm primary" onclick="startJira('${esc(j.key)}', this)">${task ? '重新自主' : '自主'}</button>`
+          : ['review', 'error', 'applied', 'done'].includes(task.status)
+            ? `<button class="btn sm ${task.status === 'review' ? 'primary' : ''}" title="自主任务 ${esc(task.id)}" onclick="openApprove('${esc(task.id)}')">${task.status === 'review' ? '去审核' : '查看结果'}</button>`
+            : `<button class="btn sm" disabled title="自主任务 ${esc(task.id)}：${tLbl}">${tLbl}…</button>`;
+        const styleAttr = tActive ? ` style="${jiraTaskBorderStyle(task)}"` : "";
+        return `<div class="row"${styleAttr}><div class="row-main">
+          <div class="row-title"><a class="mono" href="${esc(j.url)}" target="_blank">${esc(j.key)}</a><span class="tag">${esc(j.mapped_project || j.project || '')}</span><span class="tag">${esc(j.status)}</span>${tActive ? `<span class="tag ${tCls}" title="自主任务 ${esc(task.id)}">${isRunning ? '<span class="req-pulse"></span>' : ''}自主·${tLbl}</span>` : ''}</div>
+          <div class="row-desc">${esc(j.summary)}</div>
+        </div><div class="row-acts">
+          <button class="btn sm" onclick="openJiraDetail('${esc(j.key)}', false)">详情</button>
+          ${autoBtn}
+          <button class="btn sm" title="在桌面版 Claude 里新建会话，预填这张工单的上下文，由你确认后自己动手处理" onclick="handleJira('${esc(j.key)}')">桌面处理</button>
+        </div></div>`;
+      }).join("");
 
   // Promises (deduplicated against decidePanel!)
   const proms = ((D.promises || {}).open || []).filter(p => !shownPromiseIds.has(p.id));
@@ -1286,7 +1386,8 @@ function renderEngine() {
   }).join("");
   $("#pauseBtn").textContent = st.paused ? "恢复执行" : "暂停";
   const card = auto.card || {};
-  $("#engineMeta").textContent = `状态：${st.paused ? '已暂停' : '运行中'} · 卡片回调：${card.listener || '未知'} · 编译检查：${st.compile_check ? '开' : '关'} · 白名单：${(st.projects || []).length} 个项目`;
+  const wlLen = (st.projects || []).length;
+  $("#engineMeta").textContent = `状态：${st.paused ? '已暂停' : '运行中'} · 卡片回调：${card.listener || '未知'} · 编译检查：${st.compile_check ? '开' : '关'} · 白名单：${wlLen ? wlLen + ' 个项目' : '0 个项目（自动接单未生效）'}`;
   const tt = auto.today_tokens || {};
   $("#engineBudget").textContent = `今日 $${Number(auto.today_cost || 0).toFixed(2)} / $${Number(st.daily_budget || 20).toFixed(2)} · Token ${fmtTok(tt.total || 0)}`;
 
@@ -1686,10 +1787,27 @@ async function overrideReq(id, val) {
   toast(val ? "已纠正为需求" : "已移入非需求");
   loadData();
 }
-async function startJira(key) {
-  const r = await post("/api/auto/start_jira", { key });
-  toast(r.msg || (r.ok ? "已派活" : "失败"));
-  loadData();
+async function startJira(key, btn) {
+  const prevText = btn ? btn.textContent : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "派活中…";
+  }
+  try {
+    const r = await post("/api/auto/start_jira", { key });
+    toast(r.msg || (r.ok ? "已派活" : "失败"));
+    if (!r.ok && btn) {
+      btn.disabled = false;
+      btn.textContent = prevText || "自主";
+    }
+    await loadData();
+  } catch (e) {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prevText || "自主";
+    }
+    toast("派活失败：" + (e.message || e));
+  }
 }
 async function handleJira(key) {
   const r = await post("/api/agent/jira", { key });
@@ -1783,17 +1901,44 @@ function askText(title, hint, { images = false, okLabel = "确定", required = f
   });
 }
 
+const _modalStack = [];
 function openModal(title, bodyHtml, footerHtml = "", size = "") {
-  $("#modalRoot").hidden = false;
-  $("#modalRoot").innerHTML = `<div class="backdrop" onclick="if(event.target===this)closeModal()">
-    <div class="modal ${size}">
+  const root = $("#modalRoot");
+  const cur = root.firstElementChild;
+  if (cur) {
+    const bd = cur.querySelector(".modal-bd");
+    _modalStack.push({ el: cur, scrollTop: bd ? bd.scrollTop : 0 });
+    root.removeChild(cur);
+  }
+  root.hidden = false;
+  const wrap = document.createElement("div");
+  wrap.className = "backdrop";
+  wrap.onclick = e => { if (e.target === wrap) closeModal(); };
+  wrap.innerHTML = `<div class="modal ${size}">
       <div class="modal-hd"><h3>${esc(title)}</h3><button class="btn sm ghost" onclick="closeModal()">✕</button></div>
       <div class="modal-bd">${bodyHtml}</div>
       ${footerHtml ? `<div class="modal-ft">${footerHtml}</div>` : ''}
-    </div>
-  </div>`;
+    </div>`;
+  root.appendChild(wrap);
 }
-function closeModal() { $("#modalRoot").hidden = true; $("#modalRoot").innerHTML = ""; }
+function replaceModal(title, bodyHtml, footerHtml = "", size = "") {
+  const root = $("#modalRoot");
+  root.innerHTML = "";
+  openModal(title, bodyHtml, footerHtml, size);
+}
+function closeModal() {
+  const root = $("#modalRoot");
+  root.innerHTML = "";
+  const prev = _modalStack.pop();
+  if (prev) {
+    root.hidden = false;
+    root.appendChild(prev.el);
+    const bd = prev.el.querySelector(".modal-bd");
+    if (bd) bd.scrollTop = prev.scrollTop;
+  } else {
+    root.hidden = true;
+  }
+}
 
 function previewMedia(id, source, label) {
   const url = `/api/media?id=${encodeURIComponent(id)}&source=${encodeURIComponent(source)}&label=${encodeURIComponent(label)}`;
@@ -2117,11 +2262,54 @@ function openLedgerModal() {
 
 function openHandledDrawer() {
   const done = (D.requirements || []).filter(r => r.show && r.handled && isMyProj(r.project) && matchProj(r.project || ""));
-  openModal(`已处理需求（${done.length}）`, done.slice(0, 40).map(r => `<div class="row"><div class="row-main">
-    <div class="row-title"><span class="tag accent">${esc(r.project)}</span><span class="tag">${esc(r.chat)}</span><span>${esc((r.ai || {}).title || (r.clean_content || '').slice(0, 56))}</span></div>
-    <div class="row-desc">${esc((r.clean_content || '').slice(0, 140))}</div>
-    <div class="row-meta mono"><span>${esc(r.sender)}</span><span>${shortTime(r.when)}</span><span>处理于 ${esc(r.handled)}</span></div>
-  </div><div class="row-acts"><button class="btn sm" onclick="markHandled(['${esc(r.message_id)}'],false);closeModal()">恢复</button></div></div>`).join("") || `<div class="empty">暂无已处理需求</div>`, "", "wide");
+  const reqTask = buildReqTaskMap();
+  const acts = (D.auto || {}).action_names || {};
+  const FS = { done: ["做完了", "green"], need_info: ["需要确认", "amber"], cannot: ["处理不了", "red"], env: ["环境问题", "amber"] };
+  openModal(`已处理需求（${done.length}）`, done.slice(0, 40).map(r => {
+    const t = reqTask[r.message_id];
+    const [tLbl, tCls] = t ? (STATUS_LABEL[t.status] || [t.status, ""]) : ["", ""];
+    const f = (t && t.final) || {};
+    const [fLbl, fCls] = FS[f.status] || ["", ""];
+    const reqTitle = (r.ai || {}).title || (r.clean_content || '').slice(0, 56);
+    const boxCls = t ? (t.status === 'error' || t.apply_error || f.status === 'cannot' ? 'is-err' : t.status === 'review' ? 'is-review' : ['done', 'applied'].includes(t.status) ? 'is-done' : '') : '';
+    const appliedKeys = t ? Object.keys(t.applied || {}).map(k => acts[k] || k) : [];
+    const errTxt = t ? (t.apply_error || t.error || '') : '';
+    const summaryTxt = f.summary || errTxt || (t && ['queued', 'running', 'awaiting'].includes(t.status) ? '自主任务正在执行中…' : '');
+    const tokTotal = (t && (t.token_totals || {}).total) || 0;
+    const chgCnt = Array.isArray(f.changes) ? f.changes.length : 0;
+    const qCnt = Array.isArray(f.questions) ? f.questions.length : 0;
+    const taskBox = t ? `<div class="handled-task-box ${boxCls}">
+      <div class="handled-task-hd">
+        <span class="tag ${tCls}">自主·${esc(tLbl)}</span>
+        ${fLbl ? `<span class="tag ${fCls}">${esc(fLbl)}</span>` : ''}
+        <span class="mono">${esc(t.id)}</span>
+        ${t.title && t.title !== reqTitle ? `<span style="color:var(--ink)">${esc(t.title)}</span>` : ''}
+      </div>
+      ${summaryTxt ? `<div class="handled-task-sum">${esc(summaryTxt.slice(0, 260))}</div>` : ''}
+      <div class="handled-task-meta mono">
+        ${t.branch ? `<span>分支 ${esc(t.branch)}</span>` : ''}
+        ${appliedKeys.length ? `<span>已执行：${esc(appliedKeys.join('、'))}</span>` : ''}
+        ${chgCnt ? `<span>改动 ${chgCnt} 项</span>` : ''}
+        ${qCnt ? `<span style="color:var(--amber)">待确认 ${qCnt} 项</span>` : ''}
+        ${tokTotal ? `<span>Token ${fmtTok(tokTotal)}</span>` : ''}
+        ${t.finished ? `<span>完成 ${shortTime(t.finished)}</span>` : t.created ? `<span>创建 ${shortTime(t.created)}</span>` : ''}
+      </div>
+    </div>` : '';
+    const taskBtn = t
+      ? `<button class="btn sm ${t.status === 'review' ? 'primary' : 'ok'}" title="打开 AI 自主任务详情 ${esc(t.id)}" onclick="openApprove('${esc(t.id)}')">${t.status === 'review' ? '去审核' : '任务详情'}</button>`
+      : '';
+    return `<div class="row"><div class="row-main">
+      <div class="row-title">
+        ${r.project ? `<span class="tag accent">${esc(r.project)}</span>` : ''}
+        <span class="tag">${esc(r.chat)}</span>
+        ${t ? `<span class="tag ${tCls}" title="关联自主任务 ${esc(t.id)}">AI任务</span>` : ''}
+        <span>${esc(reqTitle)}</span>
+      </div>
+      <div class="row-desc">${esc((r.clean_content || '').slice(0, 140))}</div>
+      ${taskBox}
+      <div class="row-meta mono"><span>${esc(r.sender)}</span><span>${shortTime(r.when)}</span><span>处理于 ${esc(r.handled)}</span></div>
+    </div><div class="row-acts">${taskBtn}<button class="btn sm" onclick="markHandled(['${esc(r.message_id)}'],false);closeModal()">恢复</button></div></div>`;
+  }).join("") || `<div class="empty">暂无已处理需求</div>`, "", "wide");
 }
 
 function openVetoDrawer() {
@@ -2135,9 +2323,13 @@ function openVetoDrawer() {
 function openJiraPool() {
   const qa = ((D.jira || {}).qa || []).filter(j => isMyProj(j.mapped_project) && matchProj(j.mapped_project || ""));
   const pool = ((D.jira || {}).fresh_active || []).filter(j => isMyProj(j.mapped_project) && matchProj(j.mapped_project || ""));
-  const row = j => `<div class="row"><div class="row-main">
-    <div class="row-title"><a class="mono" href="${esc(j.url)}" target="_blank">${esc(j.key)}</a><span class="tag accent">${esc(j.mapped_project || j.project)}</span><span class="tag">${esc(j.status)}</span><span class="tag">${esc(j.assignee || '未指派')}</span></div>
+  const row = j => `<div class="row" style="cursor:pointer" onclick="openJiraDetail('${esc(j.key)}', true)"><div class="row-main">
+    <div class="row-title"><a class="mono" href="${esc(j.url)}" target="_blank" onclick="event.stopPropagation()">${esc(j.key)}</a><span class="tag accent">${esc(j.mapped_project || j.project)}</span><span class="tag">${esc(j.status)}</span>${j.priority ? `<span class="tag">${esc(j.priority)}</span>` : ''}<span class="tag">${esc(j.assignee || '未指派')}</span></div>
     <div class="row-desc">${esc(j.summary)}</div>
+    <div class="row-meta mono">${j.reporter ? `<span>报告人 ${esc(j.reporter)}</span>` : ''}${j.created ? `<span>创建 ${esc(j.created)}</span>` : ''}${j.updated ? `<span>更新 ${esc(j.updated)}</span>` : ''}</div>
+  </div><div class="row-acts" onclick="event.stopPropagation()">
+    <button class="btn sm" onclick="openJiraDetail('${esc(j.key)}', true)">详情</button>
+    <button class="btn sm ghost" onclick="window.open('${esc(j.url)}','_blank')">打开 Jira ↗</button>
   </div></div>`;
   openModal(`全部 Jira 与待验证（QA ${qa.length} / 活跃 ${pool.length}）`,
     `<div style="font-size:12px;font-weight:600;color:var(--accent)">近期活跃（${pool.length}）</div>` +
@@ -2145,6 +2337,71 @@ function openJiraPool() {
     `<div style="font-size:12px;font-weight:600;color:var(--amber);margin-top:8px">等 QA 验证（${qa.length}）</div>` +
     (qa.slice(0, 30).map(row).join("") || `<div class="empty-slim">暂无等 QA 验证 Jira</div>`),
     "", "wide");
+}
+
+async function openJiraDetail(key, fromPool) {
+  const backBtn = fromPool ? `<button class="btn" onclick="closeModal()">← 返回列表</button>` : '';
+  openModal(`Jira 详情 · ${key}`, `<div class="empty">正在加载 ${esc(key)} 详情…</div>`, backBtn, "wide");
+  let res;
+  try {
+    const r = await fetch(`/api/jira/issue?key=${encodeURIComponent(key)}`);
+    res = await r.json();
+  } catch (e) {
+    res = { ok: false, error: e.message || String(e) };
+  }
+  if (!res || !res.ok || !res.issue) {
+    replaceModal(`Jira 详情 · ${key}`, `<div class="empty" style="color:var(--red)">加载失败：${esc((res && res.error) || '未知错误')}</div>`, backBtn, "wide");
+    return;
+  }
+  const j = res.issue;
+  const fmtSize = n => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : n >= 1024 ? Math.round(n / 1024) + ' KB' : n + ' B';
+  const labelsHtml = (j.labels || []).map(l => `<span class="tag">${esc(l)}</span>`).join('');
+  const attHtml = (j.attachments || []).length
+    ? `<div style="margin-top:10px"><div style="font-size:12px;font-weight:600;color:var(--ink-2);margin-bottom:6px">附件（${j.attachments.length}）</div>
+       <div class="media-strip">${j.attachments.map(a => `<a class="media-chip" href="${esc(a.url)}" target="_blank">${a.is_image ? '🖼' : '📎'} ${esc(a.name)} <span class="mono" style="opacity:.65">${fmtSize(a.size)}</span></a>`).join('')}</div></div>`
+    : '';
+  const cmtHtml = (j.comments || []).length
+    ? `<div style="margin-top:12px"><div style="font-size:12px;font-weight:600;color:var(--ink-2);margin-bottom:6px">评论（${j.comments.length}）</div>
+       ${j.comments.map(c => `<div style="padding:8px 10px;border:1px solid var(--border);border-radius:8px;margin-bottom:6px;background:var(--surface-2)">
+         <div class="row-meta mono" style="margin-bottom:4px"><span>${esc(c.author || '未知')}</span><span>${esc(c.created)}</span></div>
+         <div style="font-size:12.5px;white-space:pre-wrap;word-break:break-word;line-height:1.55">${esc(c.body)}</div>
+       </div>`).join('')}</div>`
+    : `<div style="margin-top:12px;font-size:12px;color:var(--ink-3)">暂无评论</div>`;
+  const jTask = buildJiraTaskMap()[String(j.key || "").toUpperCase()];
+  const jtActive = jTask && !["rejected", "cancelled"].includes(jTask.status);
+  const [jtLbl, jtCls] = jTask ? (STATUS_LABEL[jTask.status] || [jTask.status, ""]) : ["", ""];
+  const jAutoBtn = !jtActive
+    ? `<button class="btn primary" onclick="closeModal();startJira('${esc(j.key)}')">${jTask ? '重新自主' : '自主'}</button>`
+    : ['review', 'error', 'applied', 'done'].includes(jTask.status)
+      ? `<button class="btn ${jTask.status === 'review' ? 'primary' : ''}" onclick="closeModal();openApprove('${esc(jTask.id)}')">${jTask.status === 'review' ? '去审核' : '查看结果'}</button>`
+      : `<button class="btn" disabled>${jtLbl}…</button>`;
+  const body = `
+    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+      ${j.mapped_project || j.project ? `<span class="tag accent">${esc(j.mapped_project || j.project)}</span>` : ''}
+      ${j.issuetype ? `<span class="tag">${esc(j.issuetype)}</span>` : ''}
+      ${j.status ? `<span class="tag amber">${esc(j.status)}</span>` : ''}
+      ${jtActive ? `<span class="tag ${jtCls}" title="自主任务 ${esc(jTask.id)}">自主·${jtLbl}</span>` : ''}
+      ${j.priority ? `<span class="tag">${esc(j.priority)}</span>` : ''}
+      ${labelsHtml}
+    </div>
+    <div style="font-size:15px;font-weight:650;margin-top:8px;line-height:1.45">${esc(j.summary)}</div>
+    <div class="row-meta mono" style="margin-top:6px">
+      <span>经办人 ${esc(j.assignee || '未指派')}</span>
+      ${j.reporter ? `<span>报告人 ${esc(j.reporter)}</span>` : ''}
+      ${j.created ? `<span>创建 ${esc(j.created)}</span>` : ''}
+      ${j.updated ? `<span>更新 ${esc(j.updated)}</span>` : ''}
+    </div>
+    <div style="margin-top:12px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2)">
+      <div style="font-size:12px;font-weight:600;color:var(--ink-2);margin-bottom:6px">描述</div>
+      <div style="font-size:13px;white-space:pre-wrap;word-break:break-word;line-height:1.6">${j.description ? esc(j.description) : '<span style="color:var(--ink-3)">暂无描述</span>'}</div>
+    </div>
+    ${attHtml}
+    ${cmtHtml}`;
+  const foot = `${backBtn}
+    <a class="btn" href="${esc(j.url)}" target="_blank">在 Jira 打开 ↗</a>
+    ${jAutoBtn}
+    <button class="btn" onclick="closeModal();handleJira('${esc(j.key)}')">桌面处理</button>`;
+  replaceModal(`${esc(j.key)} · Jira 详情`, body, foot, "wide");
 }
 
 function openProjManager() {

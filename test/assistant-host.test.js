@@ -283,7 +283,7 @@ test('assistant-host: summarizePendingFromData 按待办总览口径统计并区
   assert.strictEqual(s.buildFailures, 1);
   assert.strictEqual(s.jiraMine, 1);
   assert.strictEqual(s.urgent, true);
-  assert.strictEqual(s.total, 7);   // 待决定 6 + 新需求 1
+  assert.strictEqual(s.total, 8);   // 待决定 6 + 新需求 1 + Jira 1
   assert.ok(s.summary.includes('6 项待决定'));
 
   const calm = summarizePendingFromData({

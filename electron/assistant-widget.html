@@ -35,8 +35,8 @@
   .meta { flex: 1; min-width: 0; }
   .summary { font-size: 12px; color: #e2e8f0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .hint { font-size: 10px; color: #94a3b8; margin-top: 2px; }
-  .pills { display: flex; gap: 5px; -webkit-app-region: no-drag; }
-  .pill { font-size: 10px; padding: 2px 7px; border-radius: 999px; background: rgba(148, 163, 184, 0.14); color: #94a3b8; }
+  .pills { display: flex; gap: 4px; -webkit-app-region: no-drag; }
+  .pill { font-size: 10px; padding: 2px 6px; border-radius: 999px; background: rgba(148, 163, 184, 0.14); color: #94a3b8; white-space: nowrap; }
   .pill.hot { background: rgba(245, 158, 11, 0.2); color: #fde68a; }
   .pill.err { background: rgba(248, 113, 113, 0.2); color: #fca5a5; }
   .pill.info { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; }
@@ -61,6 +61,7 @@
   <div class="pills">
     <span class="pill" id="p-decide">待决定 0</span>
     <span class="pill" id="p-reqs">新需求 0</span>
+    <span class="pill" id="p-jira">Jira 0</span>
     <span class="pill" id="p-fail">失败 0</span>
   </div>
 </div>
@@ -80,9 +81,11 @@
 
     const dec = Number(d.decide) || 0;
     const reqs = Number(d.reqs) || 0;
+    const jira = Number(d.jiraMine) || 0;
     const fail = Number(d.buildFailures) || 0;
     const pd = $('p-decide'); pd.textContent = `待决定 ${dec}`; pd.className = 'pill' + (dec > 0 ? ' hot' : '');
     const pr = $('p-reqs'); pr.textContent = `新需求 ${reqs}`; pr.className = 'pill' + (reqs > 0 ? ' info' : '');
+    const pj = $('p-jira'); pj.textContent = `Jira ${jira}`; pj.className = 'pill' + (jira > 0 ? ' info' : '');
     const pf = $('p-fail'); pf.textContent = `失败 ${fail}`; pf.className = 'pill' + (fail > 0 ? ' err' : '');
   }
   $('btn-open').onclick = () => wb && wb.openConsole();

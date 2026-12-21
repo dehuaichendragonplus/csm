@@ -152,9 +152,11 @@ function summarizePendingFromData(payload) {
 
   const buildFailures = (Array.isArray(d.build_groups) ? d.build_groups : [])
     .filter(b => isMyProj(b.project) && b.has_recent_failure).length;
-  const jiraMine = (d.jira && Array.isArray(d.jira.mine)) ? d.jira.mine.length : 0;
+  const jiraMine = (d.jira && Array.isArray(d.jira.mine))
+    ? d.jira.mine.filter(j => !j || !j.mapped_project || isMyProj(j.mapped_project)).length
+    : 0;
 
-  const total = decide + reqs;     // 入口角标 / 小部件大数字 = 待决定 + 新需求
+  const total = decide + reqs + jiraMine;     // 入口角标 / 小部件大数字 = 待决定 + 新需求 + 待处理 Jira
   const urgent = decide > 0 || buildFailures > 0;
   const parts = [];
   if (decide > 0) parts.push(`${decide} 项待决定`);
