@@ -134,6 +134,49 @@ def _inspect_git(repo_path: str) -> dict:
     return info
 
 
+_PLUGIN_DIR_PAT = re.compile(r"(^|/)(plugins|thirdparty|third_party|textmesh pro|dotween|packages|samples|editor default resources|demigiant|gizmos)(/|$)", re.I)
+
+
+def _unity_source_stats(repo_path: str, max_files: int = 60000) -> dict | None:
+    """找到仓库内的 Unity 工程（根或子目录，深度<=3），统计 Assets 下自有 .cs 源码数与 .dll 数。
+
+    程序库有大量自有源码；美术/策划库只放 DLL，几乎没有自有源码。找不到 Unity 工程返回 None。
+    """
+    roots = []
+    base_depth = repo_path.rstrip(os.sep).count(os.sep)
+    for cur, dirs, _files in os.walk(repo_path, followlinks=False):
+        if os.path.isdir(os.path.join(cur, "Assets")) and os.path.isdir(os.path.join(cur, "ProjectSettings")):
+            roots.append(cur)
+            dirs[:] = []
+            continue
+        if cur.rstrip(os.sep).count(os.sep) - base_depth >= 3:
+            dirs[:] = []
+        else:
+            dirs[:] = [d for d in dirs if not _is_skipped_dir(d) and not d.startswith(".") and not os.path.islink(os.path.join(cur, d))]
+    if not roots:
+        return None
+    best = None  # 仓库里有多个 Unity 工程时，取自有源码最多的那个（有任一程序工程即视为程序库）
+    for root in roots[:6]:
+        assets = os.path.join(root, "Assets")
+        own_cs = dll = seen = 0
+        for cur, dirs, files in os.walk(assets, followlinks=False):
+            dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(cur, d))]
+            rel = os.path.relpath(cur, assets).replace(os.sep, "/")
+            in_plugin = bool(_PLUGIN_DIR_PAT.search(rel))
+            for fn in files:
+                ext = os.path.splitext(fn)[1].lower()
+                if ext == ".dll":
+                    dll += 1
+                elif ext == ".cs" and not in_plugin:
+                    own_cs += 1
+                seen += 1
+            if seen >= max_files:
+                break
+        if best is None or own_cs > best["own_cs"]:
+            best = {"unity_root": root, "own_cs": own_cs, "dll": dll}
+    return best
+
+
 def _sample_files(repo_path: str, max_files: int = 800, max_depth: int = 4) -> tuple[dict, dict]:
     ext_counts = {"code": 0, "art": 0, "level": 0, "config": 0, "other": 0}
     markers = {
@@ -141,7 +184,10 @@ def _sample_files(repo_path: str, max_files: int = 800, max_depth: int = 4) -> t
         "unreal": False,
         "luban": os.path.isdir(os.path.join(repo_path, "Defines")) or os.path.isdir(os.path.join(repo_path, "Datas")),
         "has_lfs": _has_lfs(repo_path),
+        "unity_stats": _unity_source_stats(repo_path),
     }
+    if markers["unity_stats"]:
+        markers["unity"] = True
     seen = 0
     base_depth = repo_path.rstrip(os.sep).count(os.sep)
     for cur, dirs, files in os.walk(repo_path, followlinks=False):
@@ -186,6 +232,14 @@ def infer_repo_type(ext_counts: dict, markers: dict) -> tuple[str, list[str]]:
         scores["config"] += 5
         reasons.append("配置表目录特征")
 
+    # 公司约定：程序库有自有源码；美术库/策划库没有源码、只引用 DLL（美术与策划共用美术库）
+    st = markers.get("unity_stats")
+    if st:
+        if st["own_cs"] >= 100:
+            reasons.append(f"Unity 工程含 {st['own_cs']} 个自有源码，判为程序库")
+            return "code", reasons
+        reasons.append(f"Unity 工程仅 {st['own_cs']} 个自有源码、{st['dll']} 个 DLL，判为美术库")
+        return "art", reasons
     # 整个引擎工程（Unity/Unreal）或含脚本的仓库，资源本来就在代码仓里，统一视为代码仓；
     # 只有「没有任何脚本、也不是引擎工程」的纯资源/配置仓才归 art/level/config
     if markers.get("unity") or markers.get("unreal") or scores["code"] > 0:

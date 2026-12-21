@@ -27,6 +27,29 @@ def _init_git_repo(path: str, days_ago: int = 1, commit_msg: str = "init") -> No
     subprocess.run(["git", "-C", path, "commit", "-m", commit_msg], check=True, capture_output=True, env=env)
 
 
+class TestRepoTypeBySource(unittest.TestCase):
+    def _unity(self, root, n_cs, n_dll):
+        os.makedirs(os.path.join(root, "ProjectSettings"))
+        sc = os.path.join(root, "Assets", "Scripts")
+        os.makedirs(sc)
+        for i in range(n_cs):
+            open(os.path.join(sc, f"A{i}.cs"), "w").close()
+        for i in range(n_dll):
+            open(os.path.join(root, "Assets", f"L{i}.dll"), "w").close()
+        pl = os.path.join(root, "Assets", "Plugins")
+        os.makedirs(pl)
+        for i in range(300):
+            open(os.path.join(pl, f"P{i}.cs"), "w").close()
+
+    def test_program_repo_has_source_art_repo_only_dll(self):
+        with tempfile.TemporaryDirectory() as d:
+            prog, art = os.path.join(d, "prog"), os.path.join(d, "art")
+            self._unity(os.path.join(prog, "Game"), 150, 3)
+            self._unity(os.path.join(art, "Game"), 5, 20)
+            self.assertEqual(discovery.infer_repo_type(*discovery._sample_files(prog))[0], "code")
+            self.assertEqual(discovery.infer_repo_type(*discovery._sample_files(art))[0], "art")
+
+
 class TestDiscovery(unittest.TestCase):
     def test_skips_sensitive_and_noisy_dirs_and_symlinks(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as outside:
