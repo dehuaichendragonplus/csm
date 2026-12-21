@@ -319,6 +319,8 @@ def collect_messages():
             if b and (is_build_chat(e.get("chat")) or "»" in (e.get("content") or "")):
                 live_builds.append(b)
             mid = e.get("message_id")
+            if refine.is_jira_notification(e) and mid not in overrides:
+                continue  # Jira 通知已在「我的 Jira」展示，避免在「钉钉新需求」重复出现
             v = verdicts.get(mid)
             if when[:10] < since and not v:
                 continue
@@ -514,6 +516,60 @@ def jira_search(jql, fields="summary,status,project,assignee,reporter,priority,u
     return out, js.get("total", len(out))
 
 
+JIRA_KEY_RE = re.compile(r"^[A-Z][A-Z0-9]*-\d+$")
+
+
+def jira_issue_detail(key):
+    """读取单张 Jira 工单的完整详情（描述、评论、附件、类型、优先级等）。"""
+    key = str(key or "").strip().upper()
+    if not JIRA_KEY_RE.match(key):
+        raise ValueError(f"无效的 Jira 单号：{key}")
+    token = jira_token()
+    if not token:
+        raise RuntimeError("没有 Jira token：环境变量 JIRA_API_TOKEN 和钥匙串 dingding.jira 都没有")
+    fields = "summary,description,status,project,assignee,reporter,priority,issuetype,labels,created,updated,comment,attachment"
+    q = urllib.parse.urlencode({"fields": fields})
+    req = urllib.request.Request(f'{CFG["jira_base"]}/rest/api/2/issue/{key}?{q}',
+                                 headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        js = json.load(r)
+    f = js.get("fields") or {}
+    raw_comments = (f.get("comment") or {}).get("comments") or []
+    comments = [{
+        "author": ((c.get("author") or {}).get("displayName") or ""),
+        "created": (c.get("created") or "")[:16].replace("T", " "),
+        "body": c.get("body") or "",
+    } for c in raw_comments[-20:]]
+    attachments = [{
+        "name": a.get("filename") or "",
+        "size": int(a.get("size") or 0),
+        "mime": a.get("mimeType") or "",
+        "url": a.get("content") or "",
+        "is_image": str(a.get("mimeType") or "").startswith("image/"),
+    } for a in (f.get("attachment") or [])]
+    pkey = key.split("-")[0]
+    jira_map = {p["jira"].upper(): p["name"] for p in CFG["projects"] if p.get("jira")}
+    mapped = jira_map.get(pkey.upper()) or project_of(pkey, (f.get("project") or {}).get("name")) or ((f.get("project") or {}).get("name") or "")
+    return {
+        "key": js.get("key") or key,
+        "summary": f.get("summary") or "",
+        "description": f.get("description") or "",
+        "status": (f.get("status") or {}).get("name") or "",
+        "issuetype": (f.get("issuetype") or {}).get("name") or "",
+        "priority": (f.get("priority") or {}).get("name") or "",
+        "project": (f.get("project") or {}).get("name") or "",
+        "mapped_project": mapped,
+        "assignee": (f.get("assignee") or {}).get("displayName") or "未分配",
+        "reporter": (f.get("reporter") or {}).get("displayName") or "",
+        "labels": f.get("labels") or [],
+        "created": (f.get("created") or "")[:16].replace("T", " "),
+        "updated": (f.get("updated") or "")[:16].replace("T", " "),
+        "url": f'{CFG["jira_base"]}/browse/{js.get("key") or key}',
+        "comments": comments,
+        "attachments": attachments,
+    }
+
+
 def jira_valid_keys():
     """只保留 Jira 上真实存在的项目 key（不存在的 key 会让整条 JQL 报错）"""
     token = jira_token()
@@ -547,8 +603,13 @@ def filter_active_fresh_jira(items):
     return [i for i in (items or []) if (i.get("status") or "").strip().lower() not in JIRA_CLOSED_STATUSES]
 
 
+JIRA_NOTICE_TICK = 10
+_jira_notice = {"offset": None}
+
+
 def jira_loop():
     keys = []
+    _jira_notice["offset"] = refine.scan_new_jira_notices(EVENTS, None)[1]
     while True:
         if not keys:
             try:
@@ -570,7 +631,18 @@ def jira_loop():
                               "fresh_active": fresh_active, "fresh_active_total": len(fresh_active)})
         except Exception as ex:
             set_part("jira", data.get("jira", {}), f"{ex}")
-        time.sleep(300)
+        # 常规 5 分钟轮询；期间钉钉收到 Jira 工作通知（新建/流转/指派）就提前刷新，
+        # 否则这类通知已被「钉钉新需求」过滤，面板会空窗最多 5 分钟
+        deadline = time.time() + 300
+        while time.time() < deadline:
+            time.sleep(JIRA_NOTICE_TICK)
+            try:
+                hit, _jira_notice["offset"] = refine.scan_new_jira_notices(EVENTS, _jira_notice["offset"])
+            except Exception:
+                hit = False
+            if hit:
+                time.sleep(3)  # 给 Jira 搜索索引一点时间
+                break
 
 
 # ---------- 4 代码仓 ----------
@@ -928,6 +1000,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, json.dumps({"ok": True, "profile": prof}, ensure_ascii=False))
         if path_only == "/api/projects":
             return self.send(200, json.dumps(self._projects_payload(), ensure_ascii=False))
+        if path_only == "/api/jira/issue":
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            key = (qs.get("key") or [""])[0].strip()
+            try:
+                detail = jira_issue_detail(key)
+                return self.send(200, json.dumps({"ok": True, "issue": detail}, ensure_ascii=False))
+            except ValueError as ex:
+                return self.send(400, json.dumps({"ok": False, "error": str(ex)}, ensure_ascii=False))
+            except urllib.error.HTTPError as ex:
+                return self.send(ex.code, json.dumps({"ok": False, "error": f"Jira 返回 {ex.code}"}, ensure_ascii=False))
+            except Exception as ex:
+                return self.send(500, json.dumps({"ok": False, "error": str(ex)}, ensure_ascii=False))
         if self.path.startswith("/api/widget_settings"):
             return self.send(200, json.dumps(widget_settings(), ensure_ascii=False))
         if self.path.split("?")[0] in ("/widget", "/widget.html"):

@@ -111,7 +111,53 @@ def addressed_to_me(e):
     return any(n in base.match_text(text) for n in names)
 
 
-NOISE_REASONS = ("忽略会话", "忽略发送者", "自己发的", "系统提示", "仅图片/链接")
+NOISE_REASONS = ("忽略会话", "忽略发送者", "自己发的", "系统提示", "仅图片/链接", "Jira 工作通知")
+JIRA_NOTIF_HEAD_RE = re.compile(r"^\s*#\s*JIRA\b", re.I)
+JIRA_BROWSE_RE = re.compile(r"/browse/[A-Z][A-Z0-9]*-\d+")
+
+
+def is_jira_notification(e):
+    """Jira 机器人/工作通知消息：已在「我的 Jira」面板独立追踪，不再重复放入「钉钉新需求」。"""
+    text = str(e.get("content") or "")
+    if JIRA_NOTIF_HEAD_RE.search(text):
+        return True
+    chat = str(e.get("chat") or "")
+    sender = str(e.get("sender") or "")
+    if ("工作通知" in chat or "工具人小龙" in sender) and JIRA_BROWSE_RE.search(text):
+        return True
+    return False
+
+
+def scan_new_jira_notices(path, offset):
+    """增量读取事件日志 offset 之后新增的完整行，判断其中是否有 Jira 工作通知。
+
+    返回 (是否有新 Jira 通知, 新 offset)。offset 为 None 时只记录当前末尾，不回放历史；
+    文件被截断/轮转时从头读；末尾未写完的半行留到下次。"""
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return False, 0
+    if offset is None:
+        return False, size
+    if size < offset:
+        offset = 0
+    if size == offset:
+        return False, offset
+    with open(path, "rb") as f:
+        f.seek(offset)
+        chunk = f.read(size - offset)
+    end = chunk.rfind(b"\n")
+    if end < 0:
+        return False, offset
+    found = False
+    for raw in chunk[:end].splitlines():
+        try:
+            e = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError:
+            continue
+        if isinstance(e, dict) and is_jira_notification(e):
+            found = True
+    return found, offset + end + 1
 
 
 def rule_eval(e):
@@ -119,6 +165,8 @@ def rule_eval(e):
 
     是否「该我处理」由 AI 结合工作画像判定；规则只排除纯噪声（候选=False），
     其余消息都进 AI 候选，规则命中与否只作为 AI 不可用时的兜底和给 AI 的提示。"""
+    if is_jira_notification(e):
+        return False, "Jira 工作通知", False
     kind, sender, text, chat = e.get("kind"), e.get("sender") or "", e.get("content") or "", e.get("chat") or ""
     is_direct = kind == "all-direct"
     me = list(_me or [])
