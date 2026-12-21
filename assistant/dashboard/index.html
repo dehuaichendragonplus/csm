@@ -316,6 +316,25 @@ details.fold[open] > summary::before { content: "▾"; }
 .row-main.rel-item-row { display: grid; grid-template-columns: 82px minmax(0, 1fr); gap: 10px; align-items: baseline; }
 .rel-item-date { font-size: 11px; color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
 @media (max-width: 680px) { .row-main.rel-item-row { grid-template-columns: 1fr; gap: 2px; } }
+.req-card {
+  display: flex; flex-direction: column; gap: 7px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+  transition: background .1s;
+}
+.req-card:last-child { border-bottom: none; }
+.req-card:hover { background: var(--surface-hover); }
+.req-card-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.req-card-tags { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.req-card-time { font-size: 11px; color: var(--ink-3); flex: none; font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: 6px; }
+.req-card-title { font-size: 13.5px; font-weight: 600; line-height: 1.4; color: var(--ink); word-break: break-word; }
+.req-card-desc { font-size: 12.5px; color: var(--ink-2); line-height: 1.55; word-break: break-word; }
+.req-card-ft {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  margin-top: 2px; padding-top: 8px; border-top: 1px solid var(--border);
+}
+.req-card-meta { font-size: 11px; color: var(--ink-3); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.req-card-acts { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-left: auto; }
 
 /* Modal / Sheet */
 .backdrop {
@@ -1130,26 +1149,35 @@ function renderOverview() {
       const mediaHtml = atts.length ? `<div class="media-strip">${atts.slice(0, 4).map(a =>
         `<button class="media-chip" onclick="previewMedia('${esc(a.id)}','${esc(a.source)}','${esc(a.label)}')">${a.kind === 'image' ? '🖼' : '📎'} ${esc(a.label.slice(0, 20))}</button>`
       ).join("")}</div>` : "";
-      return `<div class="row"><div class="row-main">
-        <div class="row-title">
-          ${l.project ? `<span class="tag accent">${esc(l.project)}</span>` : ''}
-          ${!isMine ? '<span class="tag">非指派</span>' : ''}
-          ${tActive ? `<span class="tag ${tCls}" title="自主任务 ${esc(task.id)}">自主·${tLbl}</span>` : ''}
-          ${ai.priority === 'high' ? '<span class="tag red">高优</span>' : ''}
-          ${g.items.some(i => i.ask && i.override == null) ? '<span class="tag amber" title="AI 置信度不高，请确认是不是你的">待确认</span>' : ''}
-          <span>${esc(ai.title || (l.clean_content || '').slice(0, 52))}</span>
+      return `<div class="req-card">
+        <div class="req-card-hd">
+          <div class="req-card-tags">
+            ${l.project ? `<span class="tag accent">${esc(l.project)}</span>` : ''}
+            ${!isMine ? '<span class="tag">非指派</span>' : ''}
+            ${tActive ? `<span class="tag ${tCls}" title="自主任务 ${esc(task.id)}">自主·${tLbl}</span>` : ''}
+            ${ai.priority === 'high' ? '<span class="tag red">高优</span>' : ''}
+            ${g.items.some(i => i.ask && i.override == null) ? '<span class="tag amber" title="AI 置信度不高，请确认是不是你的">待确认</span>' : ''}
+          </div>
+          <div class="req-card-time">
+            ${ids.length > 1 ? `<span>${ids.length} 条合并</span>` : ''}
+            <span class="mono">${shortTime(g.latest.when)}</span>
+          </div>
         </div>
-        <div class="row-desc">${esc(ai.action || ai.summary || (l.clean_content || '').slice(0, 120))}</div>
+        <div class="req-card-title">${esc(ai.title || (l.clean_content || '').slice(0, 52))}</div>
+        <div class="req-card-desc">${esc(ai.action || ai.summary || (l.clean_content || '').slice(0, 120))}</div>
         ${mediaHtml}
-        <div class="row-meta"><span>${esc(l.chat)} · ${esc(l.sender)}</span><span class="mono">${shortTime(g.latest.when)}</span>${ids.length > 1 ? `<span>${ids.length} 条合并</span>` : ''}</div>
-      </div><div class="row-acts">
-        ${autoBtn}
-        <button class="btn sm" title="在桌面版 Claude 里新建会话，预填这条需求的上下文，由你确认后自己动手处理" onclick='handleReq(${JSON.stringify(ids)})'>桌面处理</button>
-        <button class="btn sm ok" onclick='openReply(${JSON.stringify(ids)})'>回复</button>
-        <button class="btn sm ghost" title="标记已处理" onclick='markHandled(${JSON.stringify(ids)},true)'>✓</button>
-        ${g.items.some(i => i.ask && i.override == null) ? `<button class="btn sm ok" title="确认是我的" onclick="overrideReq('${l.message_id}',true)">是我的</button>` : ''}
-        <button class="btn sm ghost" title="不是需求" onclick="overrideReq('${l.message_id}',false)">×</button>
-      </div></div>`;
+        <div class="req-card-ft">
+          <div class="req-card-meta">${esc(l.chat)} · ${esc(l.sender)}</div>
+          <div class="req-card-acts">
+            ${autoBtn}
+            <button class="btn sm" title="在桌面版 Claude 里新建会话，预填这条需求的上下文，由你确认后自己动手处理" onclick='handleReq(${JSON.stringify(ids)})'>桌面处理</button>
+            <button class="btn sm ok" onclick='openReply(${JSON.stringify(ids)})'>回复</button>
+            ${g.items.some(i => i.ask && i.override == null) ? `<button class="btn sm ok" title="确认是我的" onclick="overrideReq('${l.message_id}',true)">是我的</button>` : ''}
+            <button class="btn sm ghost" title="标记已处理" onclick='markHandled(${JSON.stringify(ids)},true)'>✓</button>
+            <button class="btn sm ghost" title="不是需求" onclick="overrideReq('${l.message_id}',false)">×</button>
+          </div>
+        </div>
+      </div>`;
     }).join("");
   }
 
