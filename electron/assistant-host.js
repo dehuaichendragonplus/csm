@@ -400,15 +400,24 @@ function createAssistantHost({
     return false;
   }
 
-  async function hasCsmShell(baseUrl) {
+  async function drainResp(resp) {
     try {
-      const resp = await fetch(`${baseUrl.replace(/\/+$/, '')}/csm-shell.js`, {
+      if (resp && resp.body && !resp.bodyUsed) await resp.body.cancel();
+    } catch (_) { /* ignore */ }
+  }
+
+  async function hasCsmShell(baseUrl) {
+    let resp = null;
+    try {
+      resp = await fetch(`${baseUrl.replace(/\/+$/, '')}/csm-shell.js`, {
         cache: 'no-store',
         signal: AbortSignal.timeout(600)
       });
       return resp.ok;
     } catch (_) {
       return false;
+    } finally {
+      await drainResp(resp);
     }
   }
 
@@ -920,7 +929,10 @@ function createAssistantHost({
         headers: { Authorization: `Bearer ${cleanTok}`, Accept: 'application/json' },
         signal: AbortSignal.timeout(10000)
       });
-      if (!resp.ok) return { ok: false, error: `Jira 校验失败（HTTP ${resp.status}）` };
+      if (!resp.ok) {
+        await drainResp(resp);
+        return { ok: false, error: `Jira 校验失败（HTTP ${resp.status}）` };
+      }
       const user = await resp.json();
       const saved = saveSecret('jira_token', cleanTok);
       if (!saved.ok) return saved;
@@ -957,7 +969,10 @@ function createAssistantHost({
         headers: { Authorization: auth, Accept: 'application/json' },
         signal: AbortSignal.timeout(10000)
       });
-      if (!resp.ok) return { ok: false, error: `Jenkins 校验失败（HTTP ${resp.status}）` };
+      if (!resp.ok) {
+        await drainResp(resp);
+        return { ok: false, error: `Jenkins 校验失败（HTTP ${resp.status}）` };
+      }
       const me = await resp.json();
       if (!me || (!me.id && !me.fullName)) {
         return { ok: false, error: 'Jenkins 未返回有效用户身份，请检查用户名与 API Token' };
@@ -1260,7 +1275,10 @@ function createAssistantHost({
         cache: 'no-store',
         signal: AbortSignal.timeout(2500)
       });
-      if (!resp.ok) return empty;
+      if (!resp.ok) {
+        await drainResp(resp);
+        return empty;
+      }
       const data = await resp.json();
       return { online: true, url: targetUrl, ...summarizePendingFromData(data) };
     } catch (_) {
