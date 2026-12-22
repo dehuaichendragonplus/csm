@@ -1895,7 +1895,7 @@ def redo(tid, text):
             t["status"] = "error"          # worktree / 任务分支还在：等价于普通打回，交给 feedback
         elif not t.get("worktree") or not t.get("repo") or not os.path.isdir(t["repo"]):
             return False, "缺少仓库或工作树路径，无法重建"
-        elif is_inplace(t) and repo_holder(t["repo"], tid):
+        elif (is_inplace(t) or use_inplace(t)) and repo_holder(t["repo"], tid):
             o = repo_holder(t["repo"], tid)
             return False, f"主仓库正被任务「{o['title'][:30]}」用着（分支 {o['branch']}），等它通过或放弃后再打回重做"
         else:
@@ -1904,10 +1904,23 @@ def redo(tid, text):
     if alive:
         return feedback(tid, text, label="打回重做")
     pushed = bool((t.get("applied") or {}).get("push"))
+    upgrade = False
     try:
         repo, wt, br = t["repo"], t["worktree"], t["branch"]
-        if is_inplace(t):
+        if is_inplace(t) or use_inplace(t):
+            # 旧模式（独立 worktree）做完 / 放弃的需求、Jira、手动任务，重做时也转到主仓库里改和验证
+            upgrade, old_cwd = not is_inplace(t), claude_cwd_of(t)
             base, sha = inplace_begin(t)      # 在主仓库当前分支（已含上次的结果）上重新开任务分支
+            wt = t["worktree"]
+            if upgrade:
+                resumable = same_path(old_cwd, t["claude_cwd"])     # Claude 按启动目录归档会话：目录没变才续得上
+                with lock:
+                    t["upgraded_inplace"] = now()
+                    if not resumable and t.get("session_id"):
+                        t.setdefault("old_sessions", []).append(t.pop("session_id"))
+                    save()
+                ledger(tid, "inplace_upgrade", True, "原来在独立 worktree 里做的任务，这次重做改到主仓库任务分支上"
+                       + ("" if resumable else "；原会话归档在旧 worktree 目录下续不上，开新会话"))
         else:
             base, sha = task_base(t)      # 构建修复 / 资源接力要回到构建分支，不能用主仓库当前分支；取不到基线就别动旧分支
             git(["worktree", "prune"], repo)
@@ -1948,6 +1961,9 @@ def redo(tid, text):
                       + f"\n用户的意见和新信息：\n{text}\n\n"
                       f"请先核对上次的改动是否有误，再在{where(t)}修正并提交（在已有结果之上追加提交，不要回退无关内容）。"
                       "规则不变，最后同样以 ```json 结论块结尾。")
+            if upgrade:
+                prompt = ("【执行方式变了，以下面为准】之前「主仓库只读、改动只能写在独立 worktree」的规则作废，那个 worktree 和旧分支已经不在了。"
+                          "新的规则：\n" + workspace_rules(t) + "\n" + env_rules(t) + "\n\n" + prompt)
             if t.get("session_id"):
                 run_round(tid, prompt, t["session_id"], "打回重做")
             else:

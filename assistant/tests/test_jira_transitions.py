@@ -261,12 +261,13 @@ class TestJiraTransitions(unittest.TestCase):
             try:
                 with mock.patch.object(autorun, "_try_jira_start", side_effect=lambda t, i, reason="开工", allow_reopen=False: called.append((i, reason, allow_reopen))), \
                      mock.patch.object(autorun, "git", side_effect=fake_git), \
+                     mock.patch.object(autorun, "dirty_map", return_value={}), \
                      mock.patch.object(autorun.compilecheck, "mirror_links"), \
                      mock.patch.object(autorun, "run_round"), \
                      mock.patch.object(autorun, "learn_from"), \
                      mock.patch.object(autorun, "save"), \
                      mock.patch.object(autorun.threading, "Thread", SyncThread):
-                    ok, _ = autorun.redo(tid, "漏了境界校验")
+                    ok, _ = autorun.redo(tid, "漏了境界校验")       # 这里的仓库是假的（git 被桩掉），重做会转到主仓库模式
                 self.assertTrue(ok)
                 self.assertEqual(called, [(tid, "打回重做", True)])
                 self.assertIsNone(autorun.S["tasks"][tid].get("jira_comment_at"))

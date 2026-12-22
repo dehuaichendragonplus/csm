@@ -438,6 +438,49 @@ class TestRedo(Base):
         self.assertEqual(len(g(["worktree", "list"], repo).splitlines()), 1)
 
 
+class TestRedoUpgradesOldWorktreeTasks(Base):
+    def old_task(self, tid, repo, cwd):
+        return self.task(tid, repo, source="req", status="rejected", branch="claude/auto-" + tid, base_branch="main",
+                         base_sha=g(["rev-parse", "HEAD"], repo), session_id="s-old", claude_cwd=cwd,
+                         worktree=os.path.join(self.root, "gone-worktree", tid), meta={"ids": ["m1"]})
+
+    def redo(self, tid):
+        with mock.patch.object(autorun, "ledger"), mock.patch.object(autorun, "run_round") as rr, \
+                mock.patch.object(autorun.threading, "Thread", SyncThread):
+            ok, msg = autorun.redo(tid, "在主仓库里改了再验证")
+        self.assertTrue(ok, msg)
+        rr.assert_called_once()
+        return rr.call_args[0]
+
+    def test_redo_of_old_task_moves_into_main_repo_and_keeps_session(self):
+        """旧模式下做完 / 放弃的任务再打回重做：转到主仓库任务分支上，原会话接着用，并把作废的旧规则说清楚"""
+        repo = self.make_repo()
+        t = self.old_task("u1", repo, cwd=repo)
+        _, prompt, resume, _ = self.redo("u1")
+        self.assertEqual(g(["rev-parse", "--abbrev-ref", "HEAD"], repo), "claude/auto-u1")
+        self.assertEqual(len(g(["worktree", "list"], repo).splitlines()), 1)
+        self.assertTrue(t["inplace"])
+        self.assertEqual(t["worktree"], repo)
+        self.assertEqual(resume, "s-old")
+        self.assertIn("作废", prompt)
+        self.assertIn("直接在主仓库里改", prompt)
+        self.assertIn("验证", prompt)
+        self.assertIn("mine.cs", prompt)
+        self.assertEqual(read(repo, "mine.cs"), "class Mine { int wip; }\n")
+
+    def test_session_started_inside_old_worktree_cannot_be_resumed(self):
+        repo = self.make_repo()
+        t = self.old_task("u2", repo, cwd=os.path.join(self.root, "gone-worktree", "u2"))
+        _, prompt, resume, _ = self.redo("u2")
+        self.assertIsNone(resume)
+        self.assertEqual(t["old_sessions"], ["s-old"])
+        self.assertIn("把 a.cs 改一下", prompt, "开新会话要带上完整的需求上下文")
+        self.assertTrue(t["inplace"])
+
+    def test_build_task_redo_stays_in_worktree(self):
+        self.assertFalse(autorun.use_inplace({"source": "build", "meta": {"remote_branch": "release"}}))
+
+
 class SyncThread:
     def __init__(self, target=None, args=(), kwargs=None, daemon=None):
         self.run = lambda: target(*args, **(kwargs or {}))
