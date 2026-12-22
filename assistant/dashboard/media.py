@@ -25,6 +25,13 @@ _lock = threading.Lock()
 _failed = {}  # key -> timestamp (avoid hammering failed downloads)
 FAIL_COOLDOWN = 600
 
+MEDIA_HINT_RE = re.compile(r"\[([^\]]+)\]\(mediaId=[^)]+\)(?:\s*注意：如需下载[^\n]*)?")
+
+
+def strip_media(text):
+    """去掉正文里给机器看的 mediaId 和下载提示，只留「[图片消息]」这样的占位"""
+    return MEDIA_HINT_RE.sub(r"[\1]", str(text or ""))
+
 
 def ensure_dir():
     os.makedirs(CACHE_DIR, exist_ok=True)

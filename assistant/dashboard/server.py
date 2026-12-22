@@ -288,13 +288,12 @@ def backfill_builds():
     return builds
 
 
-MEDIA_HINT_RE = re.compile(r"\[([^\]]+)\]\(mediaId=[^)]+\)(?:\s*注意：如需下载[^\n]*)?")
 
 
 def clean_req_content(text):
     if not text:
         return ""
-    cleaned = MEDIA_HINT_RE.sub(r"[\1]", str(text))
+    cleaned = media.strip_media(text)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
     return cleaned.strip()
 
@@ -995,6 +994,10 @@ class Handler(BaseHTTPRequestHandler):
                 "jenkins": jenkins.probe_permissions(),
                 "data_dir": DATA_DIR,
             }, ensure_ascii=False))
+        if path_only == "/api/promise/detail":
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            ok, res = promise_detail((qs.get("id") or [""])[0])
+            return self.send(200 if ok else 404, json.dumps(res, ensure_ascii=False))
         if path_only == "/api/workprofile":
             return self.send(200, json.dumps(workprofile_payload(), ensure_ascii=False))
         if path_only == "/api/learning":
@@ -1072,7 +1075,10 @@ class Handler(BaseHTTPRequestHandler):
             label = qs.get("label", ["附件"])[0]
             if not mid:
                 return self.send(400, '{"ok":false,"msg":"missing id"}')
-            ok, res = media.download_item({"id": mid, "source": src, "label": label})
+            # 新版 dws 下载聊天图片需要消息 ID，没带时只能退回旧命令
+            ok, res = media.download_item({"id": mid, "source": src, "label": label,
+                                           "message_id": qs.get("message_id", [""])[0],
+                                           "conversation_id": qs.get("conversation_id", [""])[0]})
             if not ok:
                 return self.send(404, json.dumps({"ok": False, "msg": res}, ensure_ascii=False))
             with open(res, "rb") as f:
@@ -1580,6 +1586,43 @@ def me_jira():
     return _me_jira["names"]
 
 
+def promise_detail(pid, before=8, after=30):
+    """承诺 / 等待事项的详情：原消息、同会话前后的对话、附件、催办记录"""
+    with promises.lock:
+        src = promises.S["items"].get(pid)
+        if not src:
+            return False, {"ok": False, "msg": "找不到这条事项，可能已被清理"}
+        # 只挑展示要用的字段：card 里有审批卡片的 nonce，不能带出去
+        it = {k: src.get(k) for k in ("id", "dir", "type", "mid", "conv", "chat", "kind", "to", "what", "when", "due", "status",
+                                      "evidence", "created", "closed", "closed_by", "project", "task", "reminds", "last_remind")}
+        it["nudges"] = [dict(n) for n in src.get("nudges") or []]
+        text, quoted = src.get("text") or "", src.get("quoted") or ""
+    if not it["conv"]:       # 手动记的，没有对应的钉钉消息
+        return True, {"ok": True, "item": it, "messages": [], "omitted": 0}
+
+    when = it["when"][:19]
+    since = (datetime.strptime(when, "%Y-%m-%d %H:%M:%S") - timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
+    msgs, seen = [], set()
+    for m in chat_transcript(it["conv"], since, 10 ** 6)[0]:
+        if m["message_id"] not in seen:
+            seen.add(m["message_id"])
+            msgs.append(m)
+    msgs.sort(key=lambda m: m["when"])
+    idx = next((n for n, m in enumerate(msgs) if m["message_id"] == it["mid"]), None)
+    if idx is None:          # 原消息已被日志轮换掉：用记事项时存下的正文补上
+        idx = sum(1 for m in msgs if m["when"] < when)
+        msgs.insert(idx, {"when": when, "sender": it["to"] if it["type"] == "their" else me_name(), "message_id": it["mid"],
+                          "content": clean_req_content(text) + (f"\n[引用] {quoted}" if quoted else ""),
+                          "attachments": media.extract_media(text)})
+    pre, cur, post = msgs[max(0, idx - before):idx], msgs[idx], msgs[idx + 1:]
+    omitted = max(0, len(post) - after)      # 等得越久越关心最近说了什么，所以略去的是中间靠前的
+    out = []
+    for m in pre + [cur] + post[omitted:]:
+        main, _, q = m["content"].partition("[引用]")
+        out.append({**m, "content": main.strip(), "quoted": q.strip(), "current": m is cur})
+    return True, {"ok": True, "item": it, "messages": out, "omitted": omitted}
+
+
 def promise_api(op, body):
     pid = body.get("id") or ""
     if op == "add":
@@ -1949,7 +1992,8 @@ def chat_transcript(conversation_id, since=None, n=60, until=None):
         if (since and when < since) or (until and when > until):
             continue
         out.append({"when": when, "sender": e.get("sender") or "", "message_id": e.get("message_id"),
-                    "content": clean_req_content(e.get("content") or "")[:800]})
+                    "content": clean_req_content(e.get("content") or "")[:800],
+                    "attachments": media.extract_media(e.get("content") or "")})
     if len(out) > n:      # 太长时保留开头（需求怎么提出的）和结尾（最新结论），砍中间
         head = n // 3
         out = out[:head] + [{"when": out[head]["when"], "sender": "", "message_id": None,

@@ -14,6 +14,7 @@ import uuid
 from datetime import datetime, timedelta
 
 import agent
+import media
 import platform_compat
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -484,9 +485,12 @@ def add_manual(what, to, due, direction="out"):
 
 def payload(direction="out"):
     with lock:
-        items = sorted([i for i in S["items"].values() if i.get("dir", "out") == direction], key=lambda i: i["due"])
+        items = sorted([dict(i) for i in S["items"].values() if i.get("dir", "out") == direction], key=lambda i: i["due"])
     opens = [i for i in items if i["status"] in ("open", "snoozed")]
     closed = sorted([i for i in items if i["status"] in ("done", "dropped")], key=lambda i: i.get("closed") or "", reverse=True)[:15]
+    for i in opens + closed:
+        # 列表里直接露一行原话；手动记的事项原话就是标题，不重复显示
+        i["excerpt"] = media.strip_media(i.get("text")).strip() if i.get("mid") else ""
     for i in opens:
         if direction == "in":
             i["nudge_draft"] = nudge_text(i)

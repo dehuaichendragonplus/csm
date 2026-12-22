@@ -139,8 +139,23 @@ a:hover { text-decoration: underline; }
   padding: 0 22px;
 }
 .view-title { font-size: 14px; font-weight: 650; white-space: nowrap; letter-spacing: -0.01em; }
-.proj-strip { display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; padding: 2px 12px 2px 0; -webkit-mask-image: linear-gradient(to right, #000 92%, transparent 100%); mask-image: linear-gradient(to right, #000 92%, transparent 100%); }
+.proj-wrap { position: relative; flex: 1; min-width: 0; display: flex; }
+.proj-strip { display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; padding: 2px 0; }
 .proj-strip::-webkit-scrollbar { display: none; }
+.proj-strip .chip { flex: none; }
+/* 哪一侧还有没露出来的项目，哪一侧才渐隐并出现翻页按钮 */
+.proj-wrap.more-l .proj-strip { -webkit-mask-image: linear-gradient(to right, transparent 22px, #000 56px); mask-image: linear-gradient(to right, transparent 22px, #000 56px); }
+.proj-wrap.more-r .proj-strip { -webkit-mask-image: linear-gradient(to left, transparent 22px, #000 56px); mask-image: linear-gradient(to left, transparent 22px, #000 56px); }
+.proj-wrap.more-l.more-r .proj-strip { -webkit-mask-image: linear-gradient(to right, transparent 22px, #000 56px calc(100% - 56px), transparent calc(100% - 22px)); mask-image: linear-gradient(to right, transparent 22px, #000 56px calc(100% - 56px), transparent calc(100% - 22px)); }
+.proj-nav {
+  position: absolute; top: 50%; transform: translateY(-50%); z-index: 1; display: none;
+  width: 22px; height: 22px; padding: 0; border-radius: 50%; align-items: center; justify-content: center;
+  border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--ink); font-size: 14px; line-height: 1; cursor: pointer;
+}
+.proj-nav:hover { background: var(--surface-hover); border-color: var(--ink-3); }
+.proj-nav.prev { left: 0; }
+.proj-nav.next { right: 0; }
+.proj-wrap.more-l .proj-nav.prev, .proj-wrap.more-r .proj-nav.next { display: inline-flex; }
 .proj-add-btn { flex: none; }
 .chip {
   height: 24px; padding: 0 9px; border-radius: 999px;
@@ -260,6 +275,20 @@ a:hover { text-decoration: underline; }
 
 .empty { padding: 18px 14px; font-size: 12px; color: var(--ink-3); text-align: center; }
 .empty-slim { padding: 10px 14px; font-size: 12px; color: var(--ink-3); display: flex; align-items: center; justify-content: space-between; }
+
+/* 可点开看详情的行 */
+.row-main.open-detail { cursor: pointer; border-radius: 6px; }
+.row-main.open-detail:hover .row-title { color: var(--accent); }
+.row-main.open-detail:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.row-quote { font-size: 12px; color: var(--ink-2); line-height: 1.48; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 事项详情里的对话 */
+.talk { display: flex; flex-direction: column; gap: 6px; }
+.talk-msg { padding: 7px 10px; border-radius: 8px; border: 1px solid transparent; }
+.talk-msg.current { border-color: var(--accent-bd); background: var(--accent-bg); }
+.talk-body { font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; margin-top: 2px; }
+.talk-quoted { font-size: 11.5px; color: var(--ink-3); border-left: 2px solid var(--border-strong); padding-left: 8px; margin-top: 4px; white-space: pre-wrap; word-break: break-word; }
+.talk-img { max-width: 100%; max-height: 320px; border-radius: 8px; border: 1px solid var(--border); margin-top: 6px; cursor: zoom-in; display: block; }
 
 /* Media chips */
 .media-strip { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
@@ -461,7 +490,7 @@ pre.code {
   .topbar { height: auto; min-height: 48px; flex-wrap: wrap; padding: 8px 12px; gap: 8px; }
   .view-title { flex: 1; }
   .top-actions { gap: 6px; }
-  .proj-strip { order: 3; flex: 1 0 100%; padding: 2px 0; -webkit-mask-image: none; mask-image: none; }
+  .proj-wrap { order: 3; flex: 1 0 100%; }
   .row { flex-direction: column; align-items: stretch; gap: 8px; }
   .row-acts { max-width: none; justify-content: flex-start; }
   .grid-3, .grid-4, .form-row { grid-template-columns: 1fr; }
@@ -527,7 +556,11 @@ pre.code {
   <div class="main">
     <header class="topbar">
       <div class="view-title" id="viewTitle">今日待办</div>
-      <div class="proj-strip" id="projStrip"></div>
+      <div class="proj-wrap" id="projWrap">
+        <button class="proj-nav prev" onclick="scrollProjStrip(-1)" title="往前翻" aria-label="往前翻项目">‹</button>
+        <div class="proj-strip" id="projStrip"></div>
+        <button class="proj-nav next" onclick="scrollProjStrip(1)" title="往后翻" aria-label="往后翻项目">›</button>
+      </div>
       <button class="chip proj-add-btn" onclick="openProjManager()" title="筛选显示的项目标签">+</button>
       <div class="top-actions">
         <button class="search-trigger" onclick="openPalette()">⌕ 搜索 / 跳转 <span class="kbd">⌘K</span></button>
@@ -995,11 +1028,44 @@ function renderProjStrip() {
     const red = failByProj.has(p);
     html.push(`<button class="chip ${PROJ_FILTER === p ? 'active' : ''}" onclick="setProj('${esc(p)}')">${red ? '<span class="dot"></span>' : ''}${esc(p)}${cnt ? ` <span class="mono">${cnt}</span>` : ''}</button>`);
   }
-  $("#projStrip").innerHTML = html.join("");
+  const strip = $("#projStrip");
+  const left = strip.scrollLeft;      // 定时刷新会重建页签，别把用户滑到的位置弹回去
+  strip.innerHTML = html.join("");
+  strip.scrollLeft = left;
+  syncProjStrip();
 }
+function syncProjStrip() {
+  const el = $("#projStrip"), wrap = $("#projWrap");
+  const max = el.scrollWidth - el.clientWidth;
+  wrap.classList.toggle("more-l", el.scrollLeft > 1);
+  wrap.classList.toggle("more-r", el.scrollLeft < max - 1);
+}
+function scrollProjStrip(dir) {
+  const el = $("#projStrip");
+  el.scrollBy({ left: dir * Math.max(120, el.clientWidth * 0.7), behavior: "smooth" });
+}
+function initProjStrip() {
+  const el = $("#projStrip");
+  el.addEventListener("scroll", syncProjStrip, { passive: true });
+  // 普通鼠标只有竖向滚轮：悬停在项目栏上时转成横向滑动
+  el.addEventListener("wheel", e => {
+    if (el.scrollWidth <= el.clientWidth || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
+    e.preventDefault();
+    el.scrollLeft += e.deltaY * (e.deltaMode === 1 ? 16 : 1);
+  }, { passive: false });
+  new ResizeObserver(syncProjStrip).observe(el);
+}
+initProjStrip();
 function setProj(p) {
   PROJ_FILTER = p;
   renderAll();
+  // 选中的页签如果被边缘挡住，滑到能完整看见的位置
+  const el = $("#projStrip"), on = el.querySelector(".chip.active");
+  if (on) {
+    const a = on.getBoundingClientRect(), b = el.getBoundingClientRect(), pad = 60;
+    if (a.left < b.left + pad) el.scrollBy({ left: a.left - b.left - pad, behavior: "smooth" });
+    else if (a.right > b.right - pad) el.scrollBy({ left: a.right - b.right + pad, behavior: "smooth" });
+  }
   if (CUR_VIEW === "system") loadMetrics();
   if (CUR_VIEW === "daily") loadDigest();
 }
@@ -1095,6 +1161,12 @@ function jiraTaskBorderStyle(t) {
   return "border-left:3px solid var(--accent);background:linear-gradient(90deg,color-mix(in srgb,var(--accent-bg) 80%,transparent) 0%,transparent 65%)";
 }
 
+// 承诺 / 等待事项的可点区域：点标题或原话打开详情
+const detailMain = (o, inner) => `<div class="row-main open-detail" role="button" tabindex="0" title="点开看原消息和前后对话"
+    onclick="openPromiseDetail('${esc(o.id)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openPromiseDetail('${esc(o.id)}')}">${inner}
+    ${o.excerpt ? `<div class="row-quote">「${esc(o.excerpt)}」</div>` : ''}</div>`;
+const detailBtn = o => `<button class="btn sm" onclick="openPromiseDetail('${esc(o.id)}')">详情</button>`;
+
 function renderOverview() {
   const dec = buildDecideItems();
   const dp = $("#decidePanel");
@@ -1160,10 +1232,10 @@ function renderOverview() {
       if (it.type === "promise") {
         shownPromiseIds.add(o.id);
         const m = Math.round(dueMin(o.due));
-        return `<div class="row"><div class="row-main">
+        return `<div class="row">${detailMain(o, `
           <div class="row-title"><span class="tag ${m < 0 ? 'red' : 'amber'}">${m < 0 ? `承诺逾期 ${-m}m` : `${m}m 后到期`}</span><span>${esc(o.what)}</span></div>
-          <div class="row-desc">对 ${esc(o.to)} · ${esc(o.chat || '')}</div>
-        </div><div class="row-acts">
+          <div class="row-desc">对 ${esc(o.to)} · ${esc(o.chat || '')}</div>`)}<div class="row-acts">
+          ${detailBtn(o)}
           <button class="btn sm ok" onclick="promAct('${o.id}','done')">已完成</button>
           <button class="btn sm" onclick="promAct('${o.id}','snooze',60)">+1h</button>
           <button class="btn sm" onclick="promAct('${o.id}','drop')">不跟了</button>
@@ -1171,10 +1243,10 @@ function renderOverview() {
       }
       if (it.type === "wait") {
         shownWaitIds.add(o.id);
-        return `<div class="row"><div class="row-main">
+        return `<div class="row">${detailMain(o, `
           <div class="row-title"><span class="tag red">等待超时</span><span>${esc(o.what)}</span></div>
-          <div class="row-desc">等 ${esc(o.to)} · 原定 ${shortTime(o.due)}</div>
-        </div><div class="row-acts">
+          <div class="row-desc">等 ${esc(o.to)} · 原定 ${shortTime(o.due)}</div>`)}<div class="row-acts">
+          ${detailBtn(o)}
           <button class="btn sm primary" onclick="openNudge('${o.id}')">催一下</button>
           <button class="btn sm ok" onclick="promAct('${o.id}','done')">已收到</button>
         </div></div>`;
@@ -1300,10 +1372,10 @@ function renderOverview() {
   $("#promCount").textContent = proms.length;
   $("#promList").innerHTML = !proms.length
     ? `<div class="empty">无其他未闭环承诺</div>`
-    : proms.map(p => `<div class="row"><div class="row-main">
+    : proms.map(p => `<div class="row">${detailMain(p, `
         <div class="row-title">${esc(p.what)}</div>
-        <div class="row-meta"><span>对 ${esc(p.to)}</span><span class="mono">截止 ${shortTime(p.due)}</span></div>
-      </div><div class="row-acts">
+        <div class="row-meta"><span>对 ${esc(p.to)}</span><span class="mono">截止 ${shortTime(p.due)}</span></div>`)}<div class="row-acts">
+        ${detailBtn(p)}
         <button class="btn sm ok" onclick="promAct('${p.id}','done')">完成</button>
         <button class="btn sm" onclick="promAct('${p.id}','snooze',60)">+1h</button>
         ${p.project ? `<button class="btn sm ghost" onclick="promAi('${p.id}')">AI</button>` : ''}
@@ -1313,30 +1385,28 @@ function renderOverview() {
   const pClosed = ((D.promises || {}).closed || []).filter(p => !p.project || (isMyProj(p.project) && matchProj(p.project)));
   $("#promClosedFold").hidden = !pClosed.length;
   $("#promClosedSum").textContent = `已闭环记录（${pClosed.length}）`;
-  $("#promClosedList").innerHTML = pClosed.slice(0, 12).map(p => `<div class="row"><div class="row-main">
+  $("#promClosedList").innerHTML = pClosed.slice(0, 12).map(p => `<div class="row">${detailMain(p, `
     <div class="row-title"><span class="tag">${p.status === 'done' ? '已完成' : '已忽略'}</span><span>${esc(p.what)}</span></div>
-    <div class="row-meta"><span>对 ${esc(p.to)}</span><span class="mono">${shortTime(p.closed || p.when)}</span></div>
-  </div></div>`).join("");
+    <div class="row-meta"><span>对 ${esc(p.to)}</span><span class="mono">${shortTime(p.closed || p.when)}</span></div>`)}</div>`).join("");
 
   // Waits (deduplicated against decidePanel!)
   const waits = ((D.waits || {}).open || []).filter(w => !shownWaitIds.has(w.id));
   $("#waitCount").textContent = waits.length;
   $("#waitList").innerHTML = !waits.length
     ? `<div class="empty">无其他等待事项</div>`
-    : waits.map(w => `<div class="row"><div class="row-main">
+    : waits.map(w => `<div class="row">${detailMain(w, `
         <div class="row-title">${esc(w.what)}</div>
-        <div class="row-meta"><span>等 ${esc(w.to)}</span><span class="mono">期望 ${shortTime(w.due)}</span></div>
-      </div><div class="row-acts">
+        <div class="row-meta"><span>等 ${esc(w.to)}</span><span class="mono">期望 ${shortTime(w.due)}</span></div>`)}<div class="row-acts">
+        ${detailBtn(w)}
         <button class="btn sm" onclick="openNudge('${w.id}')">催办</button>
         <button class="btn sm ok" onclick="promAct('${w.id}','done')">收到</button>
       </div></div>`).join("");
   const wClosed = ((D.waits || {}).closed || []).filter(w => !w.project || (isMyProj(w.project) && matchProj(w.project)));
   $("#waitClosedFold").hidden = !wClosed.length;
   $("#waitClosedSum").textContent = `已闭环记录（${wClosed.length}）`;
-  $("#waitClosedList").innerHTML = wClosed.slice(0, 12).map(w => `<div class="row"><div class="row-main">
+  $("#waitClosedList").innerHTML = wClosed.slice(0, 12).map(w => `<div class="row">${detailMain(w, `
     <div class="row-title"><span class="tag">${w.status === 'done' ? '已收到' : '已忽略'}</span><span>${esc(w.what)}</span></div>
-    <div class="row-meta"><span>等 ${esc(w.to)}</span><span class="mono">${shortTime(w.closed || w.when)}</span></div>
-  </div></div>`).join("");
+    <div class="row-meta"><span>等 ${esc(w.to)}</span><span class="mono">${shortTime(w.closed || w.when)}</span></div>`)}</div>`).join("");
 
   // Release reminders fold (grouped by project, scoped to configured projects)
   const relOpenMap = window._relOpenMap || (window._relOpenMap = {});
@@ -1941,10 +2011,80 @@ function closeModal() {
   }
 }
 
-function previewMedia(id, source, label) {
-  const url = `/api/media?id=${encodeURIComponent(id)}&source=${encodeURIComponent(source)}&label=${encodeURIComponent(label)}`;
+// from = { message_id, conversation_id }：新版 dws 下载聊天图片需要知道它属于哪条消息
+function mediaUrl(id, source, label, from = {}) {
+  return "/api/media?" + new URLSearchParams({ id, source, label, message_id: from.message_id || "", conversation_id: from.conversation_id || "" });
+}
+function previewMedia(id, source, label, from) {
+  const url = esc(mediaUrl(id, source, label, from));
   openModal(label, `<div style="text-align:center"><img src="${url}" style="max-width:100%;max-height:66vh;border-radius:8px;border:1px solid var(--border)" onerror="this.outerHTML='<div class=empty>附件下载失败或非图片格式</div>'"></div>`,
     `<a class="btn" href="${url}" target="_blank">新窗口打开</a><button class="btn primary" onclick="closeModal()">关闭</button>`);
+}
+function previewMediaEl(el) {
+  const d = el.dataset;
+  previewMedia(d.id, d.source, d.label, { message_id: d.mid, conversation_id: d.conv });
+}
+
+let _detailSeq = 0;
+async function openPromiseDetail(id) {
+  const seq = ++_detailSeq;
+  openModal("事项详情", `<div class="empty" id="pdLoading${seq}">正在加载原消息和对话…</div>`, "", "wide");
+  let r;
+  try { r = await api(`/api/promise/detail?id=${encodeURIComponent(id)}`); } catch (e) { r = { ok: false, msg: e.message }; }
+  if (!$(`#pdLoading${seq}`)) return;      // 加载期间已经关掉或打开了别的弹窗
+  if (!r.ok || !r.item) {
+    $(`#pdLoading${seq}`).textContent = "加载失败：" + (r.msg || "未知错误");
+    return;
+  }
+  const it = r.item, isIn = it.dir === "in", open = ["open", "snoozed"].includes(it.status);
+  const late = open && dueMin(it.due) < 0;
+  const status = open ? (late ? ["已超时", "red"] : [it.status === "snoozed" ? "已推迟" : (isIn ? "等待中" : "进行中"), "amber"])
+    : it.status === "done" ? [isIn ? "已收到" : "已完成", "green"] : ["不再跟踪", ""];
+  const origin = !it.mid ? "手动记录" : !isIn ? "我在钉钉里答应的" : it.type === "their" ? "对方答应我的" : "我托对方办的";
+  const attHtml = m => (m.attachments || []).map(a => {
+    const data = `data-id="${esc(a.id)}" data-source="${esc(a.source)}" data-label="${esc(a.label)}" data-mid="${esc(m.message_id || '')}" data-conv="${esc(it.conv || '')}"`;
+    const chip = `<button class="media-chip" ${data} onclick="previewMediaEl(this)">${a.kind === 'image' ? '🖼' : '📎'} ${esc(a.label)}</button>`;
+    // 原消息的图直接铺开；前后对话里的图点了才下载
+    return m.current && a.kind === "image"
+      ? `<img class="talk-img" alt="${esc(a.label)}" ${data} src="${esc(mediaUrl(a.id, a.source, a.label, { message_id: m.message_id, conversation_id: it.conv }))}" onclick="previewMediaEl(this)" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><div hidden class="row-meta">图片下载失败 ${chip}</div>`
+      : `<div class="media-strip" style="margin-top:4px">${chip}</div>`;
+  }).join("");
+  const msgs = r.messages || [];
+  const rows = msgs.map((m, i) => {
+    const gap = r.omitted && i > 0 && msgs[i - 1].current ? `<div class="empty-slim">……中间省略 ${r.omitted} 条……</div>` : "";
+    return `${gap}<div class="talk-msg ${m.current ? 'current' : ''}">
+      <div class="row-meta"><span style="color:var(--ink-2);font-weight:600">${esc(m.sender || '未知')}</span><span class="mono">${shortTime(m.when)}</span>${m.current ? '<span class="tag accent">原消息</span>' : ''}</div>
+      ${m.quoted ? `<div class="talk-quoted">${esc(m.quoted)}</div>` : ''}
+      ${m.content ? `<div class="talk-body">${esc(m.content)}</div>` : ''}${attHtml(m)}</div>`;
+  });
+  // 原消息要一打开就看得到：前文只露最近两条，更早的折叠
+  const early = Math.max(0, msgs.findIndex(m => m.current) - 2);
+  const talk = (early ? `<details><summary class="row-meta" style="cursor:pointer;display:list-item;margin-left:16px">更早的对话（${early} 条）</summary><div class="talk" style="margin-top:6px">${rows.slice(0, early).join("")}</div></details>` : "") + rows.slice(early).join("");
+  const NS = { sent: ["已送达", "green"], unknown: ["回执未知", "amber"], failed: ["发送失败", "red"] };
+  const nudges = (it.nudges || []).map(n => {
+    const [l, c] = NS[n.state] || [n.state || "", ""];
+    return `<div class="talk-msg"><div class="row-meta"><span class="mono">${shortTime(n.t)}</span><span class="tag ${c}">${esc(l)}</span></div><div class="talk-body">${esc(n.text)}</div></div>`;
+  }).join("");
+  const body = `
+    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+      <span class="tag ${status[1]}">${esc(status[0])}</span><span class="tag">${origin}</span>${it.project ? `<span class="tag accent">${esc(it.project)}</span>` : ''}
+    </div>
+    <div style="font-size:15px;font-weight:650;line-height:1.45">${esc(it.what)}</div>
+    <div class="row-meta">
+      <span>${isIn ? '等' : '对'} ${esc(it.to)}</span>
+      ${it.chat && it.mid ? `<span>${it.kind === 'all-direct' ? '单聊' : '群聊'}「${esc(it.chat)}」</span>` : ''}
+      <span class="mono">${it.mid ? '消息时间' : '记录时间'} ${shortTime(it.when)}</span>
+      <span class="mono" ${late ? 'style="color:var(--red)"' : ''}>${isIn ? '期望' : '截止'} ${shortTime(it.due)}</span>
+      ${it.closed ? `<span class="mono">闭环 ${shortTime(it.closed)}（${it.closed_by === 'auto' ? 'AI 自动判断' : '手动'}）</span>` : ''}
+    </div>
+    ${it.evidence ? `<div class="field"><label>闭环依据</label><div style="font-size:12.5px;line-height:1.6">${esc(it.evidence)}</div></div>` : ''}
+    <div class="field"><label>${it.mid ? '原消息与前后对话' : '来源'}</label>${talk ? `<div class="talk">${talk}</div>` : '<div class="empty">这条是手动记的，没有对应的钉钉消息</div>'}</div>
+    ${nudges ? `<div class="field"><label>催办记录（${it.nudges.length}）</label><div class="talk">${nudges}</div></div>` : ''}`;
+  const act = (cls, js, label) => `<button class="btn ${cls}" onclick="closeModal();${js}">${label}</button>`;
+  const foot = !open ? `<button class="btn primary" onclick="closeModal()">关闭</button>`
+    : isIn ? `${act('', `promAct('${esc(it.id)}','drop')`, '不用等了')}${it.mid ? act('primary', `openNudge('${esc(it.id)}')`, '催一下') : ''}${act('ok', `promAct('${esc(it.id)}','done')`, '已收到')}`
+      : `${act('', `promAct('${esc(it.id)}','drop')`, '不跟了')}${act('', `promAct('${esc(it.id)}','snooze',60)`, '+1h')}${it.project && it.mid ? act('', `promAi('${esc(it.id)}')`, '交给 AI') : ''}${act('ok', `promAct('${esc(it.id)}','done')`, '已完成')}`;
+  replaceModal(`${isIn ? '等待' : '承诺'}详情 · ${it.to}`, body, foot, "wide");
 }
 
 async function openApprove(tid) {
