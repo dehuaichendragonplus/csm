@@ -1598,7 +1598,7 @@ def promise_detail(pid, before=8, after=30):
         it["nudges"] = [dict(n) for n in src.get("nudges") or []]
         text, quoted = src.get("text") or "", src.get("quoted") or ""
     if not it["conv"]:       # 手动记的，没有对应的钉钉消息
-        return True, {"ok": True, "item": it, "messages": [], "omitted": 0}
+        return True, {"ok": True, "item": it, "messages": [], "omitted": 0, "source_text": text if text != it["what"] else ""}
 
     when = it["when"][:19]
     since = (datetime.strptime(when, "%Y-%m-%d %H:%M:%S") - timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
@@ -1625,9 +1625,16 @@ def promise_detail(pid, before=8, after=30):
 
 def promise_api(op, body):
     pid = body.get("id") or ""
+    if op == "compose":  # 一段描述 → AI 拆成事项，只返回给前端核对，不入库
+        ok, res = promises.compose(str(body.get("text") or ""), "in" if body.get("dir") == "in" else "out", my_projects())
+        return ok, {"ok": ok, "items": res} if ok else {"ok": ok, "msg": res}
     if op == "add":
-        ok, msg = promises.add_manual(str(body.get("what") or "").strip(), str(body.get("to") or "").strip(),
-                                      str(body.get("due") or "").strip(), "in" if body.get("dir") == "in" else "out")
+        rows = body.get("items")
+        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+            return False, {"ok": False, "msg": "没有要添加的事项"}
+        known = my_projects()
+        ok, msg = promises.add_many([{**r, "project": r.get("project") if r.get("project") in known else None} for r in rows],
+                                    str(body.get("text") or ""))
         return ok, {"ok": ok, "msg": msg}
     if op == "nudge":
         ok, msg = promises.nudge(pid, str(body.get("text") or "").strip() or None)

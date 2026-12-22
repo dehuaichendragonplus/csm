@@ -430,6 +430,7 @@ details.fold[open] > summary::before { content: "▾"; }
 }
 .modal.wide { width: min(980px, 96vw); }
 .modal.narrow { width: min(480px, 94vw); }
+.modal.compose { width: min(600px, 94vw); }
 .modal-hd { padding: 13px 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; }
 .modal-hd h3 { margin: 0; font-size: 14px; font-weight: 650; }
 .modal-bd { padding: 14px 16px; overflow: auto; flex: 1; display: flex; flex-direction: column; gap: 12px; }
@@ -445,6 +446,31 @@ details.fold[open] > summary::before { content: "▾"; }
 }
 .input:focus, .select:focus, .textarea:focus { border-color: var(--accent); }
 .textarea { min-height: 90px; resize: vertical; line-height: 1.5; }
+.input[type="datetime-local"] { color-scheme: dark; }
+[data-theme="light"] .input[type="datetime-local"] { color-scheme: light; }
+
+/* 记一条：描述 → AI 拆出的事项 */
+.cp-text { min-height: 104px; font-size: 14px; line-height: 1.6; padding: 10px 12px; }
+.cp-note { font-size: 12px; line-height: 1.5; color: var(--ink-2); }
+.cp-note:empty { display: none; }
+.cp-note.err { color: var(--red); }
+.cp-items { display: flex; flex-direction: column; }
+.cp-items:empty { display: none; }
+.cp-item { padding: 14px 0; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
+.cp-item:last-child { padding-bottom: 2px; }
+.cp-head { display: flex; align-items: center; gap: 8px; }
+.cp-head .input { flex: 1; min-width: 0; font-size: 13.5px; font-weight: 600; }
+.cp-head .seg { flex: none; }
+.cp-grid { display: grid; grid-template-columns: 1fr 1.25fr 1fr; gap: 10px; align-items: start; }
+.cp-hint { font-size: 11px; line-height: 1.4; color: var(--ink-3); }
+.cp-item .input.miss { border-color: var(--amber); }
+.cp-ft-note { margin-right: auto; align-self: center; font-size: 11.5px; color: var(--ink-3); }
+@media (max-width: 560px) {
+  .cp-grid { grid-template-columns: 1fr; }
+  .cp-head { flex-wrap: wrap; }
+  .cp-head .input { order: 3; flex: 1 0 100%; }
+  .cp-head .btn { margin-left: auto; }
+}
 pre.code {
   margin: 0; padding: 11px 12px; border-radius: 8px;
   background: var(--bg); border: 1px solid var(--border);
@@ -496,7 +522,7 @@ pre.code {
   .grid-3, .grid-4, .form-row { grid-template-columns: 1fr; }
   .panel-hd { flex-wrap: wrap; }
   .backdrop { padding: 10px; }
-  .modal, .modal.wide, .modal.narrow { width: 100%; max-height: 92vh; }
+  .modal, .modal.wide, .modal.narrow, .modal.compose { width: 100%; max-height: 92vh; }
   .toast { left: 12px; right: 12px; bottom: 12px; max-width: none; }
 }
 
@@ -2078,7 +2104,7 @@ async function openPromiseDetail(id) {
       ${it.closed ? `<span class="mono">闭环 ${shortTime(it.closed)}（${it.closed_by === 'auto' ? 'AI 自动判断' : '手动'}）</span>` : ''}
     </div>
     ${it.evidence ? `<div class="field"><label>闭环依据</label><div style="font-size:12.5px;line-height:1.6">${esc(it.evidence)}</div></div>` : ''}
-    <div class="field"><label>${it.mid ? '原消息与前后对话' : '来源'}</label>${talk ? `<div class="talk">${talk}</div>` : '<div class="empty">这条是手动记的，没有对应的钉钉消息</div>'}</div>
+    <div class="field"><label>${it.mid ? '原消息与前后对话' : '来源'}</label>${talk ? `<div class="talk">${talk}</div>` : r.source_text ? `<div class="talk-msg current"><div class="row-meta">记录时写的描述</div><div class="talk-body">${esc(r.source_text)}</div></div>` : '<div class="empty">这条是手动记的，没有对应的钉钉消息</div>'}</div>
     ${nudges ? `<div class="field"><label>催办记录（${it.nudges.length}）</label><div class="talk">${nudges}</div></div>` : ''}`;
   const act = (cls, js, label) => `<button class="btn ${cls}" onclick="closeModal();${js}">${label}</button>`;
   const foot = !open ? `<button class="btn primary" onclick="closeModal()">关闭</button>`
@@ -2282,20 +2308,130 @@ async function sendReply(ids, dup) {
   loadData();
 }
 
+// 记一条：写一段描述 → AI 拆成事项（做什么 / 对谁 / 时间 / 项目）→ 核对后添加
+let _cp = null;
 function openPromiseAdd(dir) {
-  openModal(dir === "in" ? "新增等待回复" : "新增我的承诺", `
-    <div class="field"><label>事项内容</label><input class="input" id="prWhat" placeholder="例如：把 iOS 证书导出发给我"></div>
-    <div class="form-row">
-      <div class="field"><label>${dir === "in" ? "等谁" : "对谁"}</label><input class="input" id="prTo" placeholder="姓名"></div>
-      <div class="field"><label>时间（YYYY-MM-DD HH:MM，可空）</label><input class="input" id="prDue" placeholder="留空默认 24 小时后"></div>
-    </div>
-  `, `<button class="btn primary" onclick="savePromiseAdd('${dir}')">添加</button>`, "narrow");
+  _cp = { dir, items: [], text: "", busy: false };
+  const isIn = dir === "in";
+  openModal(isIn ? "记一条等待回复" : "记一条我的承诺", `
+    <textarea class="textarea cp-text" id="cpText" maxlength="2000" aria-label="描述" placeholder="${isIn
+      ? "在等谁给什么？例如：等志强明天下午把关卡配置表发我，还有小王周五前给 iOS 崩溃的结论"
+      : "答应了谁什么事？例如：明天下午把 iOS 证书导出来发给志强，周五前给小王出个测试包"}"></textarea>
+    <div class="cp-note" id="cpNote" role="status">直接写就行，事项、对方、时间和项目由 AI 识别，一次写几件也可以。</div>
+    <div class="cp-items" id="cpItems"></div>
+  `, `<span class="cp-ft-note" id="cpKey">${/Mac/.test(navigator.platform) ? "⌘" : "Ctrl"} + Enter 分析</span>
+    <button class="btn ghost" id="cpManual" onclick="composeManual()">手动填写</button>
+    <button class="btn primary" id="cpRun" onclick="runCompose()">AI 分析</button>
+    <button class="btn primary" id="cpAdd" onclick="savePromiseAdd()" hidden>添加</button>`, "compose");
+  const ta = $("#cpText");
+  ta.onkeydown = e => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.isComposing) { e.preventDefault(); runCompose(); }
+  };
+  ta.focus();
 }
-async function savePromiseAdd(dir) {
-  const r = await post("/api/promise/add", { what: $("#prWhat").value, to: $("#prTo").value, due: $("#prDue").value, dir });
-  toast(r.msg || "已添加");
-  if (r.ok) closeModal();
-  loadData();
+function composeNote(text, err = false) {
+  const n = $("#cpNote");
+  n.textContent = text;
+  n.classList.toggle("err", err);
+}
+function composeButtons() {
+  const has = _cp.items.length > 0, run = $("#cpRun"), add = $("#cpAdd");
+  $("#cpText").readOnly = _cp.busy;
+  $("#cpManual").hidden = has;
+  $("#cpKey").hidden = has;
+  $("#cpManual").disabled = run.disabled = add.disabled = _cp.busy;
+  run.classList.toggle("primary", !has);
+  if (!_cp.busy) run.textContent = has ? "重新分析" : "AI 分析";
+  add.hidden = !has;
+  add.textContent = _cp.items.length > 1 ? `添加 ${_cp.items.length} 条` : "添加";
+}
+async function runCompose() {
+  const ctx = _cp, ta = $("#cpText");
+  if (!ctx || ctx.busy) return;
+  const text = ta.value.trim();
+  if (!text) { composeNote("先写一句要跟踪的事", true); return ta.focus(); }
+  ctx.busy = true;
+  composeButtons();
+  const t0 = Date.now(), run = $("#cpRun");
+  const tick = () => { run.textContent = `分析中 ${Math.floor((Date.now() - t0) / 1000)}s`; };
+  tick();
+  const timer = setInterval(tick, 500);
+  composeNote("正在识别事项、对方和时间…");
+  let r;
+  try { r = await post("/api/promise/compose", { text, dir: ctx.dir }); } catch (e) { r = { ok: false, msg: "连不上后台：" + e.message }; }
+  clearInterval(timer);
+  ctx.busy = false;
+  if (_cp !== ctx || !ta.isConnected) return;      // 分析期间弹窗已经关掉
+  if (r.ok && (r.items || []).length) {
+    ctx.items = r.items;
+    ctx.text = text;
+    composeNote(r.items.length > 1 ? `识别出 ${r.items.length} 件事，核对后添加。` : "核对一下，没问题就添加。");
+    drawComposeItems();
+    ($("#cpItems .miss") || $("#cpAdd")).focus();
+  } else {
+    composeButtons();
+    composeNote((r.msg || "AI 分析失败") + (ctx.items.length ? "。下面仍是上一次的结果。" : "。可以重试，或点「手动填写」。"), true);
+  }
+}
+function composeManual() {
+  const text = $("#cpText").value.trim(), d = new Date(Date.now() + 24 * 3600e3);
+  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  _cp.items = [{ dir: _cp.dir, what: text.slice(0, 60), to: "", due: d.toISOString().slice(0, 16), due_note: "默认 24 小时后", project: "" }];
+  _cp.text = text;
+  composeNote("");
+  drawComposeItems();
+  $("#cpItems input").focus();
+}
+function drawComposeItems() {
+  const projs = D.my_projects || [];
+  $("#cpItems").innerHTML = _cp.items.map((it, i) => {
+    const isIn = it.dir === "in";
+    return `<div class="cp-item">
+      <div class="cp-head">
+        <div class="seg" role="group" aria-label="方向">
+          <button class="${isIn ? "" : "active"}" aria-pressed="${!isIn}" onclick="setComposeDir(${i},'out')">我要做</button><button class="${isIn ? "active" : ""}" aria-pressed="${isIn}" onclick="setComposeDir(${i},'in')">等对方</button>
+        </div>
+        <input class="input" aria-label="事项" value="${esc(it.what)}" placeholder="${isIn ? "在等什么" : "要做什么"}" oninput="editCompose(this,${i},'what')">
+        ${_cp.items.length > 1 ? `<button class="btn sm ghost" aria-label="去掉这条" title="去掉这条" onclick="dropCompose(${i})">✕</button>` : ""}
+      </div>
+      <div class="cp-grid">
+        <div class="field"><label for="cpTo${i}">${isIn ? "等谁" : "对谁"}</label><input class="input ${isIn && !it.to ? "miss" : ""}" id="cpTo${i}" value="${esc(it.to)}" placeholder="${isIn ? "填一下对方" : "没提到，可不填"}" oninput="editCompose(this,${i},'to')"></div>
+        <div class="field"><label for="cpDue${i}">${isIn ? "期望时间" : "截止时间"}</label><input class="input" type="datetime-local" id="cpDue${i}" value="${esc(String(it.due || "").replace(" ", "T"))}" oninput="editCompose(this,${i},'due')">
+          ${it.due_note ? `<span class="cp-hint">${esc(it.due_note)}</span>` : ""}</div>
+        <div class="field"><label for="cpProj${i}">项目</label><select class="select" id="cpProj${i}" onchange="editCompose(this,${i},'project')"><option value="">不关联</option>${projs.map(p => `<option value="${esc(p)}" ${p === it.project ? "selected" : ""}>${esc(p)}</option>`).join("")}</select></div>
+      </div>
+    </div>`;
+  }).join("");
+  composeButtons();
+}
+function editCompose(el, i, key) {
+  const it = _cp.items[i];
+  it[key] = el.value;
+  if (key === "to") el.classList.toggle("miss", it.dir === "in" && !el.value.trim());
+  if (key === "due" && it.due_note) {      // 自己改过时间，推断说明就不成立了
+    it.due_note = "";
+    el.parentElement.querySelector(".cp-hint")?.remove();
+  }
+}
+function setComposeDir(i, dir) { _cp.items[i].dir = dir; drawComposeItems(); }
+function dropCompose(i) { _cp.items.splice(i, 1); drawComposeItems(); }
+async function savePromiseAdd() {
+  const ctx = _cp;
+  if (ctx.busy) return;
+  ctx.busy = true;
+  composeButtons();
+  let r;
+  try { r = await post("/api/promise/add", { items: ctx.items, text: ctx.text }); } catch (e) { r = { ok: false, msg: "连不上后台：" + e.message }; }
+  ctx.busy = false;
+  const live = _cp === ctx && $("#cpText");
+  if (r.ok) {
+    toast(r.msg || "已添加");
+    if (live) closeModal();
+    loadData();
+  } else if (live) {
+    composeButtons();
+    composeNote(r.msg || "添加失败", true);
+  } else toast(r.msg || "添加失败");
 }
 function openNudge(id) {
   const w = ((D.waits || {}).open || []).find(x => x.id === id);
