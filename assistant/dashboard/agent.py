@@ -11,6 +11,7 @@
 """
 import json
 import os
+import re
 import shlex
 import subprocess
 import urllib.parse
@@ -209,19 +210,40 @@ def model_for(purpose=None):
     return cfg.get("default") or LIGHT_MODEL
 
 
-def call_claude(prompt, cwd, tools=True, timeout=900, model=None, purpose=None):
-    """返回 (ok, text, session_id, cost)；模型优先级：显式 model > 设置里该 purpose 的模型 > 默认模型"""
+# 轻量启动：不加载 MCP、插件和用户 / 项目设置。这些内容每次要占几万 token、多等好几秒，而纯文本判定完全用不上
+LEAN_ARGS = ["--strict-mcp-config", "--setting-sources", ""]
+# 只有这两类失败值得按常规方式重试：CLI 太旧不认参数、登录信息写在用户设置里。限流 / 超时等重试也没用，只会多花钱
+LEAN_RETRY_RE = re.compile(r"unknown option|setting.?source|未登录|API key", re.I)
+_lean_off = False          # 本机确认过轻量启动不可用，之后不再每次先失败一遍
+
+
+def call_claude(prompt, cwd, tools=True, timeout=900, model=None, purpose=None, lean=None, effort=None, claude_bin=None):
+    """返回 (ok, text, session_id, cost)；模型优先级：显式 model > 设置里该 purpose 的模型 > 默认模型。
+    lean：轻量启动，默认跟随「不用工具」；要读项目设置 / CLAUDE.md 的深度分析不能用。
+    effort：推理强度，只给界面上等着结果的简单任务传 "low" """
+    global _lean_off
     model = model or model_for(purpose)
-    claude_bin = platform_compat.find_executable("claude")
+    claude_bin = claude_bin or platform_compat.find_executable("claude")
     if not claude_bin:
         return False, "未检测到本机 claude CLI", None, None
     cmd = [claude_bin, "-p", prompt, "--output-format", "json"] + (["--model", model] if model else [])
     cmd += ["--allowedTools", *READONLY_TOOLS, "--disallowedTools", *DENY_TOOLS] if tools else ["--tools", ""]
+    if (not tools if lean is None else lean) and not _lean_off:
+        res = _run_claude(cmd + LEAN_ARGS + (["--effort", effort] if effort else []), cwd, timeout)
+        if res[0] or not LEAN_RETRY_RE.search(str(res[1])):
+            return res
+        full = _run_claude(cmd, cwd, timeout)
+        _lean_off = full[0]
+        return full
+    return _run_claude(cmd, cwd, timeout)
+
+
+def _run_claude(cmd, cwd, timeout):
     try:
         p = platform_compat.run_utf8(cmd, timeout=timeout, cwd=cwd, base_env=child_env())
         out = json.loads(p.stdout)
     except subprocess.TimeoutExpired:
-        return False, f"超时（{timeout // 60} 分钟）", None, None
+        return False, f"超时（{timeout // 60} 分钟）" if timeout >= 60 else f"超时（{timeout} 秒）", None, None
     except OSError as ex:
         return False, f"无法启动 claude CLI：{ex}", None, None
     except ValueError:

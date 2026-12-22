@@ -12,6 +12,7 @@ import os
 import re
 import time
 
+import agent
 import platform_compat
 
 SKIP_DIRS = {
@@ -426,14 +427,6 @@ def scan_projects(
     return groups
 
 
-def _discovery_model():
-    try:
-        import agent
-        return agent.model_for("discovery")
-    except Exception:
-        return "sonnet"
-
-
 def classify_with_ai(
     candidates: list[dict],
     template_projects: list[dict] | None = None,
@@ -466,8 +459,8 @@ def classify_with_ai(
         f"待归类仓库：{json.dumps(slim, ensure_ascii=False)}"
     )
     try:
-        p = platform_compat.run_utf8([exe, "-p", prompt, "--model", _discovery_model(), "--output-format", "text"], timeout=timeout)
-        raw = (p.stdout or "").strip()
+        _, text, _, _ = agent.call_claude(prompt, None, tools=False, timeout=timeout, purpose="discovery", claude_bin=exe)
+        raw = (text or "").strip()
         m = re.search(r"\{[\s\S]*\}", raw)
         if not m:
             return {"groups": candidates, "inferred_profile": fallback_profile, "used_ai": False}
@@ -610,8 +603,8 @@ def _ai_assign(projects_slim: list[dict], repos_slim: list[dict], claude_bin: st
         f"候选仓库：{json.dumps(repos_slim, ensure_ascii=False)}"
     )
     try:
-        p = platform_compat.run_utf8([exe, "-p", prompt, "--model", _discovery_model(), "--output-format", "text"], timeout=timeout)
-        m = re.search(r"\{[\s\S]*\}", (p.stdout or "").strip())
+        _, text, _, _ = agent.call_claude(prompt, None, tools=False, timeout=timeout, purpose="discovery", claude_bin=exe)
+        m = re.search(r"\{[\s\S]*\}", (text or "").strip())
         if not m:
             return None
         parsed = json.loads(m.group(0))
