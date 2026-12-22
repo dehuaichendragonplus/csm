@@ -280,7 +280,10 @@ def send_start_card(t):
              _txt("t", f"🤖 想开工：{t['title'][:60]}", 2),
              _txt("m", f"{cat} · {t.get('project') or '未识别项目'} · {t.get('created', '')[5:16]}", 1),
              _txt("d", detail, 6),
-             _txt("w", "确认后：在独立 worktree 里改，改完先编译，进入待审再发审批卡片；合并 / 推送 / Jira / 回群仍按授权级别执行。不确认就不会执行。", 3),
+             _txt("w", ("确认后：直接在项目主仓库当前分支上开任务分支改，改完在工程里验证、再编译，进入待审再发审批卡片；"
+                        "审核期间主仓库停在任务分支，通过后合并回原分支，放弃则切回并删掉分支。"
+                        if autorun.use_inplace(t) else "确认后：在独立 worktree 里改，改完先编译，进入待审再发审批卡片；")
+                  + "合并 / 推送 / Jira / 回群仍按授权级别执行。不确认就不会执行。", 4 if autorun.use_inplace(t) else 3),
              {"id": "fb", "component": "TextField", "label": "你的意见（选填）：确认时带给 Claude 照做；不做时记为理由", "value": {"path": "/form/text"}},
              *bcomps, _txt("status", {"path": "/ui/status"}, 2)]
     msgs = [{"version": "v1.0", "createSurface": {"surfaceId": sid, "catalogId": CATALOG}},

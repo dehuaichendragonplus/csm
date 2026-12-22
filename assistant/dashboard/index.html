@@ -1388,7 +1388,7 @@ function renderEngine() {
   $("#pauseBtn").textContent = st.paused ? "恢复执行" : "暂停";
   const card = auto.card || {};
   const wlLen = (st.projects || []).length;
-  $("#engineMeta").textContent = `状态：${st.paused ? '已暂停' : '运行中'} · 卡片回调：${card.listener || '未知'} · 编译检查：${st.compile_check ? '开' : '关'} · 白名单：${wlLen ? wlLen + ' 个项目' : '0 个项目（自动接单未生效）'}`;
+  $("#engineMeta").textContent = `状态：${st.paused ? '已暂停' : '运行中'} · 卡片回调：${card.listener || '未知'} · 编译检查：${st.compile_check ? '开' : '关'} · 改代码的位置：${st.inplace === false ? '独立 worktree' : '主仓库任务分支'} · 白名单：${wlLen ? wlLen + ' 个项目' : '0 个项目（自动接单未生效）'}`;
   const tt = auto.today_tokens || {};
   $("#engineBudget").textContent = `今日 $${Number(auto.today_cost || 0).toFixed(2)} / $${Number(st.daily_budget || 20).toFixed(2)} · Token ${fmtTok(tt.total || 0)}`;
 
@@ -1426,7 +1426,7 @@ function renderTaskRow(t) {
       ${comp === 'ok' ? '<span class="tag green">编译通过</span>' : comp === 'fail' ? '<span class="tag red">编译失败</span>' : ''}
       <span>${esc(t.title)}</span>
     </div>
-    <div class="row-desc">${esc(((t.final || {}).summary || t.error || '').slice(0, 160))}</div>
+    <div class="row-desc">${esc(((t.status === 'queued' && t.wait_reason) || (t.final || {}).summary || t.error || '').slice(0, 160))}</div>
     <div class="row-meta mono"><span>${esc(t.id)}</span><span>${shortTime(t.created)}</span>${t.branch ? `<span>${esc(t.branch)}</span>` : ''}${(t.token_totals || {}).total ? `<span title="输入 ${t.token_totals.input} / 输出 ${t.token_totals.output} / 缓存创建 ${t.token_totals.cache_create} / 缓存读取 ${t.token_totals.cache_read}">${fmtTok(t.token_totals.total)} tok</span>` : ''}</div>
   </div><div class="row-acts">
     ${t.status === 'awaiting' ? `<button class="btn sm ok" onclick="startDecision('${t.id}',true)">确认开工</button><button class="btn sm" onclick="startDecision('${t.id}',false)">不做</button>` : ''}
@@ -1757,7 +1757,7 @@ async function waitAct(root, go) {
   loadData();
 }
 async function startReq(ids, force = false) {
-  toast("正在派活…", 15000);       // 点了立刻有反馈；后台建 worktree 可能要几秒
+  toast("正在派活…", 15000);       // 点了立刻有反馈；后台开任务分支 / 建 worktree 可能要几秒
   let r;
   try {
     r = await post("/api/auto/start_req", { ids, force });
@@ -1997,6 +1997,9 @@ async function openApprove(tid) {
   openModal(t.title, `
     ${head}
     ${errText ? `<div style="font-size:12.5px;color:#f87171">❌ ${esc(errText)}</div>` : ''}
+    ${t.status === 'queued' && t.wait_reason ? `<div style="font-size:12.5px;color:#fbbf24">⏳ ${esc(t.wait_reason)}</div>` : ''}
+    ${t.inplace ? `<div style="font-size:12px;color:var(--ink-2)">📍 直接在主仓库改：<span class="mono">${esc(t.repo || '')}</span>，任务分支 <span class="mono">${esc(t.branch || '')}</span>（基于 ${esc(t.base_branch || '')}）。${t.holds_repo ? (['done', 'rejected', 'cancelled'].includes(t.status) ? '' : '主仓库现在停在这个分支上，可以直接在 Unity 里验证；通过后合并回 ' + esc(t.base_branch || '') + ' 并切回去，放弃则切回去并删掉分支。') : (t.status === 'review' ? '已合并，主仓库已回到 ' + esc(t.base_branch || '') + '。' : '')}</div>` : ''}
+    ${t.cleanup_error ? `<div style="font-size:12.5px;color:#f87171">⚠ ${esc(t.cleanup_error)}</div>` : ''}
     <div class="field"><label>结果</label><div style="font-size:12.5px;line-height:1.7">${esc(f.summary || (['queued', 'running', 'awaiting'].includes(t.status) ? '还在执行中，下面是目前的进度' : '（没有结论）'))}</div></div>
     ${list("改动点", f.changes)}
     ${list("⚠ 待确认的问题", f.questions, "#fbbf24")}
@@ -2069,7 +2072,7 @@ async function applyTask(tid) {
   }
 }
 async function feedbackTask(tid) {
-  const a = await askText("打回接着改", "写下哪里不对、或者你有的新信息（需求补充、复现步骤、策划口径等）。Claude 会在同一会话、同一工作树里接着改并重新提交。", { images: true, okLabel: "打回", required: true });
+  const a = await askText("打回接着改", "写下哪里不对、或者你有的新信息（需求补充、复现步骤、策划口径等）。Claude 会在同一会话、同一份代码（任务分支）上接着改并重新提交。", { images: true, okLabel: "打回", required: true });
   if (!a) return;
   const r = await post("/api/auto/feedback", { id: tid, text: a.text, images: a.images });
   toast(r.msg || "已打回");

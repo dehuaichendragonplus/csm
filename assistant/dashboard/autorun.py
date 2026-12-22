@@ -16,6 +16,7 @@
   - 外部动作（合并、推送、Jira、回群）全部由引擎在授权后执行，并写入审计流水 autorun_ledger.jsonl；
   - 总开关 paused；每日预算 daily_budget（美元，按 claude 返回的 total_cost_usd 累计）。
 """
+import hashlib
 import json
 import os
 import re
@@ -63,6 +64,7 @@ DEFAULT_SETTINGS = {
     "auto_res": False,          # 群里说资源到了（推到美术库了 / 传了一波资源）自动接力
     "res_settle_min": 10,
     "card_approve": True,       # 进入待审时往我的钉钉单聊发审批卡片，手机上点通过 / 打回 / 放弃
+    "inplace": True,            # 需求 / Jira / 手动任务直接在项目主仓库开任务分支修改、验证（关掉则退回独立 worktree）
     "compile_check": True,      # 改完先编译（Roslyn 重编改动的程序集），失败自动让 Claude 修
     "compile_fix_rounds": 2,    # 编译失败时最多自动修几轮       # 美术库这么多分钟没有新提交，才认为这一波推完了
     "max_parallel": 1,
@@ -264,7 +266,7 @@ def payload():
                         led.append(r)
         except Exception:
             pass
-        tasks = [{k: v for k, v in t.items() if k != "context"} for t in tasks]
+        tasks = [{k: v for k, v in t.items() if k not in ("context", "pre_dirty")} for t in tasks]
         waiting = sorted(S["waiting"].values(), key=lambda w: w.get("first_seen", ""), reverse=True)
         return {"settings": S["settings"], "tasks": json.loads(json.dumps(tasks)), "waiting": json.loads(json.dumps(waiting)), "today_cost": round(today_cost(), 3),
                 "today_tokens": today_tokens(), "ledger_today": led[-80:], "action_names": ACTION_NAMES,
@@ -287,7 +289,7 @@ def update_settings(patch):
                         st["start_confirm"][c] = bool(on)
             elif k == "compile_fix_rounds":
                 st[k] = max(0, min(5, int(v)))
-            elif k in ("ready_check", "follow_updates", "build_only_mine", "compile_check", "card_approve", "auto_reopen"):
+            elif k in ("ready_check", "follow_updates", "build_only_mine", "compile_check", "card_approve", "auto_reopen", "inplace"):
                 st[k] = bool(v)
             elif k == "res_settle_min":
                 st[k] = max(0, min(240, int(v)))
@@ -341,8 +343,18 @@ def is_git_repo(path):
     return bool(path) and os.path.isdir(path) and git(["rev-parse", "--git-dir"], path)[0]
 
 
-def cleanup_worktree(t):
+def same_path(a, b):
+    return bool(a and b) and os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+
+
+def cleanup_worktree(t, discard=False):
+    """任务收尾。worktree 模式：删 worktree 和任务分支。主仓库模式：主仓库切回基线分支、删任务分支
+    （discard：放弃 / 停止时，任务期间新出现的未提交改动先存进 stash）。返回要告诉用户的说明，没有就是空串。"""
     repo, wt, br = t.get("repo"), t.get("worktree"), t.get("branch")
+    if is_inplace(t):
+        return inplace_cleanup(t, discard)
+    if same_path(repo, wt):
+        return ""          # worktree 字段指着主仓库本身（旧数据）：绝不能当 worktree 删掉
     if repo and wt and os.path.isdir(wt):
         git(["worktree", "remove", "--force", wt], repo)
         if os.path.isdir(wt):
@@ -350,6 +362,343 @@ def cleanup_worktree(t):
         git(["worktree", "prune"], repo)
     if repo and br:
         git(["branch", "-D", br], repo)
+    return ""
+
+
+# ---------- 主仓库模式 ----------
+# 需求 / Jira / 手动任务：直接在项目主仓库当前分支上开任务分支修改、验证（Unity 编辑器和项目 MCP 连的就是这份工程），
+# 审核期间主仓库停在任务分支，通过后合并回原来的分支并切回去；放弃则切回去、删任务分支。
+# 同一份主仓库同一时间只给一个这样的任务用，其余的排队。构建修复 / 资源接力基于远端构建分支，仍用独立 worktree。
+
+INPLACE_SOURCES = ("req", "jira", "manual")
+STATUS_CN = {"diagnosing": "诊断中", "awaiting": "待确认开工", "queued": "排队中", "running": "执行中", "review": "待审核",
+             "applying": "执行动作中", "done": "已完成", "rejected": "已放弃", "cancelled": "已停止", "error": "出错"}
+ENDED = ("done", "rejected", "cancelled")
+
+
+class RepoBusy(RuntimeError):
+    """主仓库暂时不能开任务分支（别的任务占着、有没做完的合并 / 变基）：任务回到排队，空闲了自动开工"""
+
+
+def use_inplace(t):
+    """新任务要不要走主仓库模式"""
+    return (t.get("source") in INPLACE_SOURCES and bool(S["settings"].get("inplace", True))
+            and not (t.get("meta") or {}).get("remote_branch"))
+
+
+def is_inplace(t):
+    return bool(t.get("inplace"))
+
+
+def where(t):
+    """提示词里「在哪儿接着改」的说法"""
+    return f"主仓库的任务分支 {t.get('branch')} 上" if is_inplace(t) else "当前 worktree 里"
+
+
+def cur_branch(repo):
+    ok, out = git(["rev-parse", "--abbrev-ref", "HEAD"], repo)
+    return out.strip() if ok else ""
+
+
+def branch_exists(repo, br):
+    return bool(repo and br) and git(["rev-parse", "--verify", "--quiet", f"refs/heads/{br}"], repo)[0]
+
+
+def wt_alive(t):
+    """任务的工作副本还在不在：worktree 模式看目录，主仓库模式看任务分支"""
+    if is_inplace(t):
+        return bool(t.get("repo")) and os.path.isdir(t["repo"]) and branch_exists(t["repo"], t.get("branch"))
+    return bool(t.get("worktree")) and os.path.isdir(t["worktree"])
+
+
+def repo_op_in_progress(repo):
+    ok, gd = git(["rev-parse", "--absolute-git-dir"], repo)
+    if not ok:
+        return ""
+    for f, name in (("MERGE_HEAD", "合并"), ("rebase-merge", "变基"), ("rebase-apply", "变基"),
+                    ("CHERRY_PICK_HEAD", "拣选"), ("REVERT_HEAD", "回滚")):
+        if os.path.exists(os.path.join(gd.strip(), f)):
+            return name
+    return ""
+
+
+def repo_holder(repo, except_tid=None):
+    """正占着这份主仓库的主仓库模式任务。已结束的任务还占着，说明收尾时没能切回基线分支；
+    仓库已经不在它的任务分支上（用户手动切回了）就自动放掉。"""
+    for o in list(S["tasks"].values()):
+        if o.get("id") == except_tid or not (o.get("inplace") and o.get("holds_repo")) or not same_path(o.get("repo"), repo):
+            continue
+        if o.get("status") in ENDED and cur_branch(repo) != o.get("branch"):
+            with lock:
+                o["holds_repo"] = False
+                o.pop("cleanup_error", None)
+                save()
+            git(["branch", "-D", o["branch"]], repo)
+            continue
+        return o
+    return None
+
+
+def wait_reason(t):
+    """排队中的主仓库模式任务现在为什么还不能开工；能开工返回空串"""
+    if t.get("worktree") or not use_inplace(t) or not t.get("repo"):
+        return ""
+    repo = t["repo"]
+    o = repo_holder(repo, t.get("id"))
+    if o:
+        if o.get("status") in ENDED:
+            return (f"等主仓库空闲：任务「{o['title'][:30]}」已结束，但主仓库还停在它的分支 {o['branch']} 上"
+                    f"（{(o.get('cleanup_error') or '没能切回')[:120]}），手动切回后自动开工")
+        return (f"等主仓库空闲：任务「{o['title'][:30]}」（{STATUS_CN.get(o.get('status'), o.get('status'))}）"
+                f"正用着这份仓库（分支 {o['branch']}），它通过或放弃后自动开工")
+    cur = cur_branch(repo)
+    if cur.startswith(BRANCH_PREFIX):
+        return f"等主仓库空闲：主仓库停在任务分支 {cur} 上，切回主干后自动开工"
+    op = repo_op_in_progress(repo)
+    if op:
+        return f"等主仓库空闲：主仓库里有没做完的{op}，处理完后自动开工"
+    return ""
+
+
+def _git_out(args, cwd, timeout=120):
+    """原样返回 stdout（git() 会 strip 并混进 stderr，解析 -z 输出会丢首列空格）"""
+    p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    return p.returncode == 0, p.stdout.decode("utf-8", "replace")
+
+
+def _fingerprint(repo, rel):
+    full = os.path.join(repo, rel)
+    try:
+        if os.path.islink(full):
+            return "link:" + os.readlink(full)
+        if os.path.isdir(full):          # 子模块 / 嵌套仓库：看它自己的 HEAD
+            ok, head = git(["rev-parse", "HEAD"], full) if os.path.exists(os.path.join(full, ".git")) else (False, "")
+            return "dir:" + (head if ok else "")
+        if not os.path.exists(full):
+            return "gone"
+        size = os.path.getsize(full)
+        if size > 32 * 1024 * 1024:
+            return f"big:{size}:{os.stat(full).st_mtime_ns}"
+        h = hashlib.sha1()
+        with open(full, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return "?"
+
+
+def dirty_map(repo):
+    """主仓库里现在没提交的文件 {路径: 内容指纹}（含未跟踪的，不含被忽略的和工具目录）；读不到返回 None"""
+    ok, out = _git_out(["status", "--porcelain", "-z", "--untracked-files=all"], repo, timeout=300)
+    if not ok:
+        return None
+    res, parts, i = {}, out.split("\0"), 0
+    while i < len(parts):
+        e = parts[i]
+        i += 1
+        if len(e) < 4:
+            continue
+        xy, path = e[:2], e[3:].rstrip("/")
+        if "R" in xy or "C" in xy:
+            i += 1                       # -z 下重命名 / 复制的原路径单独占一段
+        if path.startswith(JUNK) or path.endswith(".DS_Store"):
+            continue
+        res[path] = _fingerprint(repo, path)
+    return res
+
+
+def inplace_report(t):
+    """主仓库模式：对照开工时记下的「你没提交的改动」，看任务期间工作区发生了什么。
+    new 开工后新出现、没进任务提交的改动；changed 你开工前没提交的文件内容又变了；
+    committed 任务提交里带上了你开工前没提交的文件；lost 你开工前没提交的改动不见了。"""
+    repo, pre = t["repo"], t.get("pre_dirty") or {}
+    cur = dirty_map(repo)
+    if cur is None:
+        raise RuntimeError("读取主仓库状态失败（git status）：" + repo)
+    ok, out = _git_out(["diff", "--name-only", "-z", f"{t.get('base_sha')}..{t.get('branch')}"], repo)
+    in_commits = {x for x in out.split("\0") if x} if ok else set()
+    return {"new": sorted(p for p in cur if p not in pre),
+            "changed": sorted(p for p in cur if p in pre and cur[p] != pre[p]),
+            "committed": sorted(p for p in pre if p in in_commits),
+            "lost": sorted(p for p in pre if p not in cur and p not in in_commits)}
+
+
+def _names(xs, n=8):
+    return "、".join(xs[:n]) + (f" 等 {len(xs)} 个" if len(xs) > n else "")
+
+
+def inplace_checks(t):
+    """主仓库模式的专项核对，格式同 repo_policy 的校验项（有一项不通过，L1 自动动作就不执行）"""
+    rep = inplace_report(t)
+    out = []
+    if rep["committed"]:
+        out.append({"check": "main_repo_your_files", "ok": False,
+                    "detail": f"任务提交里带上了你开工前没提交的文件：{_names(rep['committed'])}。请核对提交里有没有混进你自己的改动"})
+    if rep["lost"]:
+        out.append({"check": "main_repo_lost", "ok": False,
+                    "detail": f"你开工前没提交的改动不见了（被还原或删除）：{_names(rep['lost'])}。请核对"})
+    if rep["changed"]:
+        out.append({"check": "main_repo_touched", "ok": False,
+                    "detail": f"你开工前没提交的文件在任务期间内容又变了：{_names(rep['changed'])}。不是你改的话就是 Claude 动了它（没有提交）"})
+    if rep["new"]:
+        out.append({"check": "main_repo_uncommitted", "ok": False,
+                    "detail": f"任务开工后主仓库里新出现、没有进任务提交的改动：{_names(rep['new'])}。引擎不替你提交："
+                              "它们不在审核的 diff 里、也不会被合并；是 Claude 漏提交的就打回让它提交"})
+    if not out:
+        n = len(t.get("pre_dirty") or {})
+        out.append({"check": "main_repo", "ok": True,
+                    "detail": "任务只提交了自己的改动" + (f"，你开工前没提交的 {n} 个文件原样保留" if n else "")})
+    return out
+
+
+def inplace_begin(t):
+    """主仓库模式开工：在主仓库当前分支上直接开任务分支。没提交的改动原样留在工作区，不产生任何文件变化。
+    返回 (基线分支, 基线提交)。"""
+    repo, tid = t["repo"], t["id"]
+    br = BRANCH_PREFIX + tid
+    pre = dirty_map(repo)
+    if pre is None:
+        raise RuntimeError("读取主仓库状态失败（git status）：" + repo)
+    with lock:
+        o = repo_holder(repo, tid)
+        if o:
+            raise RepoBusy(f"等主仓库空闲：任务「{o['title'][:30]}」正用着这份仓库")
+        op = repo_op_in_progress(repo)
+        if op:
+            raise RepoBusy(f"等主仓库空闲：主仓库里有没做完的{op}")
+        base, sha = task_base(t)
+        if base == "HEAD":
+            raise RuntimeError("主仓库处于游离 HEAD 状态（没有停在任何分支上），没法在它上面开任务分支：请先切到要改的分支再派活")
+        if base.startswith(BRANCH_PREFIX):
+            raise RepoBusy(f"等主仓库空闲：主仓库停在任务分支 {base} 上")
+        git(["branch", "-D", br], repo)          # 同名旧分支（上次已合并 / 已放弃的结果）
+        ok, out = git(["checkout", "-b", br], repo)
+        if not ok:
+            raise RuntimeError("在主仓库开任务分支失败：" + out[-500:])
+        t.update(inplace=True, holds_repo=True, worktree=repo, branch=br, base_branch=base, base_sha=sha, pre_dirty=pre)
+        t["claude_cwd"] = resolve_claude_cwd(t)
+        t.pop("cleanup_error", None)
+        save()
+    return base, sha
+
+
+def inplace_enter(t):
+    """开跑一轮之前：确认主仓库停在本任务的分支上。合并之后又被打回时仓库已经回到基线分支，自动切回任务分支。"""
+    repo, br, base = t["repo"], t["branch"], t.get("base_branch")
+    cur = cur_branch(repo)
+    if cur == br:
+        if not t.get("holds_repo"):
+            with lock:
+                t["holds_repo"] = True
+                save()
+        return
+    has = branch_exists(repo, br)
+    if cur != base or not has:
+        raise RuntimeError(f"主仓库当前在 {cur or '未知分支'}，不在任务分支 {br} 上" + ("" if has else "（任务分支已不存在）")
+                           + f"：请先切回 {br if has else base}" + ("" if has else "，再用「打回重做」") + " 再继续")
+    pre = dirty_map(repo)
+    with lock:
+        o = repo_holder(repo, t["id"])
+        if o:
+            raise RuntimeError(f"主仓库正被任务「{o['title'][:30]}」用着（分支 {o['branch']}），等它通过或放弃后再继续这条")
+        ok, out = git(["checkout", br], repo)
+        if not ok:
+            raise RuntimeError(f"切到任务分支 {br} 失败：" + out[-400:])
+        t["holds_repo"] = True
+        if pre is not None:
+            t["pre_dirty"] = pre
+        save()
+
+
+def inplace_merge(t):
+    """把任务分支合并回基线分支，并让主仓库回到基线分支。返回 (ok, 说明)。
+    基线分支没动过（最常见）：直接把基线分支指到任务分支的提交再切过去——两边内容完全一样，工作区一个文件都不重写，
+    Unity 不会重新导入，你没提交的改动也原样留着。基线分支有了新提交：切回去做一次真正的合并。"""
+    repo, br, base = t["repo"], t["branch"], t.get("base_branch")
+    msg = f"合并 Claude 自主任务：{t['title'][:50]}"
+    with lock:
+        cur = cur_branch(repo)
+        if cur not in (br, base):
+            return False, f"主仓库当前在 {cur or '未知分支'}，不是任务分支 {br} 也不是基线分支 {base}，请先切回再合并"
+        if cur == br:
+            ok_o, old = git(["rev-parse", f"refs/heads/{base}"], repo)
+            ok_n, new = git(["rev-parse", f"refs/heads/{br}"], repo)
+            if not (ok_o and ok_n):
+                return False, "读取分支失败：" + (old if not ok_o else new)[-300:]
+            _, wts = git(["worktree", "list", "--porcelain"], repo)
+            elsewhere = f"branch refs/heads/{base}" in wts.splitlines()      # 基线分支被别的 worktree 检出着：不能直接挪指针
+            if not elsewhere and git(["merge-base", "--is-ancestor", old, new], repo)[0]:
+                ok, out = git(["update-ref", "-m", f"claude: 快进到 {br}", f"refs/heads/{base}", new, old], repo)
+                if ok:
+                    ok, out = git(["symbolic-ref", "-m", f"claude: 切回 {base}", "HEAD", f"refs/heads/{base}"], repo)
+                if not ok:
+                    return False, "快进合并失败：" + out[-400:]
+                note = f"快进 {base} → {new[:8]}，主仓库已回到 {base}（工作区文件没有重写）"
+            else:
+                ok, out = git(["checkout", base], repo)
+                if not ok:
+                    return False, f"切回 {base} 失败（任务分支没动，主仓库还在 {br}）：" + out[-400:]
+                ok, out = merge_task_branch(repo, br, msg)
+                if not ok:
+                    git(["checkout", br], repo)          # 合并不了：回到任务分支，保持审核时的样子
+                    return False, "合并失败（已回滚，主仓库回到任务分支）：" + out[-400:]
+                note = f"主仓库已回到 {base}：" + out[-200:]
+        else:
+            ok, out = merge_task_branch(repo, br, msg)
+            if not ok:
+                return False, "合并失败（已回滚）：" + out[-400:]
+            note = out[-200:]
+        t["holds_repo"] = False
+        save()
+    return True, note
+
+
+def inplace_cleanup(t, discard=False):
+    """主仓库模式收尾：主仓库切回基线分支、删任务分支。discard（放弃 / 停止）时，任务期间新出现的未提交改动
+    先存进 git stash，不留在主干的工作区里。返回要告诉用户的说明。"""
+    repo, br, base = t.get("repo"), t.get("branch"), t.get("base_branch")
+    if not repo or not br or not os.path.isdir(repo):
+        t["holds_repo"] = False
+        return ""
+    notes = []
+    with lock:
+        if cur_branch(repo) == br:
+            if discard:
+                try:
+                    rep = inplace_report(t)
+                except Exception as ex:
+                    rep = {"new": [], "changed": []}
+                    notes.append(f"没能核对主仓库里的未提交改动（{ex}），请自己看一下 git status")
+                if rep["new"]:
+                    name = f"{br} 放弃时的未提交改动"
+                    spec = os.path.join(DATA_DIR, f"stash-{t.get('id', 'task')}.txt")
+                    with open(spec, "w", encoding="utf-8") as f:
+                        f.write("\0".join(rep["new"]))
+                    ok, out = git(["stash", "push", "--include-untracked", "-m", name, f"--pathspec-from-file={spec}",
+                                   "--pathspec-file-nul"], repo, timeout=600)
+                    try:
+                        os.remove(spec)
+                    except OSError:
+                        pass
+                    notes.append(f"任务期间新出现的 {len(rep['new'])} 个未提交改动已存进 git stash（{name}），其中有你自己的改动就用 git stash pop 取回"
+                                 if ok else f"任务期间新出现的未提交改动没能存进 stash，还留在工作区：{_names(rep['new'])}")
+                    ledger(t.get("id", "-"), "inplace_stash", ok, name if ok else out[-300:])
+                if rep["changed"]:
+                    notes.append(f"你开工前没提交的文件在任务期间变过，原样保留，请自己核对：{_names(rep['changed'])}")
+            ok, out = git(["checkout", base], repo) if base else (False, "任务没有记录基线分支")
+            if not ok:
+                err = f"主仓库没能切回 {base}，还停在任务分支 {br} 上，请手动处理后切回：{out[-300:]}"
+                t["cleanup_error"] = err
+                save()
+                ledger(t.get("id", "-"), "inplace_cleanup", False, err)
+                return "；".join([err] + notes)
+        t["holds_repo"] = False
+        t.pop("cleanup_error", None)
+        save()
+        if cur_branch(repo) != br:
+            git(["branch", "-D", br], repo)
+    return "；".join(notes)
 
 
 # ---------- 派活 ----------
@@ -382,9 +731,7 @@ SYSTEM_RULES = """你是在后台无人值守运行的自主执行 Agent，替�
 {workspace_rules}
 3. 绝对不要 git push、不要发钉钉消息、不要评论或流转 Jira、不要出包或提审：这些由引擎在用户授权后执行。
    即使全局规则要求你推送后评论/流转/回群，在这里也一律不做，只在最终输出里给出草稿。
-4. 子模块（如美术资源库）在 worktree 里没有检出，需要参考时只读访问主仓库：{repo}。
-5. 无法运行 Unity，改完后自己通读一遍 diff 做静态检查（空引用、漏改的引用点）。你结束后引擎会用 Roslyn 编译改动涉及的程序集，
-   有新增编译错误会把错误发回给你修。
+{env_rules}
    仓库可能有 git 钩子（如提交前要求写变更说明）：按钩子的提示补齐再提交，绝对不要用 --no-verify / -n 绕过。
 6. 信息不足或需求有歧义时，不要瞎改：做能确定的部分，把问题写进 questions，status 填 need_info。
 7. 最后一条回复必须以一个 ```json 代码块结尾，格式：
@@ -393,6 +740,32 @@ SYSTEM_RULES = """你是在后台无人值守运行的自主执行 Agent，替�
  "reply_draft": "可直接回在钉钉群里的处理结果（不要 @，不要贴代码）",
  "jira_comment": "修复说明（Jira 任务才需要）"}}
 """
+
+# worktree 模式（构建修复 / 资源接力，以及旧任务）：改动在独立 worktree 里，碰不到 Unity 编辑器打开的那份工程
+WORKTREE_ENV_RULES = """4. 子模块（如美术资源库）在 worktree 里没有检出，需要参考时只读访问主仓库：{repo}。
+5. 无法运行 Unity，改完后自己通读一遍 diff 做静态检查（空引用、漏改的引用点）。你结束后引擎会用 Roslyn 编译改动涉及的程序集，
+   有新增编译错误会把错误发回给你修。"""
+
+# 主仓库模式：改动就在 Unity 编辑器打开的那份工程里，必须先验证再下结论
+INPLACE_ENV_RULES = """4. 子模块（如美术资源库 Res）是别的仓库，只读：不要在里面改文件或提交。
+5. 改完必须先在主仓库里验证，再下结论。你的改动就在 Unity 编辑器打开的这份工程里，项目自带的 MCP（如 Unity 编辑器 funplay-*）
+   连的也是它：
+   - 让编辑器刷新 / 重新编译，确认 Console 没有新增的编译错误和报错；
+   - 能复现的问题要实际跑一遍（进 Play 模式、触发相关功能），确认现象已经消失；改界面的要打开对应界面看效果；
+   - 验证时的临时改动（场景、调试日志、测试数据、PlayerPrefs）验证完要还原，不要提交。
+   - 不是 Unity 工程，或改的不是运行时代码：用项目自己的构建 / 测试 / 检查命令验证。
+   做了哪些验证、结果如何，写进 summary 和 verify。没有可用的验证手段（MCP 连不上、编辑器没开）或没验证到的点，
+   如实写进 questions，不要说成已验证。
+   再通读一遍 diff 做静态检查（空引用、漏改的引用点）。你结束后引擎还会用 Roslyn 编译改动涉及的程序集，
+   有新增编译错误会把错误发回给你修。"""
+
+INPLACE_RULES = """1. {where_line}引擎已经为本任务从 {base} 开出并切到任务分支 {branch}，直接在主仓库里改，
+   Unity 编辑器看到的就是你的改动。不要切换 / 新建 / 删除分支，不要 stash、reset、restore、clean、rebase、merge：这些由引擎负责。
+   {dirty_block}
+2. 改完用 `{git} add <具体文件>` + `{git} commit` 提交到当前任务分支，提交信息用中文（feat:/fix:/chore: 前缀），可以分多次提交。
+   只提交你自己改的文件（包括 Unity 为你新建的文件生成的 .meta），一个个写出路径；
+   禁止 `git add -A` / `git add .` / `git add -u` / `git commit -a`，那会把用户手头没提交的工作一起提交进去。
+   引擎不会替你补提交：没提交的改动不会进入审核，也不会被合并。"""
 
 # 旧任务（没有 claude_cwd 字段）：会话在 worktree 里启动，规则保持原样
 LEGACY_WORKSPACE_RULES = """1. 只在当前工作目录（一个独立的 git worktree，分支 {branch}）里修改文件。你没有向其他目录写入的权限。
@@ -511,10 +884,33 @@ def build_prompt(t):
         except Exception:
             pass
     return (t["context"] + media_block + rules.prompt_block(t["project"]) + "\n\n---\n"
-            + SYSTEM_RULES.format(workspace_rules=workspace_rules(t), repo=t["repo"]))
+            + SYSTEM_RULES.format(workspace_rules=workspace_rules(t), env_rules=env_rules(t)))
+
+
+def env_rules(t):
+    return INPLACE_ENV_RULES if is_inplace(t) else WORKTREE_ENV_RULES.format(repo=t["repo"])
+
+
+def inplace_rules(t):
+    repo, cwd = t["repo"], claude_cwd_of(t)
+    here = same_path(cwd, repo)
+    pre = sorted(t.get("pre_dirty") or {})
+    if pre:
+        shown = "\n".join(f"   - {x}" for x in pre[:40]) + (f"\n   - …（共 {len(pre)} 个）" if len(pre) > 40 else "")
+        dirty = (f"主仓库里有用户开工前就没提交的改动（{len(pre)} 个文件），是用户自己手头的工作：\n{shown}\n"
+                 "   不要修改、还原、删除或提交这些文件。任务必须改到其中某个文件时先停下来：status 填 need_info，"
+                 "在 questions 里写明要改哪个文件、为什么。")
+    else:
+        dirty = "任务期间如果出现不是你改的文件变化（用户或 Unity 编辑器所为），不要动它们，也不要提交。"
+    where_line = (f"你的当前工作目录就是任务主仓库 {repo}。" if here
+                  else f"你的当前工作目录是 {cwd}（为了加载项目的 MCP），任务主仓库是 {repo}。")
+    return INPLACE_RULES.format(where_line=where_line, base=t.get("base_branch") or "当前分支", branch=t["branch"],
+                                dirty_block=dirty, git="git" if here else f"git -C {shell_quote(repo)}")
 
 
 def workspace_rules(t):
+    if is_inplace(t):
+        return inplace_rules(t)
     if legacy_cwd(t):
         return LEGACY_WORKSPACE_RULES.format(branch=t["branch"])
     wt = t["worktree"]
@@ -523,6 +919,11 @@ def workspace_rules(t):
 
 def wt_hint(t):
     """续接 / 打回提示词里的提醒：新任务的会话不在 worktree 里，要把路径说清楚"""
+    if is_inplace(t):
+        if same_path(claude_cwd_of(t), t["repo"]):
+            return ""
+        return (f"\n（提醒：任务主仓库是 {t['repo']}，已在任务分支 {t['branch']} 上，"
+                f"git 用 `git -C {shell_quote(t['repo'])} …`。）")
     if legacy_cwd(t):
         return ""
     return (f"\n（提醒：修改只能写在 worktree {t['worktree']}，git 一律用 `git -C {shell_quote(t['worktree'])} …`，"
@@ -546,10 +947,34 @@ def learn_from(t, kind, text):
     rules.learn(t["project"], t["title"], t["id"], kind, text, done)
 
 
+def submodule_paths(repo):
+    try:
+        with open(os.path.join(repo, ".gitmodules"), encoding="utf-8") as f:
+            return [m.strip() for m in re.findall(r"^\s*path\s*=\s*(.+)$", f.read(), re.M) if m.strip()]
+    except OSError:
+        return []
+
+
+def project_mcp_setup(t, cwd, claude_json=None):
+    """启动目录下的项目级 MCP：返回 (要放行的 MCP 名, 需要显式注入的配置, 注入用的配置文件路径)"""
+    names = project_mcp_names(cwd, claude_json)
+    extra = extra_mcp_servers(t, cwd, claude_json)
+    mcp_file = ""
+    if extra:
+        mcp_dir = os.path.join(DATA_DIR, "mcp_configs")
+        os.makedirs(mcp_dir, exist_ok=True)
+        mcp_file = os.path.join(mcp_dir, f"{t.get('id', 'task')}.json")
+        with open(mcp_file, "w", encoding="utf-8") as f:
+            json.dump({"mcpServers": extra}, f, ensure_ascii=False, indent=2)
+        names = _valid_mcp(names + list(extra))
+    return names, extra, mcp_file
+
+
 def claude_cmd(t, prompt, resume=None, claude_json=None):
     wt = t["worktree"]
     cwd = claude_cwd_of(t)
-    legacy = legacy_cwd(t)
+    inplace = is_inplace(t)
+    legacy = legacy_cwd(t) and not inplace
     wt_posix = wt.replace("\\", "/").lstrip("/")
     claude_bin = platform_compat.find_executable("claude") or "claude"
     git_ro = ("status", "diff", "log", "show", "grep", "blame", "ls-files", "rev-parse", "branch --show-current")
@@ -570,7 +995,20 @@ def claude_cmd(t, prompt, resume=None, claude_json=None):
                 for c in ("commit --no-verify", "commit -n", "push", "reset --hard", "checkout", "switch", "worktree")],
               "mcp__jira__jira_add_comment", "mcp__jira__jira_transition_issue", "mcp__jira__jira_update_issue"]
     mcp_names, extra = [], {}
-    if legacy:
+    if inplace:
+        # 主仓库模式：主仓库就是工作副本。放行在里面改和提交；拦住会把用户没提交的工作卷进去 / 冲掉的操作，分支由引擎管
+        if same_path(cwd, t["repo"]):
+            allowed += [f"Bash(git {c}:*)" for c in git_w]
+        risky = ("add -A", "add --all", "add -u", "commit -a", "commit -am", "commit --all", "stash", "restore", "clean",
+                 "reset", "rebase", "merge", "cherry-pick", "revert", "branch -D", "branch -d", "branch -m")
+        denied += [f"Bash(git {c}:*)" for c in risky]
+        denied += [f"Bash(git -C {w} {c}:*)" for w in path_forms(wt) for c in risky]
+        for sub in submodule_paths(t["repo"]):
+            sp = os.path.join(t["repo"], sub).replace("\\", "/").lstrip("/")
+            denied += [f"Edit(//{sp}/**)", f"Write(//{sp}/**)", f"MultiEdit(//{sp}/**)"]
+        mcp_names, extra, mcp_file = project_mcp_setup(t, cwd, claude_json)
+        allowed += [f"mcp__{n}__*" for n in mcp_names]
+    elif legacy:
         # 旧任务：会话就在 worktree 里，裸 git 写操作落在任务分支上，照旧放行
         allowed += [f"Bash(git {c}:*)" for c in git_w]
     else:
@@ -581,15 +1019,7 @@ def claude_cmd(t, prompt, resume=None, claude_json=None):
                 dp = d.replace("\\", "/").lstrip("/")
                 denied += [f"Edit(//{dp}/**)", f"Write(//{dp}/**)", f"MultiEdit(//{dp}/**)"]
         # 项目级 MCP（如 funplay-<项目>）：放行，无人值守时不会卡在审批
-        mcp_names = project_mcp_names(cwd, claude_json)
-        extra = extra_mcp_servers(t, cwd, claude_json)
-        if extra:
-            mcp_dir = os.path.join(DATA_DIR, "mcp_configs")
-            os.makedirs(mcp_dir, exist_ok=True)
-            mcp_file = os.path.join(mcp_dir, f"{t.get('id', 'task')}.json")
-            with open(mcp_file, "w", encoding="utf-8") as f:
-                json.dump({"mcpServers": extra}, f, ensure_ascii=False, indent=2)
-            mcp_names = _valid_mcp(mcp_names + list(extra))
+        mcp_names, extra, mcp_file = project_mcp_setup(t, cwd, claude_json)
         allowed += [f"mcp__{n}__*" for n in mcp_names]
         for n in mcp_names:
             denied += [f"mcp__{n}__{x}" for x in MCP_WRITE_TOOLS.get(n, [])]
@@ -648,6 +1078,12 @@ def task_base(t):
     ok2, sha = git(["rev-parse", "HEAD"], repo)
     if not (ok and ok2):
         raise RuntimeError("读取基线分支失败：" + (base if not ok else sha))
+    o = repo_holder(repo, t.get("id")) if base.startswith(BRANCH_PREFIX) else None
+    if o and o.get("branch") == base and o.get("base_branch"):
+        # 主仓库这会儿停在别的任务的分支上（那个任务在主仓库里改、还没合并）：独立 worktree 的任务不能拿它当基线，用它原来的分支
+        ok3, sha3 = git(["rev-parse", f"refs/heads/{o['base_branch']}"], repo)
+        if ok3:
+            return o["base_branch"], sha3
     return base, sha
 
 
@@ -655,9 +1091,14 @@ def start_task(tid):
     with lock:
         t = S["tasks"][tid]
         t["status"], t["started"] = "running", now()
+        t.pop("wait_reason", None)
         save()
     try:
-        if not t.get("worktree"):
+        if not t.get("worktree") and use_inplace(t):
+            base, sha = inplace_begin(t)
+            ledger(tid, "inplace", True, f"主仓库 {t['repo']}：{base}@{sha[:8]} → 任务分支 {t['branch']}；"
+                                         f"你没提交的 {len(t.get('pre_dirty') or {})} 个文件原样保留；Claude 启动目录 {t['claude_cwd']}")
+        elif not t.get("worktree"):
             rb = t["meta"].get("remote_branch")
             base, sha = task_base(t)
             br = BRANCH_PREFIX + tid
@@ -687,6 +1128,11 @@ def start_task(tid):
         if t.get("source") == "jira" and not t.get("jira_started_at"):
             _try_jira_start(t, tid, reason="开工", allow_reopen=False)
         run_round(tid, build_prompt(t), None, "首次执行")
+    except RepoBusy as ex:          # 主仓库这会儿被占着：回到排队，空闲了调度器会再开
+        with lock:
+            t["status"], t["wait_reason"] = "queued", str(ex)
+            t.pop("started", None)
+            save()
     except Exception as ex:
         with lock:
             t["status"], t["error"], t["finished"] = "error", str(ex), now()
@@ -698,6 +1144,8 @@ def start_task(tid):
 def run_round(tid, prompt, resume, label):
     t = S["tasks"][tid]
     timeout = S["settings"]["timeout_min"] * 60
+    if is_inplace(t):
+        inplace_enter(t)            # 主仓库必须停在本任务的分支上才能开跑
     if resume:
         prompt += wt_hint(t)
     p = subprocess.Popen(claude_cmd(t, prompt, resume), cwd=claude_cwd_of(t), stdout=subprocess.PIPE,
@@ -710,7 +1158,7 @@ def run_round(tid, prompt, resume, label):
     except subprocess.TimeoutExpired:
         platform_compat.terminate_process_tree(p)
         out, err = p.communicate()
-        raise RuntimeError(f"超时（{timeout // 60} 分钟），已终止；worktree 保留，可打回让它继续")
+        raise RuntimeError(f"超时（{timeout // 60} 分钟），已终止；{'任务分支' if is_inplace(t) else 'worktree'} 保留，可打回让它继续")
     finally:
         procs.pop(tid, None)
     if t.get("status") == "cancelled":
@@ -724,7 +1172,7 @@ def run_round(tid, prompt, resume, label):
     tok = extract_tokens(res)
     day_key = datetime.now().strftime("%Y-%m-%d")
     final = parse_final(text)
-    # 兜底：没提交的改动由引擎提交
+    # 兜底：没提交的改动由引擎提交（主仓库模式不补提交：工作区里还有用户自己的改动，改为在校验里列出来）
     commit_leftovers(t)
     _, stat = git(["diff", "--stat", f"{t['base_sha']}..HEAD"], t["worktree"])
     _, commits = git(["log", "--oneline", f"{t['base_sha']}..HEAD"], t["worktree"])
@@ -768,6 +1216,11 @@ def run_round(tid, prompt, resume, label):
         repo_checks = repo_policy.run_repo_checks(repo_meta, t["worktree"], changed_files)
     except Exception:
         repo_checks = []
+    if is_inplace(t):
+        try:
+            repo_checks = list(repo_checks) + inplace_checks(t)
+        except Exception as ex:
+            repo_checks = list(repo_checks) + [{"check": "main_repo", "ok": False, "detail": f"核对主仓库工作区出错：{ex!r}"[:300]}]
     with lock:
         t["repo_type"] = repo_meta["type"]
         t["change_summary"] = change_summary
@@ -801,7 +1254,9 @@ def run_round(tid, prompt, resume, label):
                 save()
             return run_round(tid, f"引擎用 Roslyn 编译检查发现，你的改动引入了以下编译错误（只列改动后新增的，"
                                   f"共 {len(cres.get('new_errors') or [])} 个）：\n{compilecheck.errors_text(cres)}\n\n"
-                                  "请修复并提交。规则不变，最后同样以 ```json 结论块结尾。",
+                                  + ("（主仓库里用户没提交的改动也参与了这次编译；错误如果出在那些不是你改的文件里，不要去改它们，在 questions 里说明。）\n"
+                                if is_inplace(t) else "")
+                             + "请修复并提交。规则不变，最后同样以 ```json 结论块结尾。",
                              t.get("session_id"), f"编译修复（第 {n + 1} 轮）")
     with lock:      # 校验 / 编译都做完了，现在才进待审
         t.pop("note", None)
@@ -867,6 +1322,8 @@ def commit_leftovers(t):
     补提交被仓库钩子拦下时记在 t["commit_blocked"]，apply() 据此拒绝继续（否则合并后删 worktree 会丢改动）"""
     wt = t["worktree"]
     t["commit_blocked"] = None
+    if is_inplace(t):
+        return          # 主仓库工作区里有用户自己没提交的改动，分不清就不替任何人提交
     git(["add", "-u"], wt)
     _, others = git(["ls-files", "--others", "--exclude-standard"], wt)
     keep = [f for f in others.splitlines() if f and not f.startswith(JUNK) and not f.endswith(".DS_Store")]
@@ -1202,10 +1659,10 @@ def applicable(t, a):
 
 # ---------- 审核动作 ----------
 
-def update_prompt(msgs):
+def update_prompt(msgs, t=None):
     body = "\n".join(f'[{m.get("when", "")[5:16]}] {m.get("sender", "")}：{m.get("content", "")}' for m in msgs)
     return ("你开始处理之后，群里围绕这个需求又有了新消息（可能补充、修改甚至推翻了之前的要求）：\n" + body +
-            "\n\n请以最新结论为准，检查已有提交是否还符合要求：需要改就在当前 worktree 里接着改并提交，"
+            f"\n\n请以最新结论为准，检查已有提交是否还符合要求：需要改就在{where(t or {})}接着改并提交，"
             "不需要改就说明理由。最后同样以 ```json 结论块结尾（reply_draft 要反映最新结论）。")
 
 
@@ -1215,7 +1672,7 @@ def flush_updates(tid):
         msgs = (t or {}).pop("pending_updates", None)
         save()
     if t and msgs:
-        feedback(tid, update_prompt(msgs), raw=True, label="需求更新续改")
+        feedback(tid, update_prompt(msgs, t), raw=True, label="需求更新续改")
 
 
 def feedback(tid, text, raw=False, label="打回修改"):
@@ -1223,8 +1680,8 @@ def feedback(tid, text, raw=False, label="打回修改"):
         t = S["tasks"].get(tid)
         if not t or t["status"] not in ("review", "error"):
             return False, "当前状态不能打回"
-        if not t.get("worktree") or not os.path.isdir(t["worktree"]):
-            return False, "worktree 已不存在"
+        if not wt_alive(t):
+            return False, "任务分支已不存在（用「打回重做」重新开）" if is_inplace(t) else "worktree 已不存在"
         t["status"], t["started"] = "running", now()
         # 已经合并 / 推送过再打回：清掉这些标记，否则续改的新提交不会被再次合并推送
         redo_acts = {a: t["applied"].pop(a) for a in ("merge", "push", "rebuild") if (t.get("applied") or {}).get(a)}
@@ -1240,11 +1697,11 @@ def feedback(tid, text, raw=False, label="打回修改"):
         try:
             if t.get("source") == "jira" and not raw:
                 _try_jira_start(t, tid, reason=label, allow_reopen=True)
-            prompt = text if raw else (f"用户审核后打回，意见如下，请在当前 worktree 里接着改并提交：\n{text}\n\n"
+            prompt = text if raw else (f"用户审核后打回，意见如下，请在{where(t)}接着改并提交：\n{text}\n\n"
                                        "规则不变，最后同样以 ```json 结论块结尾。")
             pend = None if raw else t.pop("pending_updates", None)
             if pend:
-                prompt = update_prompt(pend) + "\n\n另外，" + prompt
+                prompt = update_prompt(pend, t) + "\n\n另外，" + prompt
             if t.get("session_id"):
                 run_round(tid, prompt, t["session_id"], label)
             else:
@@ -1258,12 +1715,20 @@ def feedback(tid, text, raw=False, label="打回修改"):
     return True, "已打回，Claude 正在接着改"
 
 
+def tip_of(t):
+    """任务改动的顶端：主仓库模式用任务分支名（合并后主仓库的 HEAD 已经回到基线分支），worktree 模式就是 HEAD"""
+    return t["branch"] if is_inplace(t) else "HEAD"
+
+
 def _wt_sig(t):
     """工作树当前状态指纹：HEAD + 相对基线的完整 diff（含未提交）+ 未跟踪文件。变了就说明有人（比如桌面端续接）改过。"""
-    import hashlib
     wt, base = t.get("worktree"), t.get("base_sha")
     if not wt or not base or not os.path.isdir(wt):
         return None
+    if is_inplace(t):
+        # 主仓库模式只看任务分支的提交：工作区里用户自己随手改的东西不算「续改」，否则每改一下都会自动重跑一轮
+        ok, head = git(["rev-parse", "--verify", "--quiet", f"refs/heads/{t.get('branch')}"], t["repo"])
+        return hashlib.sha1(("inplace\n" + head).encode()).hexdigest()[:16] if ok else None
     _, head = git(["rev-parse", "HEAD"], wt)
     _, diff = git(["diff", base], wt, timeout=60)
     _, others = git(["ls-files", "--others", "--exclude-standard"], wt)
@@ -1277,7 +1742,7 @@ def _desktop_last_write(t):
     try:
         enc = re.sub(r"[^A-Za-z0-9]", "-", claude_cwd_of(t))   # 会话按启动目录归档
         d = os.path.join(os.path.expanduser("~"), ".claude", "projects", enc)
-        if not legacy_cwd(t):
+        if not legacy_cwd(t) or is_inplace(t):
             # 新任务在主仓库启动：同目录下还有别的任务 / 用户自己的会话，只看本任务的会话记录
             sid = t.get("session_id")
             f = os.path.join(d, f"{sid}.jsonl") if sid else ""
@@ -1316,7 +1781,7 @@ def watch_worktree(t):
     等工作树静置 + 桌面端会话也静默一阵（认为续接做完了）→ 刷新改动 → 让 Claude 在原会话里核对并重写结论
     → 跑完回到待审 → 钉钉审批卡片自动重发（旧卡作废）。整个过程不需要手动点任何按钮。
     由 cardapprove.sync_loop 每 15 秒调一次。"""
-    if t.get("status") != "review" or not t.get("worktree") or not os.path.isdir(t["worktree"]):
+    if t.get("status") != "review" or not wt_alive(t):
         return False
     # 桌面端续接过但没改文件（只是对话 / 讨论 / 排查）：会话记录在本轮结束后又被写入、且静默够久 → 也要重写结论
     lw = _desktop_last_write(t)
@@ -1333,8 +1798,8 @@ def watch_worktree(t):
     if sig is None:
         return False
     if t.get("wt_sig") is None:           # 没有基线（旧任务 / 刚升级）：有未提交改动或提交数对不上就当作被改过
-        _, dirty = git(["status", "--porcelain"], t["worktree"])
-        _, cm = git(["log", "--oneline", f"{t['base_sha']}..HEAD"], t["worktree"])
+        _, dirty = ("", "") if is_inplace(t) else git(["status", "--porcelain"], t["worktree"])
+        _, cm = git(["log", "--oneline", f"{t['base_sha']}..{tip_of(t)}"], t["worktree"])
         if not (dirty.strip() or len(cm.splitlines()) != len((t.get("commits") or "").splitlines())):
             t["wt_sig"] = sig
             return False
@@ -1364,15 +1829,18 @@ def refresh_changes(tid):
     if not t or t["status"] not in ("review", "error", "done"):
         return False, "当前状态不需要刷新"
     wt = t.get("worktree")
-    if not wt or not os.path.isdir(wt) or not t.get("base_sha"):
+    if not wt_alive(t) or not t.get("base_sha"):
         return False, "工作树已不存在，无法刷新"
     base = t["base_sha"]
-    _, dirty = git(["status", "--porcelain"], wt)
+    inp = is_inplace(t)
+    # 主仓库模式只算任务分支上已提交的改动（工作区里没提交的可能是用户自己的，另在校验里列出）
+    rng = [f"{base}..{t['branch']}"] if inp else [base]
+    _, dirty = ("", "") if inp else git(["status", "--porcelain"], wt)
     dirty_files = [p for p in (ln.strip().split(None, 1)[-1] for ln in dirty.splitlines() if ln.strip()) if not p.startswith(JUNK) and not p.endswith(".DS_Store")]
-    _, stat = git(["diff", "--stat", base], wt)
-    _, commits = git(["log", "--oneline", f"{base}..HEAD"], wt)
-    _, patch = git(["diff", base], wt, timeout=60)
-    ok_files, files_out = git(["diff", "--name-only", base], wt)
+    _, stat = git(["diff", "--stat", *rng], wt)
+    _, commits = git(["log", "--oneline", f"{base}..{tip_of(t)}"], wt)
+    _, patch = git(["diff", *rng], wt, timeout=60)
+    ok_files, files_out = git(["diff", "--name-only", *rng], wt)
     changed_files = [ln.strip() for ln in (files_out or "").splitlines() if ln.strip()] if ok_files else []
     repo_meta = repo_policy.normalize_repo(t.get("repo_meta") or {"path": t.get("repo") or "", "type": t.get("repo_type") or "code"})
     try:
@@ -1381,6 +1849,8 @@ def refresh_changes(tid):
         change_summary = t.get("change_summary")
     try:
         repo_checks = repo_policy.run_repo_checks(repo_meta, wt, changed_files)
+        if inp:
+            repo_checks = list(repo_checks) + inplace_checks(t)
     except Exception:
         repo_checks = t.get("repo_checks") or []
     os.makedirs(DIFF_DIR, exist_ok=True)
@@ -1400,8 +1870,12 @@ def refresh_changes(tid):
 def resummarize(tid):
     """桌面端续改之后，让 Claude 在原会话里核对当前改动并重写结论（结果 / 改动点 / 待确认 / 需要验证）"""
     refresh_changes(tid)
+    t = S["tasks"].get(tid) or {}
+    scope = (f"再用 git diff / git log 核对任务分支 {t.get('branch')} 相对基线 {(t.get('base_sha') or '')[:8]} 的全部提交"
+             "（桌面端改了没提交的要补提交；主仓库里用户自己没提交的改动不算），不要重新实现；" if is_inplace(t)
+             else "再用 git diff / git log 核对当前 worktree 相对基线的全部改动（含未提交的），不要重新实现；")
     return feedback(tid, "用户刚在桌面端接着这个会话继续处理过（对话已在上文，可能还改了工作树）。请结合桌面端的讨论结论，"
-                         "再用 git diff / git log 核对当前 worktree 相对基线的全部改动（含未提交的），不要重新实现；"
+                         + scope +
                          "确认无误后，按原规则重写最终结论（要体现桌面端讨论后的最新结论和取舍），"
                          "最后同样以 ```json 结论块结尾。", raw=True, label="桌面续改后重新总结")
 
@@ -1416,11 +1890,14 @@ def redo(tid, text):
             return False, "找不到任务"
         if t["status"] not in ("done", "rejected", "error"):
             return False, "当前状态不能打回重做" + ("（待审的任务请用「打回接着改」）" if t["status"] == "review" else "")
-        alive = bool(t.get("worktree")) and os.path.isdir(t["worktree"])
+        alive = wt_alive(t)
         if alive:
-            t["status"] = "error"          # worktree 还在：等价于普通打回，交给 feedback
+            t["status"] = "error"          # worktree / 任务分支还在：等价于普通打回，交给 feedback
         elif not t.get("worktree") or not t.get("repo") or not os.path.isdir(t["repo"]):
             return False, "缺少仓库或工作树路径，无法重建"
+        elif is_inplace(t) and repo_holder(t["repo"], tid):
+            o = repo_holder(t["repo"], tid)
+            return False, f"主仓库正被任务「{o['title'][:30]}」用着（分支 {o['branch']}），等它通过或放弃后再打回重做"
         else:
             t["status"], t["started"] = "running", now()
         save()
@@ -1429,18 +1906,21 @@ def redo(tid, text):
     pushed = bool((t.get("applied") or {}).get("push"))
     try:
         repo, wt, br = t["repo"], t["worktree"], t["branch"]
-        base, sha = task_base(t)      # 构建修复 / 资源接力要回到构建分支，不能用主仓库当前分支；取不到基线就别动旧分支
-        git(["worktree", "prune"], repo)
-        git(["branch", "-D", br], repo)
-        repo_meta = repo_policy.normalize_repo(t.get("repo_meta") or {"path": repo, "type": t.get("repo_type") or "code"})
-        os.makedirs(os.path.dirname(wt), exist_ok=True)
-        ok2, out = git(["worktree", "add", "-b", br, wt, sha], repo, timeout=900, env=repo_policy.effective_lfs_env(repo_meta))
-        if not ok2:
-            raise RuntimeError("重建 worktree 失败：" + out[-500:])
-        try:
-            compilecheck.mirror_links(repo, wt)
-        except Exception as ex:
-            ledger(tid, "mirror_links", False, ex)
+        if is_inplace(t):
+            base, sha = inplace_begin(t)      # 在主仓库当前分支（已含上次的结果）上重新开任务分支
+        else:
+            base, sha = task_base(t)      # 构建修复 / 资源接力要回到构建分支，不能用主仓库当前分支；取不到基线就别动旧分支
+            git(["worktree", "prune"], repo)
+            git(["branch", "-D", br], repo)
+            repo_meta = repo_policy.normalize_repo(t.get("repo_meta") or {"path": repo, "type": t.get("repo_type") or "code"})
+            os.makedirs(os.path.dirname(wt), exist_ok=True)
+            ok2, out = git(["worktree", "add", "-b", br, wt, sha], repo, timeout=900, env=repo_policy.effective_lfs_env(repo_meta))
+            if not ok2:
+                raise RuntimeError("重建 worktree 失败：" + out[-500:])
+            try:
+                compilecheck.mirror_links(repo, wt)
+            except Exception as ex:
+                ledger(tid, "mirror_links", False, ex)
         with lock:
             hist = t.setdefault("applied_history", [])
             if t.get("applied"):
@@ -1461,9 +1941,12 @@ def redo(tid, text):
             if t.get("source") == "jira":
                 _try_jira_start(t, tid, reason="打回重做", allow_reopen=True)
             prompt = ("这个任务你之前已经完成，结果也已合并" + ("并推送" if pushed else "") + "进了主仓库。"
-                      "现在用户复查后认为有问题，要求重做 / 修正。我已在原路径为你重建了 worktree（基于包含上次结果的最新代码，"
-                      f"新分支 {br}）。\n用户的意见和新信息：\n{text}\n\n"
-                      "请先核对上次的改动是否有误，再在当前 worktree 里修正并提交（在已有结果之上追加提交，不要回退无关内容）。"
+                      "现在用户复查后认为有问题，要求重做 / 修正。"
+                      + (f"引擎已在主仓库重新开了任务分支 {br}（基于包含上次结果的最新代码），主仓库现在就停在这个分支上。"
+                         if is_inplace(t) else
+                         f"我已在原路径为你重建了 worktree（基于包含上次结果的最新代码，新分支 {br}）。")
+                      + f"\n用户的意见和新信息：\n{text}\n\n"
+                      f"请先核对上次的改动是否有误，再在{where(t)}修正并提交（在已有结果之上追加提交，不要回退无关内容）。"
                       "规则不变，最后同样以 ```json 结论块结尾。")
             if t.get("session_id"):
                 run_round(tid, prompt, t["session_id"], "打回重做")
@@ -1768,7 +2251,7 @@ def apply(tid, actions, reply_text=None, jira_text=None, auto=False):
     done = t.setdefault("applied", {})
     repo, base = t.get("repo"), t.get("base_branch")      # 纯诊断任务（环境类构建失败 / 资源预检）没有基线分支
     try:
-        if t.get("worktree") and os.path.isdir(t["worktree"]):
+        if t.get("worktree") and os.path.isdir(t["worktree"]) and not is_inplace(t):
             commit_leftovers(t)        # 桌面端续改后没提交的改动，通过前补提交，才能被合并
             if t.get("commit_blocked"):
                 raise RuntimeError("worktree 里还有没提交的改动，补提交被仓库钩子拦下，已停止（改动还在 worktree 里，"
@@ -1780,7 +2263,12 @@ def apply(tid, actions, reply_text=None, jira_text=None, auto=False):
             if missing:
                 names = "、".join(ACTION_NAMES[d] for d in missing)
                 raise RuntimeError(f"还没完成前置步骤（{names}），不能执行「{ACTION_NAMES[a]}」")
-            if a == "merge":
+            if a == "merge" and is_inplace(t):
+                ok, out = inplace_merge(t)
+                if not ok:
+                    raise RuntimeError(out)
+                ledger(tid, "merge", True, out[-300:])
+            elif a == "merge":
                 ok, cur = git(["rev-parse", "--abbrev-ref", "HEAD"], repo)
                 if cur != base:
                     raise RuntimeError(f"主仓库当前在 {cur}，不是任务基线分支 {base}，请先切回再合并")
@@ -1905,15 +2393,20 @@ def reject(tid, reason=""):
             return False, "找不到任务"
         if t["status"] == "running":
             return cancel(tid)
-        cleanup_worktree(t)
+        note = cleanup_worktree(t, discard=True)
         t["status"], t["closed"] = "rejected", now()
         save()
+    tail = f"；{note}" if isinstance(note, str) and note else ""
     ledger(tid, "reject", True, reason[:300])
     # 打回续改会把合并 / 推送标记移进 applied_history，这里要一起看：之前落到主线的代码不会因为放弃而撤回
     rounds_applied = [t.get("applied") or {}] + [h.get("applied") or {} for h in t.get("applied_history") or []]
     landed = [n for a, n in (("merge", "合并"), ("push", "推送")) if any(r.get(a) for r in rounds_applied)]
     if landed:
-        return True, f"已放弃后续动作；代码此前已{'并'.join(landed)}，不会自动回滚，需要撤销请手动 revert"
+        return True, f"已放弃后续动作；代码此前已{'并'.join(landed)}，不会自动回滚，需要撤销请手动 revert" + tail
+    if is_inplace(t):
+        if t.get("cleanup_error"):
+            return True, "已放弃" + tail
+        return True, f"已放弃，主仓库已切回 {t.get('base_branch')}，任务分支已删除" + tail
     return True, "已放弃，worktree 和分支已删除"
 
 
@@ -1928,9 +2421,14 @@ def cancel(tid):
     p = procs.get(tid)
     if p:
         platform_compat.terminate_process_tree(p)
-    cleanup_worktree(t)
+        if is_inplace(t):
+            try:
+                p.wait(timeout=10)      # 等 Claude 真的停下来再收拾主仓库，免得它还在写文件
+            except Exception:
+                pass
+    note = cleanup_worktree(t, discard=True)
     ledger(tid, "cancel", True, f"从 {prev} 停止")
-    return True, "已停止并清理"
+    return True, "已停止并清理" + (f"；{note}" if isinstance(note, str) and note else "")
 
 
 def stop_all():
@@ -1978,6 +2476,25 @@ def diff_text(tid):
 
 # ---------- 调度 ----------
 
+def pick_next():
+    """下一个能开工的排队任务（最早派的优先）。主仓库被别的任务占着的先跳过，原因记在 wait_reason 上给页面看。"""
+    with lock:
+        queued = sorted((t for t in S["tasks"].values() if t["status"] == "queued"), key=lambda t: t["created_ts"])
+    pick = None
+    for q in queued:
+        why = wait_reason(q)
+        if (q.get("wait_reason") or "") != why:
+            with lock:
+                if why:
+                    q["wait_reason"] = why
+                else:
+                    q.pop("wait_reason", None)
+                save()
+        if not why and pick is None:
+            pick = q
+    return pick
+
+
 def scheduler_loop():
     while True:
         time.sleep(4)
@@ -1987,13 +2504,12 @@ def scheduler_loop():
                 continue
             with lock:
                 running = sum(1 for t in S["tasks"].values() if t["status"] == "running")
-                queued = sorted((t for t in S["tasks"].values() if t["status"] == "queued"),
-                                key=lambda t: t["created_ts"])
-            if not queued or running >= st["max_parallel"]:
+            nxt = pick_next()
+            if not nxt or running >= st["max_parallel"]:
                 continue
             if st["daily_budget"] and today_cost() >= st["daily_budget"]:
                 continue
-            threading.Thread(target=start_task, args=(queued[0]["id"],), daemon=True).start()
+            threading.Thread(target=start_task, args=(nxt["id"],), daemon=True).start()
             time.sleep(2)
         except Exception as ex:
             ledger("-", "scheduler", False, ex)
