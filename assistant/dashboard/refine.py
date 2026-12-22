@@ -75,13 +75,55 @@ CONTEXT = lambda: {}    # 由 server 注入：{"state": state.json, "tasks": [�
 UI_RE = re.compile(r"psd|psb|figma|效果图|设计稿|换皮|换界面|界面替换|替换界面|ui\s*替换|替换\s*ui|切图|还原.{0,6}界面|界面.{0,6}还原|新界面|改版界面", re.I)
 
 
+DESIGN_FILE_RE = re.compile(r"\[文件\]\s*([^\n]+?\.(?:psd|psb|fig|sketch|xd))(?=\s|$)", re.I)
+# 钉钉给媒体 / 文件消息附带的随机 id 和下载提示：不是正文，匹配关键词前要去掉（随机串里会碰巧出现 psd）
+MEDIA_NOISE_RE = re.compile(r"\(mediaId=[^)]*\)|\bfileId:\s*\S+|注意：如需下载[^\n]*")
+COMPANION_SECS = 600          # 设计稿前后这么久内、同一个人发的纯图片，算它的效果图
+
+
+def design_file(e):
+    """消息是设计稿文件（PSD / PSB / Figma / Sketch / XD）时返回文件名，否则空"""
+    m = DESIGN_FILE_RE.search(e.get("content") or "")
+    return m.group(1).strip() if m else ""
+
+
 def ui_reskin(e):
-    """我负责项目里的 PSD/效果图换界面需求：返回项目名，否则空"""
-    text = base.match_text(e.get("content") or "")
-    if not UI_RE.search(text):
+    """我负责项目里的 PSD/效果图换界面需求：返回项目名，否则空。
+    美术直接把设计稿文件发到群里（没有文字、没有 @）也算——文件消息以「[文件]」开头，不能先当系统提示丢掉。"""
+    text = MEDIA_NOISE_RE.sub(" ", base.match_text(e.get("content") or ""))
+    if not (design_file(e) or UI_RE.search(text)):
         return ""
     p = PROJECT_OF(e.get("chat") or "", e.get("content") or "")
     return p if p and p in (PROJECTS() or []) else ""
+
+
+def _ts(e):
+    try:
+        return datetime.strptime((e.get("create_time") or "")[:19], "%Y-%m-%d %H:%M:%S").timestamp()
+    except ValueError:
+        return None
+
+
+def reskin_hint(e, ctx):
+    """给 AI 的换界面线索。设计稿文件本身：说明它就是换界面需求；紧跟设计稿的纯图片：指回设计稿那条。
+    没有这条线索时，AI 只看到「一个文件」「一张无上下文的图」，会判成不是需求。"""
+    name = design_file(e)
+    if name and ui_reskin(e):
+        return (f"  设计稿线索: 美术在「{ui_reskin(e)}」的群里发了设计稿文件「{name}」，没有另外的文字说明。"
+                f"按效果图替换 / 还原界面是程序的工作：在{(_me or ['我'])[0]}负责的项目里，除非上文明确说是给别人的，"
+                f"判 true，title 写成「{ui_reskin(e)} 按设计稿换界面：{os.path.splitext(name)[0][:12]}」\n")
+    if not base.MEDIA_RE.search(e.get("content") or "") and "(mediaId=" not in (e.get("content") or ""):
+        return ""
+    if MEDIA_NOISE_RE.sub(" ", base.match_text(e.get("content") or "")).replace("[图片消息]", "").strip():
+        return ""          # 图片带了文字说明：让 AI 按文字判
+    t = _ts(e)
+    for c in reversed(ctx or []):
+        tc = _ts(c)
+        if (design_file(c) and ui_reskin(c) and c.get("sender") == e.get("sender") and t is not None and tc is not None
+                and abs(t - tc) <= COMPANION_SECS):
+            return (f"  设计稿线索: 这张图紧跟同一个人发的设计稿文件「{design_file(c)}」，是它的效果图；"
+                    f"和那条是同一个换界面需求，merge_into 填 {c.get('message_id')}\n")
+    return ""
 
 
 def my_aliases():
@@ -176,6 +218,8 @@ def rule_eval(e):
             return False, "自己发的", False
         if any(k in chat for k in _cfg["ignore_chats"]) or any(s and s in sender for s in _cfg["ignore_senders"]):
             return False, "忽略会话" if any(k in chat for k in _cfg["ignore_chats"]) else "忽略发送者", False
+        if design_file(e) and ui_reskin(e):      # 设计稿文件以「[文件]」开头，要赶在噪声过滤之前认出来
+            return True, f"PSD/换界面需求（{ui_reskin(e)}）", True
         if base.NOISE_PREVIEW.match(text) or not base.match_text(text).strip():
             return False, "系统提示" if base.NOISE_PREVIEW.match(text) else "仅图片/链接", False
         if ui_reskin(e):
@@ -188,7 +232,8 @@ def rule_eval(e):
     if e.get("mentioned") and not any(f"@{n}" in text for n in me):
         text = f"@{me[0]} " + text
     ok, reason = base.classify(chat, "" if is_direct else sender, text, 1, _cfg, me)
-    if not ok and reason not in ("忽略会话", "系统提示") and ui_reskin(e):
+    if not ok and ui_reskin(e) and (reason not in ("忽略会话", "系统提示")
+                                    or (reason == "系统提示" and design_file(e))):
         return True, f"PSD/换界面需求（{ui_reskin(e)}）", True
     if ok:
         return True, reason, True
@@ -363,7 +408,7 @@ def build_prompt(batch, context, open_reqs=None, profile=None):
   发送者: {e.get('sender')}
   时间: {e.get('create_time')}
   是否@我: {'是' if e.get('mentioned') else '否'}
-{hint_lines(e)}  同会话上文:
+{hint_lines(e)}{reskin_hint(e, context.get(e['message_id']))}  同会话上文:
 {ctx or '    （无）'}
   消息原文:
     {clean(e.get('content')).replace(chr(10), chr(10) + '    ')}""" + (f"""
