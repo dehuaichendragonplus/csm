@@ -127,6 +127,9 @@ def build_card(t, nonce):
         add(_txt("questions", "⚠ 待确认：\n" + "\n".join("• " + c[:80] for c in f["questions"][:3]), 5))
     base = [a for a in acts if a != "reply"]
     with_reply = "reply" in acts
+    applied = [a for a in autorun.ACTIONS if (t.get("applied") or {}).get(a)]
+    if applied:
+        add(_txt("applied", "✅ 已自动执行：" + "、".join(names[a] for a in applied), 2))
     if with_reply:      # 回群要单独确认：卡片上先给出要发的原文，「通过」不带回群，只有点「通过并回群」才发
         draft = (f.get("reply_draft") or "").strip()
         add(_txt("draft", "回群内容预览：\n" + (draft[:400] if draft else "（空，需要先在电脑面板填写）"), 8))
@@ -139,7 +142,9 @@ def build_card(t, nonce):
     add({"id": "fb", "component": "TextField", "label": "打回意见 / 放弃理由（选填）", "value": {"path": "/form/text"}})
     ev = lambda op, extra=None: {"event": {"name": "auto_" + op, "context": {"tid": t["id"], "nonce": nonce, "op": op, **(extra or {})}}}
     txt = {"text": {"path": "/form/text"}}
-    ok_btns = ([("approve", "通过" if with_reply else "通过并执行", ev("approve"))] if base else []) + \
+    # 合并 / 推送已自动做完、只剩回群时，也要能不回群直接结束
+    ok_txt = "通过" if with_reply and base else "通过并执行" if base else "结束，不回群"
+    ok_btns = ([("approve", ok_txt, ev("approve"))] if base or (applied and with_reply) else []) + \
               ([("approve_reply", "通过并回群", ev("approve_reply"))] if with_reply else [])
     rest = [("feedback", "打回修改", ev("feedback", txt)), ("reject", "放弃", ev("reject", txt))]
     rows = [ok_btns, rest] if ok_btns else [rest]
@@ -155,6 +160,19 @@ def build_card(t, nonce):
     ]
 
 
+OLD_CARDS_KEPT = 5
+
+
+def _backoff(prev):
+    """发送失败的退避：1 分钟起，逐次翻倍，最长 15 分钟"""
+    n = (prev or {}).get("fails", 0) + 1
+    return {"fails": n, "retry_at": time.time() + min(60 * 2 ** (n - 1), 900)}
+
+
+def _due(c):
+    return time.time() >= (c or {}).get("retry_at", 0)
+
+
 def send(t):
     nonce = uuid.uuid4().hex[:10]
     sid, msgs = build_card(t, nonce)
@@ -164,11 +182,24 @@ def send(t):
         json.dump(msgs, f, ensure_ascii=False)
     ok, js = dws(["aicard", "preview", "--file", path, "--summary", f"待审：{t['title'][:40]}"], timeout=90)
     biz = ((js.get("data") or {}).get("bizId")) if ok else None
+    specs = SPECS.pop(sid, {})
     with autorun.lock:
-        t["card"] = {"round": round_key(t), "nonce": nonce, "biz": biz, "sid": sid, "sent": autorun.now(), "specs": SPECS.pop(sid, {}),
-                     "error": None if biz else json.dumps(js, ensure_ascii=False)[:300]}
+        prev = t.get("card") or {}
+        if biz:
+            if prev.get("biz"):      # 旧卡片还留在钉钉里、还能被点：记下它的按钮，之后有人点它才能在那张卡片上标「已过期」
+                old = t.setdefault("card_old", [])
+                old.append({"biz": prev["biz"], "sid": prev.get("sid") or sid, "specs": prev.get("specs") or {}})
+                del old[:-OLD_CARDS_KEPT]
+            t["card"] = {"round": round_key(t), "nonce": nonce, "biz": biz, "sid": sid, "sent": autorun.now(), "specs": specs,
+                         "error": None}
+        else:
+            # 没发出去：不能记成「本轮已发」（round 不动），否则 sync_once 认为发过了，这一轮就再也没有卡片。
+            # 上一张卡片的信息原样保留（它可能还会被点），只记失败次数和下次重试时间。
+            t["card"] = {**prev, "biz": prev.get("biz"), **_backoff(prev),
+                         "error": json.dumps(js, ensure_ascii=False)[:300]}
         autorun.save()
-    autorun.ledger(t["id"], "card_send", bool(biz), "钉钉审批卡片已发到你的单聊" if biz else t["card"]["error"])
+    autorun.ledger(t["id"], "card_send", bool(biz), "钉钉审批卡片已发到你的单聊" if biz
+                   else f'{t["card"]["error"]}（第 {t["card"]["fails"]} 次失败，稍后自动重发）')
     state["sent"] += bool(biz)
 
 
@@ -179,9 +210,10 @@ LABELS = {"approve": "通过并执行", "approve_reply": "通过并回群", "fee
 SPECS = {}
 
 
-def update(t, text, finish=True, pick=None, unlock=False):
-    """写卡片底部状态行；pick=op 把点的那个按钮标绿（✓）、其他按钮置灰不可点；unlock=True 恢复全部按钮（执行失败可重试）"""
-    c = t.get("card") or {}
+def update(t, text, finish=True, pick=None, unlock=False, card=None):
+    """写卡片底部状态行；pick=op 把点的那个按钮标绿（✓）、其他按钮置灰不可点；unlock=True 恢复全部按钮（执行失败可重试）。
+    card：要更新的那张卡片（默认是任务当前的卡片）；点的是旧卡片时必须传被点的那张，不能把「已过期」写到最新卡片上。"""
+    c = card or t.get("card") or {}
     if not c.get("biz"):
         return
     msg = [json.dumps({"version": "v1.0", "updateDataModel": {"surfaceId": c["sid"], "path": "/ui/status", "value": text}},
@@ -261,8 +293,10 @@ def send_start_card(t):
     ok, js = dws(["aicard", "preview", "--file", path, "--summary", f"确认开工：{t['title'][:36]}"], timeout=90)
     biz = ((js.get("data") or {}).get("bizId")) if ok else None
     with autorun.lock:
+        prev = t.get("start_card") or {}
         t["start_card"] = {"nonce": nonce, "biz": biz, "sid": sid, "specs": specs,
-                           "error": None if biz else json.dumps(js, ensure_ascii=False)[:300]}
+                           "error": None if biz else json.dumps(js, ensure_ascii=False)[:300],
+                           **({} if biz else _backoff(prev))}      # 没发出去：sync_once 到点重发
         autorun.save()
     autorun.ledger(t["id"], "start_card", bool(biz), "开工确认卡片已发到你的钉钉" if biz else t["start_card"]["error"])
 
@@ -313,7 +347,13 @@ def send_wait_card(it, head, sub, draft):
         promises.save()
 
 
-def handle_promise(ctx):
+def clicked_biz(ev):
+    """回调里带的「被点的那张卡片」的 bizId（没有时返回空串）"""
+    body = ((ev.get("payload") or {}).get("body")) or {}
+    return str((body.get("bizInfoDTO") or {}).get("bizId") or "")
+
+
+def handle_promise(ctx, biz=""):
     it = promises.S["items"].get(str(ctx.get("pid")))
     if not it:
         autorun.ledger(str(ctx.get("pid")), "card_click", False, f"忽略：找不到这条承诺（{LABELS.get(ctx.get('op'), ctx.get('op'))}）")
@@ -321,6 +361,12 @@ def handle_promise(ctx):
     c = it.get("card") or {}
     fake = {"card": c}
     op = ctx.get("op")
+    on_current = (biz == c["biz"]) if biz and c.get("biz") else ctx.get("nonce") == c.get("nonce")
+    if not on_current:        # 点的是更早的一张提醒：只在被点的那张上标过期，别动最新那张
+        if biz:
+            sid = ("wait-" if str(op).startswith("w_") else "promise-") + it["id"]
+            update(fake, picked(op) + "\n⚪ 这张提醒已过期，以最新的提醒或电脑面板为准", card={"biz": biz, "sid": sid, "specs": {}})
+        return
     if ctx.get("nonce") != c.get("nonce") or c.get("used"):
         if c.get("used"):
             return            # 已处理过：卡片上已经标了选中的按钮，不再改
@@ -378,7 +424,7 @@ def handle(ev):
         return
     if "pid" in ctx:
         state["handled"] += 1
-        return handle_promise(ctx)
+        return handle_promise(ctx, clicked_biz(ev))
     if "stid" in ctx:
         state["handled"] += 1
         return handle_start(ctx)
@@ -387,10 +433,22 @@ def handle(ev):
         return
     c = t.get("card") or {}
     op, text = ctx.get("op"), str(ctx.get("text") or "").strip()
+    biz = clicked_biz(ev)
+    on_current = (biz == c["biz"]) if biz and c.get("biz") else ctx.get("nonce") == c.get("nonce")
+    expired = "\n⚪ 这张卡片已过期（任务状态已变化），没有执行；请看最新卡片或电脑面板"
+    if not on_current:
+        # 点的是之前某一轮的旧卡片：只在被点的那张上标过期。不能更新 t["card"]——那是最新的卡片，会被置灰、结束掉
+        if biz:
+            old = next((o for o in reversed(t.get("card_old") or []) if o.get("biz") == biz), None)
+            update(t, picked(op) + expired, pick=op if old else None,
+                   card=old or {"biz": biz, "sid": c.get("sid") or "auto-" + t["id"], "specs": {}})
+        else:
+            autorun.ledger(t["id"], "card_click", False, f"点的是旧卡片（{LABELS.get(op, op)}），没有执行")
+        return
     if ctx.get("nonce") != c.get("nonce") or c.get("round") != round_key(t) or t["status"] != "review":
         if c.get("used"):
             return            # 已处理过：卡片上已经标了选中的按钮
-        update(t, picked(op) + "\n⚪ 这张卡片已过期（任务状态已变化），没有执行；请看最新卡片或电脑面板", pick=op)
+        update(t, picked(op) + expired, pick=op)
         return
     with _lock:
         if c.get("used"):
@@ -402,7 +460,7 @@ def handle(ev):
         acts = default_actions(t)
         if op == "approve":          # 「通过」不含回群；回群必须点「通过并回群」单独确认
             acts = [a for a in acts if a != "reply"]
-        update(t, picked(op) + "\n⏳ 正在执行：" + "、".join(autorun.ACTION_NAMES[a] for a in acts), finish=False, pick=op)
+        update(t, picked(op) + "\n⏳ 正在执行：" + ("、".join(autorun.ACTION_NAMES[a] for a in acts) or "结束任务"), finish=False, pick=op)
         ok, msg = autorun.apply(t["id"], {a: True for a in acts})
         retry = not ok and t["status"] == "review"
         if retry:
@@ -456,18 +514,38 @@ def _watch_err(p):
             state["listener"] = "已就绪"
 
 
+def sync_once():
+    """巡检一遍：待审任务没有本轮卡片的补发，开工确认卡片没发出去的重发。每个任务各自兜错，一个出问题不挡住别的。"""
+    if not autorun.S["settings"].get("card_approve", True):
+        return
+    for t in list(autorun.S["tasks"].values()):
+        if t["status"] == "review":
+            try:
+                autorun.watch_worktree(t)       # 桌面端续改过 → 同步改动并让下面的判断重发卡片
+            except Exception as ex:
+                autorun.ledger(t["id"], "wt_watch", False, repr(ex)[:200])
+        c = t.get("card") or {}
+        if t["status"] == "review" and c.get("round") != round_key(t) and _due(c):
+            try:
+                send(t)
+            except Exception as ex:      # 卡片内容拼不出来（比如 Claude 给的字段类型不对）：退避，别每 15 秒报一次
+                with autorun.lock:
+                    t["card"] = {**c, **_backoff(c), "error": repr(ex)[:300]}
+                autorun.ledger(t["id"], "card_send", False, repr(ex)[:300])
+        sc = t.get("start_card") or {}
+        if t["status"] == "awaiting" and sc and not sc.get("biz") and not sc.get("used") and _due(sc):
+            try:
+                send_start_card(t)
+            except Exception as ex:
+                with autorun.lock:
+                    t["start_card"] = {**sc, **_backoff(sc), "error": repr(ex)[:300]}
+                autorun.ledger(t["id"], "start_card", False, repr(ex)[:300])
+
+
 def sync_loop():
     while True:
         try:
-            if autorun.S["settings"].get("card_approve", True):
-                for t in list(autorun.S["tasks"].values()):
-                    if t["status"] == "review":
-                        try:
-                            autorun.watch_worktree(t)       # 桌面端续改过 → 同步改动并让下面的判断重发卡片
-                        except Exception as ex:
-                            autorun.ledger(t["id"], "wt_watch", False, repr(ex)[:200])
-                    if t["status"] == "review" and (t.get("card") or {}).get("round") != round_key(t):
-                        send(t)
+            sync_once()
         except Exception as ex:
             autorun.ledger("-", "card_sync", False, repr(ex)[:300])
         time.sleep(15)

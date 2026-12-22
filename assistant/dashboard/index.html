@@ -812,6 +812,7 @@ const VIEW_TITLES = {
   system: "状态与用量",
 };
 const STATUS_LABEL = {
+  diagnosing: ["诊断中", "accent"],
   awaiting: ["待确认开工", "amber"],
   queued: ["排队中", "accent"],
   running: ["执行中", "accent"],
@@ -1047,7 +1048,7 @@ function renderBadges() {
   ov.textContent = dec + reqs + jiraMine;
   ov.className = "nav-badge" + (dec ? " red" : "");
 
-  const activeTasks = ((D.auto || {}).tasks || []).filter(t => isMyProj(t.project) && ["awaiting", "queued", "running", "review", "applying"].includes(t.status)).length;
+  const activeTasks = ((D.auto || {}).tasks || []).filter(t => isMyProj(t.project) && ["diagnosing", "awaiting", "queued", "running", "review", "applying"].includes(t.status)).length;
   const en = $("#nb-engine");
   en.textContent = activeTasks;
   en.className = "nav-badge" + (activeTasks ? " amber" : "");
@@ -1404,8 +1405,8 @@ function renderEngine() {
   </div></div>`).join("");
 
   const tasks = (auto.tasks || []).filter(t => isMyProj(t.project) && matchProj(t.project || ""));
-  const act = tasks.filter(t => ["awaiting", "queued", "running", "review", "applying", "error"].includes(t.status));
-  const done = tasks.filter(t => !["awaiting", "queued", "running", "review", "applying", "error"].includes(t.status));
+  const act = tasks.filter(t => ["diagnosing", "awaiting", "queued", "running", "review", "applying", "error"].includes(t.status));
+  const done = tasks.filter(t => !["diagnosing", "awaiting", "queued", "running", "review", "applying", "error"].includes(t.status));
   $("#taskActiveCount").textContent = act.length;
   $("#taskActiveList").innerHTML = !act.length
     ? `<div class="empty">当前没有进行中或待审的自主任务</div>`
@@ -1498,7 +1499,7 @@ function renderReleaseTab() {
 function fillPfProjects() {
   const sel = $("#pfProject");
   const cur = sel.value || PROJ_FILTER;
-  const list = D.my_projects || [];
+  const list = (D && D.my_projects) || [];      // 启动时停在「构建与出包」视图：数据还没到，先留空，renderAll 会再填
   sel.innerHTML = list.map(p => `<option value="${esc(p)}" ${p === cur ? 'selected' : ''}>${esc(p)}</option>`).join("");
 }
 function selectPreflight(p) {
@@ -1844,8 +1845,8 @@ async function quickReject(id) {
   const a = await askText("放弃任务", "放弃理由（可留空）", { okLabel: "放弃" });
   if (!a) return;
   const reason = a.text;
-  await post("/api/auto/reject", { id, reason });
-  toast("已放弃");
+  const r = await post("/api/auto/reject", { id, reason });
+  toast(r.msg || "已放弃");
   loadData();
 }
 

@@ -8,6 +8,7 @@ import base64
 import json
 import os
 import re
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -100,17 +101,50 @@ def probe_permissions(force: bool = False, timeout: int = 5) -> dict:
     return dict(_perm_cache)
 
 
+def _origin(parts):
+    port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)
+    return parts.scheme, (parts.hostname or "").lower(), port
+
+
+def is_own_url(url):
+    """url 是否指向配置里的那台 Jenkins（协议 / 主机 / 端口一致，路径在它之下，不夹带账号）。
+    构建记录里的链接是从群消息里抠出来的，谁都能发；带凭证的请求只能发给自己配置的 Jenkins。"""
+    try:
+        u, base = urllib.parse.urlsplit(str(url or "")), urllib.parse.urlsplit(cfg()["url"])
+        if u.scheme not in ("http", "https") or u.username or u.password or _origin(u) != _origin(base):
+            return False
+        bp = base.path.rstrip("/")
+        return u.path == bp or u.path.startswith(bp + "/")
+    except Exception:
+        return False
+
+
+class _OwnRedirects(urllib.request.HTTPRedirectHandler):
+    """urllib 跟随重定向时会把 Authorization 头原样带过去：只允许跳到自己的 Jenkins"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not is_own_url(newurl):
+            raise urllib.error.HTTPError(newurl, code, "拒绝带凭证跳转到非本机配置的地址", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_opener = urllib.request.build_opener(_OwnRedirects)
+
+
 def call(url, method="GET", data=None, timeout=90, raw=False):
-    req = urllib.request.Request(url, method=method, data=data, headers={"Authorization": cfg()["auth"]})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    auth = cfg()["auth"]
+    if not is_own_url(url):
+        raise RuntimeError("拒绝把 Jenkins 凭证发往非本机配置的地址：" + str(url)[:120])
+    req = urllib.request.Request(url, method=method, data=data, headers={"Authorization": auth})
+    with _opener.open(req, timeout=timeout) as r:
         b = r.read()
         return b if raw else (json.loads(b) if b else {})
 
 
 def job_url(b):
-    """构建记录里的 url 是任务地址；没有就按 folder/job 拼"""
+    """构建记录里的 url 是任务地址（来自群消息，不可信）：只有指向配置里的 Jenkins 才采用，否则按 folder/job 拼"""
     u = (b.get("url") or "").rstrip("/")
-    if u:
+    if u and is_own_url(u):
         return u
     return f'{cfg()["url"]}/job/{urllib.parse.quote(b["folder"])}/job/{urllib.parse.quote(b["job"])}'
 

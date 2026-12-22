@@ -133,11 +133,13 @@ def snapshot_runs():
         return json.loads(json.dumps(runs))
 
 
-SECRET_ENV_KEYS = ("JIRA_API_TOKEN", "JENKINS_TOKEN", "JENKINS_USER", "JENKINS_URL", "CSM_NOTIFY_URL")
+SECRET_ENV_KEYS = ("JIRA_API_TOKEN", "JIRA_PERSONAL_TOKEN", "JENKINS_TOKEN", "JENKINS_USER", "JENKINS_URL",
+                   "MCP_JENKINS_API_TOKEN", "MCP_JENKINS_USER", "MCP_JENKINS_URL", "CSM_NOTIFY_URL")
 
 
 def child_env():
-    """去掉父进程（Claude 会话）变量与敏感凭证，避免子进程嵌套或密钥泄漏。"""
+    """去掉父进程（Claude 会话）变量与敏感凭证，避免子进程嵌套或密钥泄漏。
+    这是完整的基底环境：传给 run_utf8(base_env=...) / build_utf8_env(base=...)，不要当叠加变量传。"""
     return {k: v for k, v in os.environ.items()
             if not (k.startswith("CLAUDE") or k in ("AI_AGENT", "__CFBundleIdentifier") or k in SECRET_ENV_KEYS)}
 
@@ -154,7 +156,7 @@ def claude_status(timeout=15):
     if not claude_bin:
         return {"installed": False, "loggedIn": False, "error": "未检测到本机 claude CLI"}
     try:
-        p = platform_compat.run_utf8([claude_bin, "auth", "status"], timeout=timeout, env=child_env())
+        p = platform_compat.run_utf8([claude_bin, "auth", "status"], timeout=timeout, base_env=child_env())
         d = json.loads(p.stdout or "{}")
     except Exception as ex:
         return {"installed": True, "loggedIn": False, "error": str(ex)[:200]}
@@ -216,7 +218,7 @@ def call_claude(prompt, cwd, tools=True, timeout=900, model=None, purpose=None):
     cmd = [claude_bin, "-p", prompt, "--output-format", "json"] + (["--model", model] if model else [])
     cmd += ["--allowedTools", *READONLY_TOOLS, "--disallowedTools", *DENY_TOOLS] if tools else ["--tools", ""]
     try:
-        p = platform_compat.run_utf8(cmd, timeout=timeout, cwd=cwd, env=child_env())
+        p = platform_compat.run_utf8(cmd, timeout=timeout, cwd=cwd, base_env=child_env())
         out = json.loads(p.stdout)
     except subprocess.TimeoutExpired:
         return False, f"超时（{timeout // 60} 分钟）", None, None

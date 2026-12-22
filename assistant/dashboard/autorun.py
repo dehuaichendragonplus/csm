@@ -7,7 +7,7 @@
 
 授权级别（settings.levels，每个动作单独设）：
   L1 自动：Claude 干完（结论 done 且有提交）就自动执行，事后通知
-  L2 确认：待审卡片里默认勾选，点「通过」才执行
+  L2 确认：待审卡片里默认勾选，点「通过」才执行（L1 先自动合并 / 推送后，剩下的 L2 动作仍停在待审核等你确认）
   L3 禁用：引擎永远不做（提审、正式发版、证书不在引擎能力范围内，始终人工）
 
 安全边界：
@@ -156,6 +156,9 @@ def load():
     for t in S["tasks"].values():
         if t.get("status") in ("running", "applying"):
             t["status"], t["error"] = "error", "后台重启，执行被中断（worktree 保留，可打回让它继续）"
+        elif t.get("status") == "diagnosing":
+            # 诊断线程随进程没了，没人会再推进它；留在「诊断中」会一直占着活跃名额，挡住同项目后续的资源接力 / 同一构建
+            t["status"], t["error"] = "error", "后台重启，诊断被中断：请放弃这条后重新派一次"
 
 
 def save():
@@ -531,7 +534,7 @@ def learn_from(t, kind, text):
     def done(ok, added, replaced, cost, err):
         with lock:
             if cost:
-                t.setdefault("costs", []).append([now(), cost])
+                t.setdefault("costs", []).append([datetime.now().strftime("%Y-%m-%d"), cost])      # 和 today_cost() 的日期键一致
             if added or replaced:
                 t.setdefault("learned", []).extend(added + [f"{n}（替换：{o}）" for o, n in replaced])
             save()
@@ -606,16 +609,46 @@ def claude_cmd(t, prompt, resume=None, claude_json=None):
     return cmd
 
 
+FORMAT_HINT = "Claude 没有按约定格式给出结论（缺少 ```json 结论块，或结论块不是合法 JSON），请人工核对改动后再决定是否通过"
+
+
 def parse_final(text):
+    """取最后一个 ```json 结论块。取不到 / 解析不了时不能当成「做完了」——
+    否则半成品会被当成 done 走 L1 自动合并，这里一律判为 need_info 等人工确认。"""
+    text = text or ""
     m = None
-    for m in re.finditer(r"```json\s*(\{.*?\})\s*```", text or "", re.S):
+    for m in re.finditer(r"```json\s*(\{.*?\})\s*```", text, re.S):
         pass
-    if not m:
-        return {"status": "done", "summary": (text or "").strip().splitlines()[0][:200] if text else ""}
-    try:
-        return json.loads(m.group(1))
-    except ValueError:
-        return {"status": "done", "summary": "（结论 JSON 解析失败，见原文）"}
+    if m:
+        try:
+            v = json.loads(m.group(1))
+            if isinstance(v, dict):
+                return v
+        except ValueError:
+            pass
+    lines = text.strip().splitlines()
+    return {"status": "need_info", "summary": lines[0][:200] if lines else "（没有输出结论）",
+            "questions": [FORMAT_HINT], "format_error": True}
+
+
+def task_base(t):
+    """任务 worktree 的基线 (分支名, 提交)。构建修复 / 资源接力：远端分支 meta.remote_branch 的最新提交
+    （推送时推回的就是这个分支，基线必须和它一致，首次执行和打回重做都一样）；其余：主仓库当前分支。"""
+    repo = t["repo"]
+    rb = (t.get("meta") or {}).get("remote_branch")
+    if rb:
+        ok, out = git(["fetch", "origin", rb], repo, timeout=600)
+        if not ok:
+            raise RuntimeError(f"拉取远端分支 {rb} 失败：" + out[-400:])
+        ok, sha = git(["rev-parse", f"origin/{rb}"], repo)
+        if not ok:
+            raise RuntimeError(f"读取远端分支 {rb} 失败：" + sha[-400:])
+        return rb, sha
+    ok, base = git(["rev-parse", "--abbrev-ref", "HEAD"], repo)
+    ok2, sha = git(["rev-parse", "HEAD"], repo)
+    if not (ok and ok2):
+        raise RuntimeError("读取基线分支失败：" + (base if not ok else sha))
+    return base, sha
 
 
 def start_task(tid):
@@ -626,17 +659,7 @@ def start_task(tid):
     try:
         if not t.get("worktree"):
             rb = t["meta"].get("remote_branch")
-            if rb:      # 构建修复：基于构建所用的远端分支的最新提交
-                ok, out = git(["fetch", "origin", rb], t["repo"], timeout=600)
-                if not ok:
-                    raise RuntimeError(f"拉取远端分支 {rb} 失败：" + out[-400:])
-                base, (ok2, sha) = rb, git(["rev-parse", f"origin/{rb}"], t["repo"])
-                ok = True
-            else:
-                ok, base = git(["rev-parse", "--abbrev-ref", "HEAD"], t["repo"])
-                ok2, sha = git(["rev-parse", "HEAD"], t["repo"])
-            if not (ok and ok2):
-                raise RuntimeError("读取基线分支失败：" + base)
+            base, sha = task_base(t)
             br = BRANCH_PREFIX + tid
             repo_meta = repo_policy.normalize_repo(t.get("repo_meta") or {"path": t["repo"], "type": t.get("repo_type") or "code"})
             wt_base = S["settings"].get("worktree_root") or WT_ROOT
@@ -679,7 +702,7 @@ def run_round(tid, prompt, resume, label):
         prompt += wt_hint(t)
     p = subprocess.Popen(claude_cmd(t, prompt, resume), cwd=claude_cwd_of(t), stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
-                         env=platform_compat.build_utf8_env(agent.child_env()), stdin=subprocess.DEVNULL,
+                         env=platform_compat.build_utf8_env(base=agent.child_env()), stdin=subprocess.DEVNULL,
                          **platform_compat.popen_kwargs_new_group())
     procs[tid] = p
     try:
@@ -718,16 +741,21 @@ def run_round(tid, prompt, resume, label):
                             "tokens": tok, "duration_ms": res.get("duration_ms"), "num_turns": res.get("num_turns"),
                             "is_error": bool(res.get("is_error"))})
         t.update(final=final, diff_stat=stat[-3000:], commits=commits[-2000:], diff_size=len(patch),
-                 status="error" if res.get("is_error") else "review", finished=now(), error=None,
-                 wt_sig=_wt_sig(t), uncommitted=[])
+                 finished=now(), finished_ts=time.time(), error=None, wt_sig=_wt_sig(t), uncommitted=[])
         t.pop("wt_pending", None)
         if res.get("is_error"):
-            t["error"] = agent.friendly_error(text)
+            t["status"], t["error"] = "error", agent.friendly_error(text)
+        elif t.get("status") != "cancelled":
+            # 还不能进「待审」：仓库校验和编译没做完。一进待审，审批卡片就会发出去、能被点通过，
+            # 追加消息也会触发续改，都会和下面的校验 / 编译并发。等它们做完再置 review。
+            t["status"], t["note"] = "running", "改完校验：正在检查改动…"
         save()
     tok_note = f" | {tok['total']} tok (in {tok['input']}/out {tok['output']}/cache {tok['cache_read']+tok['cache_create']})" if tok["total"] else ""
     ledger(tid, "round", not res.get("is_error"), f"{label}：{final.get('status')} {final.get('summary', '')[:100]}{tok_note}")
-    if t["status"] != "review":
+    if res.get("is_error"):
         agent.notify("Claude - 自主执行失败", t["title"][:40], t.get("error") or "", None, "Basso")
+        return
+    if t.get("status") == "cancelled":
         return
     repo_meta = repo_policy.normalize_repo(t.get("repo_meta") or {"path": t.get("repo") or "", "type": t.get("repo_type") or "code"})
     ok_files, files_out = git(["diff", "--name-only", f"{t.get('base_sha') or 'HEAD'}..HEAD"], t["worktree"])
@@ -748,32 +776,40 @@ def run_round(tid, prompt, resume, label):
     for rc in repo_checks:
         ledger(tid, f"check:{rc['check']}", rc["ok"], rc["detail"][:200])
     # 改完先编译：仅针对 code 仓库且启用 compile_cs 时执行
-    if repo_policy.should_run_compile_check(repo_meta, S["settings"].get("compile_check", True)) and final.get("status") == "done":
+    if repo_policy.should_run_compile_check(repo_meta, S["settings"].get("compile_check", True)) \
+            and (final.get("status") == "done" or final.get("format_error")):      # 结论格式不对时状态未知，照样编译给审核的人参考
         with lock:
-            t["status"], t["note"] = "running", "改完先编译：正在编译改动涉及的程序集…"
+            if t.get("status") != "cancelled":
+                t["note"] = "改完先编译：正在编译改动涉及的程序集…"
             save()
         try:
             cres = compilecheck.check(t["repo"], t["worktree"], t["base_sha"])
         except Exception as ex:
             cres = {"status": "skip", "summary": f"编译检查出错：{ex!r}"[:300]}
         with lock:
-            t.pop("note", None)
             t["compile"] = {k: cres.get(k) for k in ("status", "summary", "new_errors", "seconds")}
-            t["status"] = "cancelled" if t.get("status") == "cancelled" else "review"
             save()
         ledger(tid, "compile", cres["status"] != "fail", cres["summary"][:300])
         if t["status"] == "cancelled":
+            t.pop("note", None)
             return
         n = t.get("compile_fixes", 0)
         if cres["status"] == "fail" and n < S["settings"].get("compile_fix_rounds", 2):
             with lock:
                 t["compile_fixes"] = n + 1
-                t["status"] = "running"
+                t.pop("note", None)
                 save()
             return run_round(tid, f"引擎用 Roslyn 编译检查发现，你的改动引入了以下编译错误（只列改动后新增的，"
                                   f"共 {len(cres.get('new_errors') or [])} 个）：\n{compilecheck.errors_text(cres)}\n\n"
                                   "请修复并提交。规则不变，最后同样以 ```json 结论块结尾。",
                              t.get("session_id"), f"编译修复（第 {n + 1} 轮）")
+    with lock:      # 校验 / 编译都做完了，现在才进待审
+        t.pop("note", None)
+        if t.get("status") == "cancelled":
+            save()
+            return
+        t["status"] = "review"
+        save()
     if t["source"] == "res" and t["meta"].get("res_pending") and not t.get("applied"):
         head = t["meta"].pop("res_pending")
         ledger(tid, "res_update", True, f"执行期间美术库又有新提交 → {head[:9]}，自动续查")
@@ -827,8 +863,10 @@ JUNK = (".serena/", ".claude/", ".DS_Store")
 
 
 def commit_leftovers(t):
-    """Claude 漏提交的改动由引擎补提交；工具生成的目录（.serena/ 等）不提交"""
+    """Claude 漏提交的改动由引擎补提交；工具生成的目录（.serena/ 等）不提交。
+    补提交被仓库钩子拦下时记在 t["commit_blocked"]，apply() 据此拒绝继续（否则合并后删 worktree 会丢改动）"""
     wt = t["worktree"]
+    t["commit_blocked"] = None
     git(["add", "-u"], wt)
     _, others = git(["ls-files", "--others", "--exclude-standard"], wt)
     keep = [f for f in others.splitlines() if f and not f.startswith(JUNK) and not f.endswith(".DS_Store")]
@@ -837,7 +875,7 @@ def commit_leftovers(t):
     ok, staged = git(["diff", "--cached", "--name-only"], wt)
     if staged.strip():
         ok, out = git(["commit", "-m", f"chore: Claude 自主执行未提交的改动（{t['title'][:40]}）"], wt)
-        t["commit_blocked"] = None if ok else out[-600:]
+        t["commit_blocked"] = None if ok else (out[-600:] or "git commit 失败（没有输出）")
         if not ok:
             ledger(t["id"], "commit_leftovers", False, "补提交被仓库钩子拦下：" + out[-200:])
 
@@ -1140,6 +1178,12 @@ def auto_eligible_actions(t, settings, has_commit, cfail=False):
     return runnable, deferred
 
 
+def pending_confirm(t):
+    """还没执行、且授权为 L2（需你确认）的动作"""
+    lv, done = S["settings"]["levels"], t.get("applied") or {}
+    return [a for a in ACTIONS if applicable(t, a) and lv.get(a) == "L2" and not done.get(a)]
+
+
 def applicable(t, a):
     if t["source"] == "res":
         m = t["meta"]
@@ -1182,6 +1226,10 @@ def feedback(tid, text, raw=False, label="打回修改"):
         if not t.get("worktree") or not os.path.isdir(t["worktree"]):
             return False, "worktree 已不存在"
         t["status"], t["started"] = "running", now()
+        # 已经合并 / 推送过再打回：清掉这些标记，否则续改的新提交不会被再次合并推送
+        redo_acts = {a: t["applied"].pop(a) for a in ("merge", "push", "rebuild") if (t.get("applied") or {}).get(a)}
+        if redo_acts:
+            t.setdefault("applied_history", []).append({"at": now(), "applied": redo_acts, "commits": t.get("commits")})
         save()
     ledger(tid, "feedback", True, text[:300])
     t["compile_fixes"] = 0
@@ -1246,8 +1294,16 @@ def _desktop_idle_secs(t):
 
 
 def _finished_ts(t):
+    """本轮结束时间（epoch）。新任务直接存了 finished_ts；旧任务的 finished 是不带年份的「MM-DD HH:MM:SS」，
+    按今年解析，落在未来就说明是去年的（跨年）。"""
+    if t.get("finished_ts"):
+        return float(t["finished_ts"])
     try:
-        return datetime.strptime(f"{datetime.now().year}-{t.get('finished')}", "%Y-%m-%d %H:%M:%S").timestamp()
+        cur = datetime.now()
+        d = datetime.strptime(f"{cur.year}-{t.get('finished')}", "%Y-%m-%d %H:%M:%S")
+        if (d - cur).total_seconds() > 86400:
+            d = d.replace(year=cur.year - 1)
+        return d.timestamp()
     except Exception:
         return 0
 
@@ -1373,12 +1429,9 @@ def redo(tid, text):
     pushed = bool((t.get("applied") or {}).get("push"))
     try:
         repo, wt, br = t["repo"], t["worktree"], t["branch"]
+        base, sha = task_base(t)      # 构建修复 / 资源接力要回到构建分支，不能用主仓库当前分支；取不到基线就别动旧分支
         git(["worktree", "prune"], repo)
         git(["branch", "-D", br], repo)
-        _, base = git(["rev-parse", "--abbrev-ref", "HEAD"], repo)
-        ok1, sha = git(["rev-parse", "HEAD"], repo)
-        if not ok1:
-            raise RuntimeError("读取基线失败：" + sha)
         repo_meta = repo_policy.normalize_repo(t.get("repo_meta") or {"path": repo, "type": t.get("repo_type") or "code"})
         os.makedirs(os.path.dirname(wt), exist_ok=True)
         ok2, out = git(["worktree", "add", "-b", br, wt, sha], repo, timeout=900, env=repo_policy.effective_lfs_env(repo_meta))
@@ -1709,14 +1762,17 @@ def apply(tid, actions, reply_text=None, jira_text=None, auto=False):
             return False, "当前状态不能执行"
         t["status"] = "applying"
         save()
-    if t.get("worktree") and os.path.isdir(t["worktree"]):
-        commit_leftovers(t)        # 桌面端续改后没提交的改动，通过前补提交，才能被合并
     lv = S["settings"]["levels"]
     final = t.get("final") or {}
     steps = [a for a in ACTIONS if actions.get(a) and lv.get(a) != "L3" and applicable(t, a)]
     done = t.setdefault("applied", {})
-    repo, base = t["repo"], t["base_branch"]
+    repo, base = t.get("repo"), t.get("base_branch")      # 纯诊断任务（环境类构建失败 / 资源预检）没有基线分支
     try:
+        if t.get("worktree") and os.path.isdir(t["worktree"]):
+            commit_leftovers(t)        # 桌面端续改后没提交的改动，通过前补提交，才能被合并
+            if t.get("commit_blocked"):
+                raise RuntimeError("worktree 里还有没提交的改动，补提交被仓库钩子拦下，已停止（改动还在 worktree 里，"
+                                   "按钩子提示处理后再通过，或打回让 Claude 补齐）：" + t["commit_blocked"][-300:])
         for a in steps:
             if done.get(a):
                 continue
@@ -1803,16 +1859,40 @@ def apply(tid, actions, reply_text=None, jira_text=None, auto=False):
         t["apply_error"] = None
         finished = done.get("merge") or (t["source"] in ("build", "res") and (done.get("push") or (
             t["meta"].get("diagnose_only") and (done.get("rebuild") or done.get("reply")))))
-        if finished:
+        # 引擎自动执行完 L1 动作后，还有要你确认的 L2 动作（如回群）：不算完成，停在待审核
+        waiting = pending_confirm(t) if auto and finished else []
+        if waiting:
+            t["status"] = "review"
+            t["rev"] = t.get("rev", 0) + 1      # 剩余动作变了：审批卡片作废并重发
+        elif finished:
             t["status"], t["closed"] = "done", now()
             cleanup_worktree(t)
         else:
             t["status"] = "review"
         save()
-    if auto:
-        agent.notify("Claude - 已自动执行", t["title"][:40], "、".join(ACTION_NAMES[a] for a in steps),
-                     f"Claude 任务完成：{t.get('project') or ''}的任务已自动{ '、'.join(ACTION_NAMES[a] for a in steps)}")
-    return True, "已执行：" + ("、".join(ACTION_NAMES[a] for a in steps) or "无")
+    if t["status"] == "done":
+        _mark_req_handled(t)
+    did = "、".join(ACTION_NAMES[a] for a in steps)
+    if waiting:
+        left = "、".join(ACTION_NAMES[a] for a in waiting)
+        ledger(tid, "await_review", True, f"已自动执行：{did}；等你确认：{left}")
+        agent.notify("Claude - 已自动执行，等你审核", t["title"][:40], f"已{did}；还需你确认：{left}",
+                     f"Claude 请确认：{t.get('project') or ''}的任务已自动{did}，还有动作等你审核")
+    elif auto:
+        agent.notify("Claude - 已自动执行", t["title"][:40], did,
+                     f"Claude 任务完成：{t.get('project') or ''}的任务已自动{did}")
+    return True, ("已执行：" + did) if did else "没有要执行的动作" + ("，任务已结束" if t["status"] == "done" else "")
+
+
+def _mark_req_handled(t):
+    """需求任务结束：从「钉钉新需求」移到「已处理」（失败只记流水，不影响任务结果）"""
+    hook = HOOKS.get("mark_handled")
+    if t["source"] != "req" or not hook:
+        return
+    try:
+        hook(list(t["meta"].get("ids") or [t["ref"]]))
+    except Exception as ex:
+        ledger(t["id"], "mark_handled", False, repr(ex)[:300])
 
 
 def reject(tid, reason=""):
@@ -1829,6 +1909,11 @@ def reject(tid, reason=""):
         t["status"], t["closed"] = "rejected", now()
         save()
     ledger(tid, "reject", True, reason[:300])
+    # 打回续改会把合并 / 推送标记移进 applied_history，这里要一起看：之前落到主线的代码不会因为放弃而撤回
+    rounds_applied = [t.get("applied") or {}] + [h.get("applied") or {} for h in t.get("applied_history") or []]
+    landed = [n for a, n in (("merge", "合并"), ("push", "推送")) if any(r.get(a) for r in rounds_applied)]
+    if landed:
+        return True, f"已放弃后续动作；代码此前已{'并'.join(landed)}，不会自动回滚，需要撤销请手动 revert"
     return True, "已放弃，worktree 和分支已删除"
 
 
@@ -2080,6 +2165,8 @@ def check_waiting(groups, builder):
         if st["ready_check"]:
             if w.get("checked_activity") == last:     # 判过「未定稿」且之后没有新消息：继续等
                 continue
+            if time.time() < w.get("check_retry_at", 0):      # 上次研判失败：退避中
+                continue
             a = items[0].get("ai") or {}
             a = {**a, **(a.get("merged") or {})}
             ok, text, _, _ = agent.call_claude(READY_PROMPT.format(
@@ -2091,11 +2178,17 @@ def check_waiting(groups, builder):
             except Exception:
                 v = None
             with lock:
-                w["checked_activity"] = last
                 if v is None:
-                    w.update(state="check_error", reason=text[:200])
+                    # 研判没成功（超时 / 输出不是 JSON）：不能记成「这轮已判过」，否则要等到有新消息或 48 小时过期才会再判。
+                    # 退避重试：5 分钟起，逐次翻倍，最长 1 小时
+                    n = w.get("check_fails", 0) + 1
+                    w.update(state="check_error", reason=str(text)[:200], check_fails=n,
+                             check_retry_at=time.time() + min(300 * 2 ** (n - 1), 3600))
                     save()
                     continue
+                w["checked_activity"] = last
+                w.pop("check_fails", None)
+                w.pop("check_retry_at", None)
                 w.update(reason=v.get("reason"), missing=v.get("missing") or [], final=v.get("final"))
                 if not v.get("ready"):
                     w["state"] = "not_ready"
@@ -2143,19 +2236,62 @@ def waiting_drop(k):
     return True, "已移出等待队列，不会自动派活"
 
 
+_jira_self = {}            # 我在 Jira 上的账号标识（/myself），进程内缓存
+_reassign_checked = {}     # task id -> 上次直接查经办人的时间
+REASSIGN_RECHECK_SECS = 600
+
+
+def jira_reassigned_to(key):
+    """直接查工单当前经办人：明确是别人时返回对方名字，否则返回 ""。
+    查询失败、未分配、经办人就是我，都不算改派——「我的未解决」列表里查不到这张单，可能只是它被解决了、
+    列表只取前 50 条被截断、或 Jira 一时不通，不能据此停任务删 worktree。"""
+    try:
+        if not _jira_self.get("ids"):
+            me = jira_call("GET", "/rest/api/2/myself")
+            _jira_self["ids"] = {str(me[k]).lower() for k in ("name", "key", "accountId", "emailAddress") if me.get(k)}
+        if not _jira_self["ids"]:
+            return ""
+        a = (jira_call("GET", f"/rest/api/2/issue/{key}?fields=assignee").get("fields") or {}).get("assignee") or {}
+        ids = {str(a[k]).lower() for k in ("name", "key", "accountId", "emailAddress") if a.get(k)}
+        if not ids or ids & _jira_self["ids"]:
+            return ""
+        return str(a.get("displayName") or a.get("name") or a.get("key") or "别人")
+    except Exception:
+        return ""
+
+
 def check_reassigned():
-    """进行中的 Jira 任务被改派给别人：停止执行，不再处理"""
+    """进行中的 Jira 任务被改派给别人：还没开始 / 执行中的停掉；已经做完在待审的保留 worktree，只提醒一次由你决定"""
     for t in list(S["tasks"].values()):
-        if t["source"] == "jira" and t["status"] in ("awaiting", "queued", "running", "review") and not t.get("applied") \
-                and not HOOKS["jira_assigned"](t["ref"]):
-            ledger(t["id"], "not_mine", True, f"{t['ref']} 已改派给别人，停止")
-            cancel(t["id"])
-            agent.notify("Claude - 已停止自主任务", t["title"][:40], "工单已改派给别人，不再处理", None)
+        if t["source"] != "jira" or t["status"] not in ("awaiting", "queued", "running", "review") or t.get("applied"):
+            continue
+        if HOOKS["jira_assigned"](t["ref"]):
+            t.pop("reassigned_to", None)      # 又回到我名下：之后再被改派要重新提醒
+            continue
+        if t.get("reassigned_to"):
+            continue
+        if time.time() - _reassign_checked.get(t["id"], 0) < REASSIGN_RECHECK_SECS:
+            continue
+        _reassign_checked[t["id"]] = time.time()
+        who = jira_reassigned_to(t["ref"])
+        if not who:
+            continue
+        if t["status"] == "review":
+            with lock:
+                t["reassigned_to"] = who
+                save()
+            ledger(t["id"], "not_mine", True, f"{t['ref']} 已改派给 {who}；任务已在待审，改动保留，由你决定通过还是放弃")
+            agent.notify("Claude - 工单已改派", t["title"][:40], f"已改派给 {who}，待审的改动还留着，请决定通过还是放弃",
+                         f"Claude 请确认：{t['ref']} 已改派给别人，待审的改动请你决定怎么处理")
+            continue
+        ledger(t["id"], "not_mine", True, f"{t['ref']} 已改派给 {who}，停止")
+        cancel(t["id"])
+        agent.notify("Claude - 已停止自主任务", t["title"][:40], f"工单已改派给 {who}，不再处理", None)
 
 
 def track_updates(groups):
     """进行中的需求任务：同一需求有新的追加消息时——
-       排队中：直接并进上下文；执行中：记下来，本轮结束后自动续改；
+       排队中 / 等你确认开工 / 诊断中：直接并进上下文；执行中：记下来，本轮结束后自动续改；
        待审中（还没执行任何动作）：立即自动续改；已执行过动作 / 已完成：只提醒你看。"""
     st = S["settings"]
     for t in list(S["tasks"].values()):
@@ -2170,11 +2306,12 @@ def track_updates(groups):
                  "content": r.get("clean_content") or r.get("content") or ""} for r in new]
         lines = "\n".join(f'[{m["when"][5:16]}] {m["sender"]}：{m["content"]}' for m in msgs)
         with lock:
-            t["meta"]["ids"] = list(known) + [m["message_id"] for m in msgs]
+            # 保持原有顺序：ids[0] 是回群时引用的主消息，防重复发送的记录也以它为键
+            t["meta"]["ids"] = list(t["meta"].get("ids") or []) + [m["message_id"] for m in msgs]
             t.setdefault("updates", []).extend(msgs)
             status = t["status"]
-            if status == "queued":
-                t["context"] += "\n\n派活后群里又有追加消息，以最新为准：\n" + lines
+            if status in ("queued", "awaiting", "diagnosing"):      # 还没开工：并进上下文，开工时 Claude 才看得到
+                t["context"] = (t.get("context") or "") + "\n\n派活后群里又有追加消息，以最新为准：\n" + lines
             elif status == "running" or (status == "review" and not t.get("applied")):
                 t.setdefault("pending_updates", []).extend(msgs)
             save()
@@ -2184,6 +2321,9 @@ def track_updates(groups):
             threading.Thread(target=flush_updates, args=(t["id"],), daemon=True).start()
         elif status == "done" and st.get("auto_reopen", True) and HOOKS.get("judge_rework"):
             threading.Thread(target=HOOKS["judge_rework"], args=(t, msgs), daemon=True).start()
+        elif status == "awaiting":
+            agent.notify("Claude - 需求有更新", t["title"][:40], "等你确认开工期间群里有新消息，已带给 Claude",
+                         f"Claude 请确认：{t.get('project') or ''}待开工的需求在群里有更新")
         elif status in ("review", "applying", "done") or not st["follow_updates"]:
             agent.notify("Claude - 需求有更新", t["title"][:40],
                          "已执行过动作 / 已完成，请看一下新消息是否要返工" if (t.get("applied") or status == "done")

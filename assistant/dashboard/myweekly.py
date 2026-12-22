@@ -211,20 +211,55 @@ def save_edit(st, cycle_id, fields):
 SUBMIT_STEPS = ["检查表格里有没有你本周的记录", "写入「成都三部周报」表格", "核对写入结果"]
 
 
+def _valid_me(me):
+    """取不到本人姓名时 server.me_name() 回落成「我」，这种占位名不能拿去认记录"""
+    return bool((me or "").strip()) and me.strip() != "我"
+
+
+def _record_person(cfg, cells):
+    """记录的署名：标题「姓名 * 周期」里的姓名（和周报汇总 weekly.fetch_weeks 同一口径）"""
+    v = (cells.get(cfg["fields"]["title"]) or {}).get("value") or [""]
+    return str(v[0] or "").split(" * ")[0].strip()
+
+
+def _record_creator(cfg, cells):
+    for k in dict.fromkeys(("ClK5Fkd", cfg.get("creator_field", "ClK5Fkd"))):
+        v = cells.get(k)
+        if isinstance(v, list) and v and isinstance(v[0], dict) and v[0].get("userId"):
+            return str(v[0]["userId"])
+    return ""
+
+
 def _find_live(cfg, cycle_id, me):
-    """直接查表（不用缓存），找本周期下我的记录"""
+    """直接查表（不用缓存），找本周期下我的记录。
+    只认「标题署名就是我」的记录；标题还没生成时，认创建人是我的。
+    不能用「我的名字出现在记录任意位置」来判断——同事周报里提到我一句，就会改到同事的记录。"""
+    if not _valid_me(me):
+        return None
+    me = me.strip()
     rs = weekly.dws(["aitable", "+record-query", "--base-id", cfg["base_id"], "--table-id", cfg["report_table"], "--all"],
                     timeout=180).get("records") or []
     link = cfg["fields"]["cycle"]
+    my_uids = {_record_creator(cfg, r.get("cells") or {}) for r in rs if _record_person(cfg, r.get("cells") or {}) == me}
+    my_uids.add(str(identity.load_profile(PROFILE_PATH).get("user_id") or ""))
+    my_uids.discard("")
+    untitled = None
     for r in rs:
         c = r.get("cells") or {}
-        if cycle_id in ((c.get(link) or {}).get("linkedRecordIds") or []) and me in json.dumps(c, ensure_ascii=False):
+        if cycle_id not in ((c.get(link) or {}).get("linkedRecordIds") or []):
+            continue
+        person = _record_person(cfg, c)
+        if person == me:
             return r
-    return None
+        if not person and untitled is None and _record_creator(cfg, c) in my_uids:
+            untitled = r
+    return untitled
 
 
 def submit(cfg, st, cycle_id, me, fields):
     """仅在用户点击「确认写入」后调用；立即返回，后台分步执行并记录进度"""
+    if not _valid_me(me):
+        return False, "还没识别出你的姓名，无法确定周报表里哪条记录是你的：请先在设置里完成钉钉登录 / 身份识别后再写入"
     week = _week(cycle_id)
     if not week:
         return False, "找不到该周"

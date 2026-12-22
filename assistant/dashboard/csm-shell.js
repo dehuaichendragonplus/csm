@@ -771,6 +771,9 @@
       <div class="csm-card">
         <strong>执行后动作授权</strong>
         <div class="csm-muted" style="margin-top:4px">有代码提交时，Jira / 回群 / 重构建自动等待合并推送后才执行。</div>
+        <div class="csm-auth-bar" id="csm-st-lv-warn" style="margin:8px 0 0;display:none">
+          <span>⚠ 「合并」设为 L1 时，校验通过的改动不经审核就直接合并；想先审核再合并，请把「合并」改为 L2 确认。</span>
+        </div>
         <div class="csm-grid" style="margin-top:10px">
           ${Object.entries(actionNames).map(([k, n]) => `<div><div class="csm-muted" style="margin-bottom:4px">${esc(n)}</div><select class="csm-select csm-st-lv" data-act="${esc(k)}" style="width:100%">${lvOpts((st.levels || {})[k] || 'L2')}</select></div>`).join('')}
         </div>
@@ -810,6 +813,11 @@
       if (warn) warn.style.display = n ? 'none' : '';
     };
     bd.querySelectorAll('.csm-st-proj').forEach(el => { el.onchange = syncProjBadge; });
+    const mergeLv = bd.querySelector('.csm-st-lv[data-act="merge"]');
+    const lvWarn = bd.querySelector('#csm-st-lv-warn');
+    const syncLvWarn = () => { if (mergeLv && lvWarn) lvWarn.style.display = mergeLv.value === 'L1' ? '' : 'none'; };
+    if (mergeLv) mergeLv.onchange = syncLvWarn;
+    syncLvWarn();
     bd.querySelector('#csm-st-proj-all').onclick = () => {
       bd.querySelectorAll('.csm-st-proj').forEach(el => { el.checked = true; });
       syncProjBadge();

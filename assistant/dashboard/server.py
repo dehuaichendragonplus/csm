@@ -907,6 +907,15 @@ def apply_handled_state(st, ids, done, ts=None):
     return st
 
 
+def mark_req_handled(ids):
+    """自主任务结束后把对应需求标记为已处理；已标记过的保留原时间"""
+    st = load_json(STATE, {"handled": {}})
+    todo = [i for i in ids if i and i not in (st.get("handled") or {})]
+    if todo:
+        save_json(STATE, apply_handled_state(st, todo, True))
+        collect_messages()
+
+
 # ---------- HTTP ----------
 
 
@@ -2212,6 +2221,7 @@ def main():
                  chat_text=chat_text, req_assigned=req_assigned, jira_assigned=jira_assigned,
                  build_assigned=build_assigned, msg_assigned=msg_assigned)
     autorun.HOOKS["prepare_media"] = prepare_task_media
+    autorun.HOOKS["mark_handled"] = mark_req_handled
     cardapprove.start()
     reopen.init(me_name=me_name, me_jira=me_jira, recent_messages=recent_messages, snapshot=lambda: data,
                 jira_assigned=jira_assigned, build_jira_ctx=jira_ctx)

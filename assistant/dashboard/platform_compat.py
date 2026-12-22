@@ -81,8 +81,11 @@ def find_executable(name: str, extra_dirs: list[str] | None = None, windows_over
     return shutil.which(name, path=joined)
 
 
-def build_utf8_env(extra: dict | None = None) -> dict:
-    env = os.environ.copy()
+def build_utf8_env(extra: dict | None = None, base: dict | None = None) -> dict:
+    """子进程环境。extra：叠加在基底之上的变量；base：基底环境，不传 = 当前进程环境。
+    已经过滤过凭证的环境（agent.child_env()）必须作为 base 传入——当成 extra 传会被叠回完整环境，
+    过滤掉的 Jira / Jenkins 凭证又原样回来。"""
+    env = dict(os.environ if base is None else base)
     env.setdefault("PYTHONUTF8", "1")
     env.setdefault("PYTHONIOENCODING", "utf-8")
     if extra:
@@ -138,8 +141,10 @@ def is_process_alive(pid: int) -> bool:
         return False
 
 
-def run_utf8(cmd: list[str], cwd: str | None = None, timeout: int = 30, env: dict | None = None) -> subprocess.CompletedProcess:
-    """统一 UTF-8 解码与超时处理的子进程调用（兼容 Windows .cmd/.bat 与隐藏控制台窗口）。"""
+def run_utf8(cmd: list[str], cwd: str | None = None, timeout: int = 30, env: dict | None = None,
+             base_env: dict | None = None) -> subprocess.CompletedProcess:
+    """统一 UTF-8 解码与超时处理的子进程调用（兼容 Windows .cmd/.bat 与隐藏控制台窗口）。
+    env：叠加变量；base_env：整个基底环境（传过滤后的环境时用它，见 build_utf8_env）。"""
     actual_cmd = wrap_cmd_for_windows(cmd)
     kwargs = {
         "capture_output": True,
@@ -147,7 +152,7 @@ def run_utf8(cmd: list[str], cwd: str | None = None, timeout: int = 30, env: dic
         "encoding": "utf-8",
         "errors": "replace",
         "timeout": timeout,
-        "env": build_utf8_env(env),
+        "env": build_utf8_env(env, base=base_env),
         "stdin": subprocess.DEVNULL,     # 不继承父进程 stdin：claude -p 会把管道里的内容拼进提示词
     }
     if cwd:

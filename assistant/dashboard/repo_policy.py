@@ -47,6 +47,19 @@ def _repo_id(path: str) -> str:
     return f"repo_{h}"
 
 
+def _checks_stale(rtype: str, checks: list, checks_type) -> bool:
+    """checks 是否是另一种仓库类型留下的。面板改仓库类型时会把旧字段原样带回，
+    art → code 之后 checks 还是 ["unity_meta"]，编译检查就被静默关掉了。
+    - 有 checks_type：和当前类型不一致就是过期的；一致则原样保留（允许手工定制）
+    - 没有 checks_type（旧数据）：恰好等于另一种类型的默认值、又不是本类型默认值，判为遗留"""
+    if checks_type:
+        return str(checks_type).lower() != rtype
+    cur = sorted(str(c) for c in checks if c)
+    if cur == sorted(TYPE_DEFAULTS[rtype]["checks"]):
+        return False
+    return any(cur == sorted(d["checks"]) for k, d in TYPE_DEFAULTS.items() if k != rtype)
+
+
 def normalize_repo(raw, default_type: str = "code") -> dict:
     if isinstance(raw, str):
         path = raw.strip()
@@ -66,7 +79,7 @@ def normalize_repo(raw, default_type: str = "code") -> dict:
     if lfs_mode not in ("skip", "on_demand", "full"):
         lfs_mode = defaults["lfs_mode"]
     checks = raw_dict.get("checks")
-    if not isinstance(checks, list):
+    if not isinstance(checks, list) or _checks_stale(rtype, checks, raw_dict.get("checks_type")):
         checks = list(defaults["checks"])
     allow_auto_merge = bool(
         raw_dict["allow_auto_merge"] if "allow_auto_merge" in raw_dict else defaults["allow_auto_merge"]
@@ -79,6 +92,7 @@ def normalize_repo(raw, default_type: str = "code") -> dict:
         "base_branch": str(raw_dict.get("base_branch") or ""),
         "lfs_mode": lfs_mode,
         "checks": [str(c) for c in checks if c],
+        "checks_type": rtype,          # 这份 checks 是按哪种仓库类型定的；类型变了就重置（见 _checks_stale）
         "allow_auto_merge": allow_auto_merge,
         # 自主任务 claude -p 的启动目录（留空 = 主仓库 path）。用于加载挂在另一份工程目录下的项目 MCP
         "claude_cwd": str(raw_dict.get("claude_cwd") or "").strip(),
