@@ -634,7 +634,7 @@ pre.code {
         <div class="panel">
           <div class="panel-hd">
             <h2>任务队列 <span class="tag" id="taskActiveCount">0</span></h2>
-            <span class="sub">合并/推送前，L1 的 Jira/回群/重构建自动暂缓</span>
+            <span class="sub">点一次「通过」授权合并、推送、Jira；回群单独确认</span>
           </div>
           <div class="panel-bd flush" id="taskActiveList"></div>
           <details class="fold" id="taskDoneFold">
@@ -1379,11 +1379,11 @@ function renderOverview() {
 function renderEngine() {
   const auto = D.auto || {};
   const st = auto.settings || {};
-  const sc = st.start_confirm || {};
+  const az = Object.fromEntries(((auto.authz || {}).cats || []).map(c => [c.key, c]));
   $("#authStrip").innerHTML = CAT_MAP.map(([k, sw, lbl]) => {
-    const on = !!st[sw];
-    const mode = !on ? ["关", ""] : (sc[k] ? ["确认", "amber"] : ["自动", "green"]);
-    return `<button class="tag ${mode[1]}" style="cursor:pointer" onclick="openSettings()" title="点击调整授权策略">${lbl}：${mode[0]}</button>`;
+    const c = az[k] || { mode: "off", effect: "" };
+    const mode = c.mode === "off" ? ["关", ""] : !c.active ? ["未生效", "red"] : c.mode === "confirm" ? ["确认", "amber"] : ["自动", "green"];
+    return `<button class="tag ${mode[1]}" style="cursor:pointer" onclick="openSettings()" title="${esc(c.effect)}（点击打开任务授权）">${lbl}：${mode[0]}</button>`;
   }).join("");
   $("#pauseBtn").textContent = st.paused ? "恢复执行" : "暂停";
   const card = auto.card || {};
@@ -1954,17 +1954,13 @@ async function openApprove(tid) {
   const diff = await api(`/api/auto/diff?id=${encodeURIComponent(tid)}`);
   const acts = D.auto.action_names || {};
   const applied = t.applied || {};
-  const cbs = Object.entries(acts).filter(([k]) => {
-    if (t.source === "res") return k === "push" || k === "rebuild" || k === "reply";
-    if (t.source === "build") return k === "push" || k === "rebuild";
-    if (t.source === "jira") return ["merge", "push", "jira"].includes(k);
-    if (t.source === "req") return ["merge", "push", "reply"].includes(k);
-    return ["merge", "push"].includes(k);
-  }).map(([k, n]) => {
-    const lv = (D.auto.settings.levels || {})[k];
-    const done = !!applied[k];
-    return `<label style="display:flex;align-items:center;gap:6px;font-size:12px"><input type="checkbox" class="ap-act" value="${k}" ${(!done && lv !== 'L3') ? 'checked' : ''} ${done || lv === 'L3' ? 'disabled' : ''}>${esc(n)} ${done ? '<span class="tag green">已执行</span>' : lv === 'L3' ? '<span class="tag">禁用</span>' : ''}</label>`;
-  }).join("");
+  // 能批什么由后端 approval_plan 给出，和钉钉卡片用同一份；回群不在勾选里，要点「通过并回群」
+  const plan = t.plan || { approve: [], reply: false, off: {} };
+  const cbs = plan.approve.map(k => `<label style="display:flex;align-items:center;gap:6px;font-size:12px"><input type="checkbox" class="ap-act" value="${k}" checked>${esc(acts[k] || k)}</label>`).join("")
+    + Object.entries(plan.off || {}).map(([k, why]) => `<div style="font-size:12px;color:var(--ink-2)">${esc(acts[k] || k)}：不会执行，${esc(why)}</div>`).join("");
+  const anyApplied = Object.keys(applied).length > 0;
+  const okBtns = (plan.approve.length || (anyApplied && plan.reply) ? `<button class="btn ${plan.reply ? '' : 'primary'}" onclick="applyTask('${tid}', false)">${!plan.approve.length ? '结束，不回群' : plan.reply ? '通过，不回群' : '通过'}</button>` : '')
+    + (plan.reply ? `<button class="btn primary" onclick="applyTask('${tid}', true)">通过并回群</button>` : '');
   const tok = t.token_totals || {};
   const tokLine = tok.total ? `<div class="mono" style="font-size:11.5px;color:var(--ink-2)">Token 消耗：总计 <b>${fmtTok(tok.total)}</b>（输入 ${tok.input} / 输出 ${tok.output} / 缓存创建 ${tok.cache_create} / 缓存读取 ${tok.cache_read}）</div>` : "";
   const cs = t.change_summary || null;
@@ -2010,14 +2006,14 @@ async function openApprove(tid) {
     ${t.commits ? `<div class="field"><label>提交</label><pre class="code">${esc(t.commits)}</pre></div>` : ''}
     ${metaBanner}
     ${tokLine}
-    ${t.source === 'req' && f.reply_draft ? `<div class="field"><label>回群草稿</label><textarea class="textarea" id="apReply">${esc(f.reply_draft)}</textarea></div>` : ''}
+    ${plan.reply || (t.source === 'req' && f.reply_draft) ? `<div class="field"><label>回群草稿</label><textarea class="textarea" id="apReply" ${plan.reply ? '' : 'readonly'}>${esc(f.reply_draft || '')}</textarea></div>` : ''}
     ${t.source === 'jira' ? `<div class="field"><label>Jira 评论</label><textarea class="textarea" id="apJira">${esc(f.jira_comment || f.summary || '')}</textarea></div>` : ''}
-    ${t.status === 'review' ? `<div class="field"><label>勾选「通过」后执行的动作（顺序：合并 → 推送 → Jira / 回群 / 重构建）</label><div style="display:flex;flex-direction:column;gap:5px">${cbs}</div></div>` : ''}
+    ${t.status === 'review' ? `<div class="field"><label>点「通过」会执行</label><div style="display:flex;flex-direction:column;gap:5px">${cbs || '<div style="font-size:12px;color:var(--ink-2)">没有其他动作要执行</div>'}${plan.reply ? '<div style="font-size:12px;color:var(--ink-2)">回群要单独确认：点「通过并回群」才会把上面的草稿发出去</div>' : ''}</div></div>` : ''}
     <div class="field"><label>Diff 改动</label><pre class="code">${esc(typeof diff === 'string' ? diff : JSON.stringify(diff))}</pre></div>
     ${rounds ? `<div class="field"><label>Claude 执行过程（每一轮的完整输出）</label>${rounds}</div>` : ''}
     ${timeline ? `<details class="field"><summary style="cursor:pointer;font-size:12px">执行时间线（${(t.log || []).length} 条）</summary><div style="margin-top:6px">${timeline}</div></details>` : ''}
   `, t.status === 'review'
-    ? `${takeoverBtn}<button class="btn" onclick="feedbackTask('${tid}')">打回接着改</button><button class="btn danger" onclick="quickReject('${tid}');closeModal()">放弃</button><button class="btn primary" onclick="applyTask('${tid}')">通过并执行</button>`
+    ? `${takeoverBtn}<button class="btn" onclick="feedbackTask('${tid}')">打回接着改</button><button class="btn danger" onclick="quickReject('${tid}');closeModal()">放弃</button>${okBtns}`
     : `${takeoverBtn}${['done', 'rejected', 'error'].includes(t.status) ? `<button class="btn" title="结果有问题时，带上新信息让它在原会话里重做；已合并的内容会在其基础上修正" onclick="redoTask('${tid}')">打回重做</button>` : ''}<button class="btn primary" onclick="closeModal()">关闭</button>`, "wide");
 }
 async function redoTask(tid) {
@@ -2032,15 +2028,20 @@ async function takeoverTask(tid) {
   const r = await post("/api/auto/takeover", { id: tid });
   toast(r.msg || (r.ok ? "已在桌面版打开会话" : "打开失败"));
 }
-async function applyTask(tid) {
+async function applyTask(tid, withReply) {
   const ft = document.querySelector("#modalRoot .modal-ft");
   if (ft && ft.dataset.busy) return;                 // 防止重复点击
   const actions = {};
   const names = [];
   $$(".ap-act:checked").forEach(el => {
     actions[el.value] = true;
-    names.push((el.closest("label")?.textContent || el.value).replace(/已执行|禁用/g, "").trim());
+    names.push((el.closest("label")?.textContent || el.value).trim());
   });
+  if (withReply) {
+    if (!($("#apReply")?.value || "").trim()) { toast("回群内容是空的，请先填写"); return; }
+    actions.reply = true;
+    names.push("回群");
+  }
   const saved = ft ? ft.innerHTML : "";
   const t0 = Date.now();
   let timer = null;
@@ -2431,7 +2432,7 @@ async function hideProj(p) {
 
 async function openSettings() {
   if (window.CSM_ASSISTANT_SHELL && window.CSM_ASSISTANT_SHELL.openTab) {
-    return window.CSM_ASSISTANT_SHELL.openTab("automation");
+    return window.CSM_ASSISTANT_SHELL.openTab("authz");
   }
 }
 
@@ -2439,7 +2440,8 @@ function openPalette() {
   const items = [
     ...Object.entries(VIEW_TITLES).map(([k, v]) => ({ lbl: `切换视图：${v}`, act: () => switchView(k) })),
     { lbl: "打开设置：账号授权", act: () => window.CSM_ASSISTANT_SHELL?.openTab("auth") },
-    { lbl: "打开设置：自动化规则", act: () => window.CSM_ASSISTANT_SHELL?.openTab("automation") },
+    { lbl: "打开设置：任务授权", act: () => window.CSM_ASSISTANT_SHELL?.openTab("authz") },
+    { lbl: "打开设置：运行与模型", act: () => window.CSM_ASSISTANT_SHELL?.openTab("automation") },
     { lbl: "打开设置：项目", act: () => window.CSM_ASSISTANT_SHELL?.openTab("projects") },
     { lbl: "打开设置：身份", act: () => window.CSM_ASSISTANT_SHELL?.openTab("identity") },
     { lbl: "打开设置：桌面与外观", act: () => window.CSM_ASSISTANT_SHELL?.openTab("desktop") },

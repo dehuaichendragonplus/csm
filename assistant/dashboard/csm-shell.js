@@ -109,6 +109,15 @@
       .csm-muted { color: var(--ink-2, #9aa5b5); font-size: 12px; word-break: break-word; }
       .csm-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
       .csm-repo-line { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 8px; border-radius: 6px; background: rgba(255,255,255,.03); margin-top: 6px; min-width: 0; }
+      .csm-authz-list { display: flex; flex-direction: column; margin-top: 6px; }
+      .csm-authz-line { display: grid; grid-template-columns: minmax(120px, 1.1fr) 160px minmax(0, 2fr); gap: 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--border, rgba(255,255,255,.08)); font-size: 12px; }
+      .csm-authz-line:first-child { border-top: none; }
+      .csm-authz-name { color: var(--ink, #eef2f6); }
+      .csm-authz-eff { color: var(--ink-2, #9aa5b5); line-height: 1.5; }
+      .csm-authz-eff.warn { color: #fbbf24; }
+      .csm-authz-log { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; max-height: 220px; overflow: auto; font-size: 12px; }
+      .csm-authz-save { position: sticky; bottom: -18px; margin: 0 -18px -18px; padding: 12px 18px; border-top: 1px solid var(--border, rgba(255,255,255,.08)); background: var(--surface, #10151e); }
+      @media (max-width: 640px) { .csm-authz-line { grid-template-columns: 1fr; gap: 6px; } }
       .csm-repo-line .csm-muted { word-break: break-all; min-width: 0; }
       @media (max-width: 680px) {
         .csm-shell-modal { width: calc(100vw - 12px); max-height: calc(100vh - 16px); border-radius: 10px; }
@@ -205,7 +214,8 @@
         </div>
         <div class="csm-shell-tabs">
           <button class="csm-shell-tab active" data-tab="auth">账号授权</button>
-          <button class="csm-shell-tab" data-tab="automation">自动化规则</button>
+          <button class="csm-shell-tab" data-tab="authz">任务授权</button>
+          <button class="csm-shell-tab" data-tab="automation">运行与模型</button>
           <button class="csm-shell-tab" data-tab="projects">项目</button>
           <button class="csm-shell-tab" data-tab="identity">身份</button>
           <button class="csm-shell-tab" data-tab="desktop">桌面与外观</button>
@@ -341,6 +351,8 @@
           setTimeout(() => card.classList.remove('csm-card-pulse'), 2200);
         }
       }
+    } else if (targetTab === 'authz') {
+      await renderAuthz(bd);
     } else if (targetTab === 'automation') {
       await renderAutomation(bd);
     } else if (targetTab === 'projects') {
@@ -712,22 +724,18 @@
     }
   }
 
-  async function renderAutomation(bd) {
-    let data = window.D;
-    if (!data || !data.auto) {
-      data = await api('/api/data').catch(() => ({}));
-    }
-    const st = (data.auto && data.auto.settings) || {};
-    const dc = (data.extras && data.extras.digest_cfg) || {};
-    const actionNames = (data.auto && data.auto.action_names) || {};
-    const aiPurposes = (data.auto && data.auto.ai_purposes) || [];
-    const aiCfg = Object.assign({}, st.model ? { task: st.model } : {}, st.ai_models || {});
+  // 任务授权：授权人 + 三道关。每一项右侧显示的是几个开关叠加后的实际效果，由后端 authz.describe 计算，页面不自己推断
+  async function renderAuthz(bd) {
+    const data = await api('/api/data').catch(() => window.D || {});
+    const auto = data.auto || {};
+    let view = auto.authz;
+    if (!view) { bd.innerHTML = '<div class="csm-muted">读取任务授权失败，请关闭后重试。</div>'; return; }
     let projCandidates = Array.isArray(data.my_projects) ? data.my_projects.filter(Boolean) : [];
     if (!projCandidates.length) {
       const pdata = await api('/api/projects').catch(() => ({ projects: [] }));
       projCandidates = (pdata.projects || []).map(p => p && p.name).filter(Boolean);
     }
-    const savedProjs = Array.isArray(st.projects) ? st.projects.filter(Boolean) : [];
+    const savedProjs = view.projects;
     const savedProjSet = new Set(savedProjs);
     const allProjs = Array.from(new Set([...projCandidates, ...savedProjs]));
     const projChecks = allProjs.map(p => `
@@ -735,48 +743,106 @@
         <input type="checkbox" class="csm-st-proj" value="${esc(p)}" ${savedProjSet.has(p) ? 'checked' : ''}>
         <span>${esc(p)}</span>
       </label>`).join('');
-    const catMap = Array.isArray(window.CAT_MAP)
-      ? window.CAT_MAP
-      : (typeof CAT_MAP !== 'undefined' && Array.isArray(CAT_MAP) ? CAT_MAP : []);
-    const lvOpts = cur => ['L1', 'L2', 'L3'].map(l => `<option value="${l}" ${cur === l ? 'selected' : ''}>${l === 'L1' ? 'L1 自动' : l === 'L2' ? 'L2 确认' : 'L3 禁用'}</option>`).join('');
-    const catRows = catMap.map(([k, sw, lbl]) => {
-      const mode = !st[sw] ? 'off' : ((st.start_confirm || {})[k] ? 'confirm' : 'auto');
-      return `<div class="csm-row" style="padding:4px 0"><span class="csm-muted" style="color:var(--ink,#eef2f6)">${esc(lbl)}</span>
-        <select class="csm-select csm-st-cat" data-cat="${esc(k)}" data-sw="${esc(sw)}" style="width:130px">
-          <option value="off" ${mode === 'off' ? 'selected' : ''}>关</option>
-          <option value="confirm" ${mode === 'confirm' ? 'selected' : ''}>需确认开工</option>
-          <option value="auto" ${mode === 'auto' ? 'selected' : ''}>自动开工</option>
-        </select></div>`;
-    }).join('');
+    const log = (auto.auth_log || []).slice().reverse();
+    const opts = (names, keys, cur) => keys.map(k => `<option value="${esc(k)}" ${k === cur ? 'selected' : ''}>${esc(names[k])}</option>`).join('');
+    const line = (name, select, kind, key) => `<div class="csm-authz-line"><div class="csm-authz-name">${esc(name)}</div>${select}<div class="csm-authz-eff" data-eff="${kind}:${esc(key)}"></div></div>`;
+    const actLine = a => line(a.name, `<select class="csm-select csm-az-lv" data-act="${esc(a.key)}" aria-label="${esc(a.name)}">${opts(view.level_names, a.choices, a.level)}</select>`, 'act', a.key);
+    const gate = (n, title, desc, body) => `<div class="csm-card"><div class="csm-row" style="justify-content:flex-start"><span class="csm-badge ro">第 ${n} 关</span><strong>${title}</strong></div><div class="csm-muted" style="margin-top:4px">${desc}</div>${body}</div>`;
     bd.innerHTML = `
       <div class="csm-card">
-        <strong>分类自主接单 & 开工确认</strong>
-        <div style="margin-top:8px;display:flex;flex-direction:column;gap:4px">${catRows || '<div class="csm-muted">暂无可配置分类</div>'}</div>
+        <strong>授权人：${esc(view.owner)}（只有你本人）</strong>
+        <div class="csm-muted" style="margin-top:4px">批准只能从两个地方给出：发到你钉钉单聊的卡片（只认你本人点击），和这台电脑上的面板。下面的设置所有项目共用。</div>
+        ${view.paused ? '<div class="csm-auth-bar" style="margin:8px 0 0"><span>自主执行现在是暂停状态，恢复前不会接单，也不会开工。</span></div>' : ''}
       </div>
+      ${gate(1, '接单与开工', '引擎可以自己接哪些活、哪些项目，接到后要不要等你点「确认开工」。你手动派的活不受这里限制，派活就等于同意开工。', `
+        <div class="csm-authz-list">${view.cats.map(c => line(c.name, `<select class="csm-select csm-az-cat" data-cat="${esc(c.key)}" data-sw="${esc(c.switch)}" aria-label="${esc(c.name)}">${opts(view.mode_names, ['off', 'confirm', 'auto'], c.mode)}</select>`, 'cat', c.key)).join('')}</div>
+        <div class="csm-row" style="margin-top:10px;justify-content:flex-start">
+          <strong style="font-size:12px">授权项目</strong>
+          <span class="csm-badge" id="csm-az-proj-cnt"></span>
+          <button type="button" class="csm-btn" id="csm-az-all">全选</button>
+          <button type="button" class="csm-btn" id="csm-az-none">清空</button>
+        </div>
+        <div class="csm-muted" style="margin-top:4px">只有勾选的项目会自动接单；一个都不勾，上面的自动接单全部不生效。</div>
+        <div class="csm-chips" style="margin-top:10px">${projChecks || '<div class="csm-muted">暂无可选项目，请先在「项目」页添加。</div>'}</div>`)}
+      ${gate(2, '验收', '任务做完后点一次「通过」，就授权了下面所有「我确认后执行」的动作。编译或校验没过时，「自动执行」也会停下来等你。', `
+        <div class="csm-authz-list">${view.actions.filter(a => a.gate === 'accept').map(actLine).join('')}</div>`)}
+      ${gate(3, '回群', '消息发到群里就收不回，所以始终单独确认，不能设成自动。', `
+        <div class="csm-authz-list">${view.actions.filter(a => a.gate === 'reply').map(actLine).join('')}</div>`)}
       <div class="csm-card">
-        <div class="csm-row">
-          <strong>自动派活项目白名单</strong>
-          <div style="display:flex;align-items:center;gap:6px">
-            <span class="csm-badge ${savedProjs.length ? 'ok' : 'warn'}" id="csm-st-proj-cnt">已选 ${savedProjs.length} / ${allProjs.length}</span>
-            <button type="button" class="csm-btn" id="csm-st-proj-all">全选</button>
-            <button type="button" class="csm-btn" id="csm-st-proj-none">清空</button>
-          </div>
-        </div>
-        <div class="csm-muted" style="margin-top:4px">仅勾选项目内的需求 / Jira / 构建失败自愈 / 资源接力 / QA 打回会自动派活（手动派活不受限）。</div>
-        <div class="csm-auth-bar" id="csm-st-proj-warn" style="margin:8px 0 0;${savedProjs.length ? 'display:none' : ''}">
-          <span>⚠ 当前白名单为空，所有自动接单（含构建失败自动开工与重触发）均不会生效。</span>
-        </div>
-        <div class="csm-chips" style="margin-top:10px">${projChecks || '<div class="csm-muted">暂无可选项目，请先在「项目」页添加。</div>'}</div>
+        <strong>授权记录</strong>
+        <div class="csm-muted" style="margin-top:4px">谁在什么时候、从哪里批了什么。修改授权设置也会记在这里。</div>
+        <div class="csm-authz-log">${log.map(r => `<div><span class="csm-badge ${r.via === 'auto' ? 'warn' : ''}">${esc(view.gate_names[r.gate] || r.gate)}</span> <span class="csm-muted">${esc((r.at || '').slice(0, 11))} · ${esc(r.via === 'auto' ? view.via_names.auto : r.by + ' · ' + (view.via_names[r.via] || r.via))}</span><div>${esc(r.what)}${r.title ? `<span class="csm-muted">（${esc(r.title)}）</span>` : ''}</div></div>`).join('') || '<div class="csm-muted">还没有记录，从这个版本开始记。</div>'}</div>
       </div>
+      <div class="csm-row csm-authz-save">
+        <span class="csm-muted" id="csm-az-msg" style="margin-right:auto">以任务执行那一刻的设置为准。</span>
+        <button class="csm-btn primary" id="csm-az-save">保存任务授权</button>
+      </div>`;
+    const collect = () => {
+      const patch = { levels: {}, start_confirm: {} };
+      if (allProjs.length) patch.projects = Array.from(bd.querySelectorAll('.csm-st-proj:checked')).map(el => el.value);
+      bd.querySelectorAll('.csm-az-cat').forEach(el => {
+        patch[el.dataset.sw] = el.value !== 'off';
+        if (el.value !== 'off') patch.start_confirm[el.dataset.cat] = el.value === 'confirm';
+      });
+      bd.querySelectorAll('.csm-az-lv').forEach(el => { patch.levels[el.dataset.act] = el.value; });
+      return patch;
+    };
+    const paint = v => {
+      const put = (key, text, warn) => {
+        const el = bd.querySelector(`[data-eff="${key}"]`);
+        if (el) { el.textContent = text; el.classList.toggle('warn', !!warn); }
+      };
+      v.cats.forEach(c => put('cat:' + c.key, c.effect, c.mode !== 'off' && (!c.active || c.mode === 'auto')));
+      v.actions.forEach(a => put('act:' + a.key, a.effect, a.risk));
+      const badge = bd.querySelector('#csm-az-proj-cnt');
+      badge.textContent = `已授权 ${v.projects.length} / ${allProjs.length}`;
+      badge.className = `csm-badge ${v.projects.length ? 'ok' : 'warn'}`;
+    };
+    paint(view);
+    const msg = bd.querySelector('#csm-az-msg');
+    let seq = 0;
+    const preview = async () => {
+      const mine = ++seq;
+      msg.textContent = '有改动还没保存。';
+      try {
+        const r = await api('/api/auto/authz_preview', { method: 'POST', body: { patch: collect() } });
+        if (mine === seq && r.authz) paint(r.authz);
+      } catch (err) { if (mine === seq) msg.textContent = `有改动还没保存（实际效果没算出来：${err.message}）`; }
+    };
+    bd.querySelectorAll('.csm-az-cat,.csm-az-lv,.csm-st-proj').forEach(el => { el.onchange = preview; });
+    const setAll = on => { bd.querySelectorAll('.csm-st-proj').forEach(el => { el.checked = on; }); preview(); };
+    bd.querySelector('#csm-az-all').onclick = () => setAll(true);
+    bd.querySelector('#csm-az-none').onclick = () => setAll(false);
+    bd.querySelector('#csm-az-save').onclick = async () => {
+      const btn = bd.querySelector('#csm-az-save');
+      btn.disabled = true;
+      seq++;
+      msg.textContent = '正在保存…';
+      try {
+        await api('/api/auto/settings', { method: 'POST', body: { patch: collect() } });
+        if (typeof window.loadData === 'function') window.loadData();
+        await renderAuthz(bd);
+        bd.querySelector('#csm-az-msg').textContent = '✅ 任务授权已保存，对之后的执行生效。';
+      } catch (err) {
+        msg.textContent = `❌ 保存失败：${err.message}`;
+        btn.disabled = false;
+      }
+    };
+  }
+
+  async function renderAutomation(bd) {
+    let data = window.D;
+    if (!data || !data.auto) {
+      data = await api('/api/data').catch(() => ({}));
+    }
+    const st = (data.auto && data.auto.settings) || {};
+    const dc = (data.extras && data.extras.digest_cfg) || {};
+    const aiPurposes = (data.auto && data.auto.ai_purposes) || [];
+    const aiCfg = Object.assign({}, st.model ? { task: st.model } : {}, st.ai_models || {});
+    bd.innerHTML = `
       <div class="csm-card">
-        <strong>执行后动作授权</strong>
-        <div class="csm-muted" style="margin-top:4px">有代码提交时，Jira / 回群 / 重构建自动等待合并推送后才执行。</div>
-        <div class="csm-auth-bar" id="csm-st-lv-warn" style="margin:8px 0 0;display:none">
-          <span>⚠ 「合并」设为 L1 时，校验通过的改动不经审核就直接合并；想先审核再合并，请把「合并」改为 L2 确认。</span>
-        </div>
-        <div class="csm-grid" style="margin-top:10px">
-          ${Object.entries(actionNames).map(([k, n]) => `<div><div class="csm-muted" style="margin-bottom:4px">${esc(n)}</div><select class="csm-select csm-st-lv" data-act="${esc(k)}" style="width:100%">${lvOpts((st.levels || {})[k] || 'L2')}</select></div>`).join('')}
-        </div>
+        <strong>预算与工作目录</strong>
+        <div class="csm-muted" style="margin-top:4px">预算用完后不再开新任务，已经在跑的一轮会跑完。谁能让任务开工、改动由谁批准，在「任务授权」里设置。</div>
         <div class="csm-grid" style="margin-top:10px">
           <div><div class="csm-muted" style="margin-bottom:4px">每日预算（USD）</div><input class="csm-input" id="csm-st-budget" type="number" step="1" value="${esc(st.daily_budget || 20)}" style="width:100%"></div>
           <div><div class="csm-muted" style="margin-bottom:4px">工作树目录（留空用默认数据目录）</div><input class="csm-input" id="csm-st-wtroot" value="${esc(st.worktree_root || '')}" placeholder="可选：与目标仓库同盘" style="width:100%"></div>
@@ -799,49 +865,15 @@
       </div>
       <div class="csm-row" style="justify-content:flex-end">
         <span class="csm-muted" id="csm-auto-msg" style="margin-right:auto"></span>
-        <button class="csm-btn primary" id="csm-auto-save">保存自动化规则</button>
+        <button class="csm-btn primary" id="csm-auto-save">保存</button>
       </div>`;
-    const syncProjBadge = () => {
-      const boxes = Array.from(bd.querySelectorAll('.csm-st-proj'));
-      const n = boxes.filter(el => el.checked).length;
-      const badge = bd.querySelector('#csm-st-proj-cnt');
-      const warn = bd.querySelector('#csm-st-proj-warn');
-      if (badge) {
-        badge.textContent = `已选 ${n} / ${boxes.length}`;
-        badge.className = `csm-badge ${n ? 'ok' : 'warn'}`;
-      }
-      if (warn) warn.style.display = n ? 'none' : '';
-    };
-    bd.querySelectorAll('.csm-st-proj').forEach(el => { el.onchange = syncProjBadge; });
-    const mergeLv = bd.querySelector('.csm-st-lv[data-act="merge"]');
-    const lvWarn = bd.querySelector('#csm-st-lv-warn');
-    const syncLvWarn = () => { if (mergeLv && lvWarn) lvWarn.style.display = mergeLv.value === 'L1' ? '' : 'none'; };
-    if (mergeLv) mergeLv.onchange = syncLvWarn;
-    syncLvWarn();
-    bd.querySelector('#csm-st-proj-all').onclick = () => {
-      bd.querySelectorAll('.csm-st-proj').forEach(el => { el.checked = true; });
-      syncProjBadge();
-    };
-    bd.querySelector('#csm-st-proj-none').onclick = () => {
-      bd.querySelectorAll('.csm-st-proj').forEach(el => { el.checked = false; });
-      syncProjBadge();
-    };
     bd.querySelector('#csm-auto-save').onclick = async () => {
       const btn = bd.querySelector('#csm-auto-save');
       const msg = bd.querySelector('#csm-auto-msg');
       btn.disabled = true;
       msg.textContent = '正在保存…';
       try {
-        const patch = { levels: {}, start_confirm: {}, daily_budget: Number(bd.querySelector('#csm-st-budget').value || 20) };
-        if (allProjs.length) {
-          patch.projects = Array.from(bd.querySelectorAll('.csm-st-proj:checked')).map(el => el.value);
-        }
-        bd.querySelectorAll('.csm-st-cat').forEach(el => {
-          const v = el.value;
-          patch[el.dataset.sw] = v !== 'off';
-          patch.start_confirm[el.dataset.cat] = v === 'confirm';
-        });
-        bd.querySelectorAll('.csm-st-lv').forEach(el => { patch.levels[el.dataset.act] = el.value; });
+        const patch = { daily_budget: Number(bd.querySelector('#csm-st-budget').value || 20) };
         patch.worktree_root = (bd.querySelector('#csm-st-wtroot').value || '').trim();
         patch.ai_models = {};
         bd.querySelectorAll('.csm-st-ai').forEach(el => { patch.ai_models[el.dataset.purpose] = (el.value || '').trim(); });
@@ -855,7 +887,7 @@
             evening_time: bd.querySelector('#csm-dg-e-time').value
           }
         });
-        msg.textContent = '✅ 自动化规则已保存';
+        msg.textContent = '✅ 已保存';
         if (typeof window.loadData === 'function') window.loadData();
       } catch (err) {
         msg.textContent = `❌ 保存失败：${err.message}`;

@@ -1614,6 +1614,11 @@ def repos_of(project):
     return []
 
 
+def auth_repos():
+    """所有项目关联的仓库（任务授权页要列出哪些仓库限制了自动合并）"""
+    return [{**r, "project": p.get("name") or ""} for p in CFG.get("projects") or [] for r in repos_of(p.get("name"))]
+
+
 def repo_path_of(project):
     proj_repos = repos_of(project)
     if proj_repos and proj_repos[0].get("path") and os.path.isdir(proj_repos[0]["path"]):
@@ -2124,6 +2129,8 @@ def auto_api(action, body):
         return ok, {"ok": ok, "msg": msg, "id": tid}
     if action == "settings":
         return True, {"ok": True, "settings": autorun.update_settings(body.get("patch") or {})}
+    if action == "authz_preview":      # 设置页改了还没保存：只算实际效果，不写入
+        return True, {"ok": True, "authz": autorun.preview_authz(body.get("patch") or {})}
     if action == "wait_go":
         ok, msg = autorun.waiting_go(body.get("root") or "")
         return ok, {"ok": ok, "msg": msg}
@@ -2137,7 +2144,7 @@ def auto_api(action, body):
             text += "\n\n补充截图（用 Read 工具查看）：\n" + "\n".join(f"- {p}" for p in paths)
         ok, msg = autorun.feedback(tid, text) if action == "feedback" else autorun.redo(tid, text)
     elif action == "apply":
-        ok, msg = autorun.apply(tid, body.get("actions") or {}, body.get("reply_text"), body.get("jira_text"))
+        ok, msg = autorun.apply(tid, body.get("actions") or {}, body.get("reply_text"), body.get("jira_text"), via="panel")
     elif action == "reject":
         ok, msg = autorun.reject(tid, str(body.get("reason") or ""))
     elif action == "cancel":
@@ -2214,7 +2221,7 @@ def main():
     threading.Thread(target=feeds.loop, args=(project_of, agent.notify, my_projects), daemon=True).start()
     threading.Thread(target=health.loop, args=(monitor_alive, cardapprove.state, CFG["jira_base"], jira_token, CFG.get("repo_roots") or [], agent.notify), daemon=True).start()
     threading.Thread(target=extras.loop, args=(feeds.payload, lambda: data.get("build_groups") or [], build_digest_text, agent.notify), daemon=True).start()
-    autorun.init(snapshot=snapshot, repo_path_of=repo_path_of, me_name=me_name, jira_token=jira_token,
+    autorun.init(snapshot=snapshot, auth_repos=auth_repos, repo_path_of=repo_path_of, me_name=me_name, jira_token=jira_token,
                  jira_base=CFG["jira_base"], reply_send=auto_reply_send, root=ROOT,
                  build_req_ctx=req_ctx, build_jira_ctx=jira_ctx, req_discussion=req_discussion,
                  transcript_text=transcript_text, recent_messages=recent_messages, build_folder=build_folder,

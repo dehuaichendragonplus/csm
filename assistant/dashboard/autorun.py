@@ -5,10 +5,11 @@
        合并到本地基线分支 → 推送 → Jira 评论并流转「已解决」/ 回群引用原消息 @ 提需求的人
      打回：带意见 `claude -p --resume` 在同一 worktree 接着改；放弃：删 worktree 和分支。
 
-授权级别（settings.levels，每个动作单独设）：
-  L1 自动：Claude 干完（结论 done 且有提交）就自动执行，事后通知
-  L2 确认：待审卡片里默认勾选，点「通过」才执行（L1 先自动合并 / 推送后，剩下的 L2 动作仍停在待审核等你确认）
-  L3 禁用：引擎永远不做（提审、正式发版、证书不在引擎能力范围内，始终人工）
+授权（权属、三道关、优先级见 authz.py；提审、正式发版、证书不在引擎能力范围内，始终人工）：
+  L1 自动执行：Claude 干完（结论 done 且有提交）就自动执行，事后通知
+  L2 我确认后执行：点「通过」才执行（L1 先自动合并 / 推送后，剩下的 L2 动作仍停在待审核等你确认）
+  L3 禁止：引擎永远不做
+  回群只有 L2 / L3，要单独点「通过并回群」。每次授权（谁、从哪里、批了什么）记在 S["auth_log"] 和流水里。
 
 安全边界：
   - Claude 只能编辑 worktree 内的文件（Edit/Write 规则限定为 worktree 绝对路径），
@@ -30,6 +31,7 @@ import urllib.request
 from datetime import datetime
 
 import agent
+import authz
 import jenkins
 import resrelay
 import rules
@@ -47,10 +49,7 @@ WT_ROOT = os.environ.get("CSM_WORKTREE_ROOT") or os.path.join(DATA_DIR, "worktre
 BRANCH_PREFIX = "claude/auto-"
 TASK_MODEL = agent.TASK_MODEL   # 自主完成需求任务的出厂模型；实际取值见 agent.model_for("task")
 
-ACTIONS = ["merge", "push", "jira", "reply", "rebuild"]
-ACTION_NAMES = {"merge": "合并到本地基线分支", "push": "推送到远端", "jira": "Jira 评论并流转已解决",
-                "reply": "回群引用原消息 @ 提需求的人",
-                "rebuild": "用原参数重新触发 Jenkins 构建"}
+ACTIONS, ACTION_NAMES = authz.ACTIONS, authz.ACTION_NAMES
 DEFAULT_SETTINGS = {
     "paused": False,
     "auto_req": False,          # AI 确认的新需求自动派活
@@ -76,8 +75,9 @@ DEFAULT_SETTINGS = {
     "ready_check": True,        # 安静后再让 AI 判断需求是否已定稿、信息是否足够
     "follow_updates": True,     # 派活后同一需求有追加消息时，自动带上新消息让 Claude 续改
 }
+AUTH_LOG_KEPT = 200
 ACTIVE = ("diagnosing", "awaiting", "queued", "running", "review", "applying")
-CATS = {"req": "钉钉新需求", "jira": "新 Jira 单", "build": "构建失败自愈", "res": "资源到达接力", "reopen": "QA 打回续做"}
+CATS = authz.CATS
 
 
 def cat_of(t):
@@ -97,6 +97,27 @@ def enqueue(t):
         threading.Thread(target=_ask_start, args=(t["id"],), daemon=True).start()
     else:
         t["status"] = "queued"
+        if t.get("start_ok"):
+            pass            # 点「确认开工」时已经记过
+        elif t.get("auto"):
+            grant("start", "auto", f"{CATS.get(cat_of(t), cat_of(t))}已预先授权自动开工", t)
+        else:
+            grant("start", "panel", "手动派活", t)
+
+
+def grant(gate, via, what, t=None):
+    """记一次授权：谁、从哪里、批了什么。via=auto 表示按设置里的预先授权执行，不是本人当场点的"""
+    try:
+        by = HOOKS["me_name"]() if HOOKS.get("me_name") else "我"
+    except Exception:
+        by = "我"
+    rec = {"at": now(), "by": by, "via": via, "gate": gate, "what": what[:400],
+           "task": (t or {}).get("id"), "title": ((t or {}).get("title") or "")[:60]}
+    with lock:
+        log = S.setdefault("auth_log", [])
+        log.append(rec)
+        del log[:-AUTH_LOG_KEPT]
+    ledger(rec["task"] or "-", "authorize", True, f"{authz.GATES[gate]}授权｜{by}｜{authz.VIAS[via]}｜{what}")
 
 
 def _ask_start(tid):
@@ -109,7 +130,7 @@ def _ask_start(tid):
         HOOKS["send_start_card"](t)
 
 
-def confirm_start(tid, go, note=""):
+def confirm_start(tid, go, note="", via="panel"):
     """note：你的意见。确认时追加进上下文（优先级最高），不做时记为理由并提炼项目规则"""
     note = (note or "").strip()
     with lock:
@@ -122,6 +143,7 @@ def confirm_start(tid, go, note=""):
                 t["start_note"] = note
                 t["context"] += f"\n\n## 开工前我的补充意见（以此为准，和上面冲突时听这里的）\n{note}\n"
             t["status"] = "queued"
+            grant("start", via, "确认开工" + (f"，附意见：{note[:100]}" if note else ""), t)
         else:
             t.update(status="cancelled", finished=now(), error="你没有同意开工" + (f"：{note}" if note else ""), start_note=note)
         save()
@@ -149,12 +171,13 @@ def load():
         pass
     st = dict(DEFAULT_SETTINGS)
     st.update(S.get("settings") or {})
-    st["levels"] = {**DEFAULT_SETTINGS["levels"], **(st.get("levels") or {})}
+    st["levels"] = authz.normalize_levels(st.get("levels"))
     st["start_confirm"] = {**DEFAULT_SETTINGS["start_confirm"], **(st.get("start_confirm") or {})}
     S["settings"] = st
     S.setdefault("tasks", {})
     S.setdefault("baseline", {})
     S.setdefault("waiting", {})
+    S.setdefault("auth_log", [])
     for t in S["tasks"].values():
         if t.get("status") in ("running", "applying"):
             t["status"], t["error"] = "error", "后台重启，执行被中断（worktree 保留，可打回让它继续）"
@@ -267,41 +290,67 @@ def payload():
         except Exception:
             pass
         tasks = [{k: v for k, v in t.items() if k not in ("context", "pre_dirty")} for t in tasks]
+        for t in tasks:
+            if t["status"] == "review":
+                t["plan"] = approval_plan(t)       # 页面和钉钉卡片用同一份：点「通过」会执行什么
         waiting = sorted(S["waiting"].values(), key=lambda w: w.get("first_seen", ""), reverse=True)
         return {"settings": S["settings"], "tasks": json.loads(json.dumps(tasks)), "waiting": json.loads(json.dumps(waiting)), "today_cost": round(today_cost(), 3),
                 "today_tokens": today_tokens(), "ledger_today": led[-80:], "action_names": ACTION_NAMES,
+                "authz": describe_authz(), "auth_log": json.loads(json.dumps(S.get("auth_log", [])[-60:])),
                 "ai_purposes": [{"key": k, "name": n, "builtin": b or "", "model": agent.model_for(k)} for k, n, b in agent.AI_PURPOSES],
                 "ai_model_hints": agent.MODEL_HINTS}
+
+
+def describe_authz(settings=None):
+    try:
+        repos = HOOKS["auth_repos"]() if HOOKS.get("auth_repos") else []
+    except Exception:
+        repos = []
+    return authz.describe(settings or S["settings"], HOOKS["me_name"]() if HOOKS.get("me_name") else "我", repos)
+
+
+def preview_authz(patch):
+    """设置页改了还没保存：算出叠加后的实际效果，不写任何东西"""
+    with lock:
+        st = json.loads(json.dumps(S["settings"]))
+    _merge_authz(st, patch)
+    return describe_authz(st)
+
+
+def _merge_authz(st, patch):
+    """把 patch 里授权相关的项并进 st（就地修改）"""
+    if isinstance(patch.get("levels"), dict):
+        st["levels"] = authz.normalize_levels({**(st.get("levels") or {}),
+                                               **{a: lv for a, lv in patch["levels"].items() if lv in authz.LEVEL_NAMES}})
+    if isinstance(patch.get("start_confirm"), dict):
+        st["start_confirm"] = {**(st.get("start_confirm") or {}),
+                               **{c: bool(on) for c, on in patch["start_confirm"].items() if c in CATS}}
+    for k in authz.CAT_SWITCH.values():
+        if k in patch:
+            st[k] = bool(patch[k])
+    if "projects" in patch:
+        st["projects"] = list(dict.fromkeys(str(x).strip() for x in (patch["projects"] or []) if str(x).strip()))
 
 
 def update_settings(patch):
     with lock:
         st = S["settings"]
+        before = json.loads(json.dumps(st))
+        _merge_authz(st, patch)
+        for k in ("auto_req", "auto_jira", "auto_build", "auto_res"):
+            if st.get(k) and not before.get(k):   # 仅在从未开启切到开启时建立新基线
+                S["baseline"][k] = None
         for k, v in patch.items():
-            if k == "levels" and isinstance(v, dict):
-                for a, lv in v.items():
-                    if a in ACTIONS and lv in ("L1", "L2", "L3"):
-                        st["levels"][a] = lv
-            elif k == "start_confirm":
-                st.setdefault("start_confirm", {})
-                for c, on in (v or {}).items():
-                    if c in CATS:
-                        st["start_confirm"][c] = bool(on)
-            elif k == "compile_fix_rounds":
+            if k == "compile_fix_rounds":
                 st[k] = max(0, min(5, int(v)))
-            elif k in ("ready_check", "follow_updates", "build_only_mine", "compile_check", "card_approve", "auto_reopen", "inplace"):
+            elif k in ("ready_check", "follow_updates", "build_only_mine", "compile_check", "card_approve", "inplace"):
                 st[k] = bool(v)
             elif k == "res_settle_min":
                 st[k] = max(0, min(240, int(v)))
             elif k == "settle_min":
                 st[k] = max(0, min(240, int(v)))
-            elif k in ("paused", "auto_req", "auto_jira", "auto_build", "auto_res"):
-                prev = bool(st.get(k))
+            elif k == "paused":
                 st[k] = bool(v)
-                if k in ("auto_req", "auto_jira", "auto_build", "auto_res") and st[k] and not prev:   # 仅在从未开启切到开启时建立新基线
-                    S["baseline"][k] = None
-            elif k == "projects":
-                st[k] = list(dict.fromkeys(str(x).strip() for x in (v or []) if str(x).strip()))
             elif k == "max_parallel":
                 st[k] = max(1, min(3, int(v)))
             elif k in ("daily_budget",):
@@ -326,6 +375,9 @@ def update_settings(patch):
                     st["model"] = cur.get("task", "")      # 保持旧字段同步
             elif k == "worktree_root":
                 st[k] = str(v or "").strip()
+        changed = authz.diff(before, st)
+        if changed:
+            grant("settings", "panel", "；".join(changed))
         save()
     ledger("-", "settings", True, json.dumps(patch, ensure_ascii=False))
     return S["settings"]
@@ -703,8 +755,9 @@ def inplace_cleanup(t, discard=False):
 
 # ---------- 派活 ----------
 
-def create_task(source, ref, title, project, repo, context, meta=None, auto=False, repo_meta=None):
-    """source: req / jira / manual；ref: 需求根消息 id / Jira key / 自定义；context: 交给 Claude 的需求上下文"""
+def create_task(source, ref, title, project, repo, context, meta=None, auto=False, repo_meta=None, confirmed=False):
+    """source: req / jira / manual；ref: 需求根消息 id / Jira key / 自定义；context: 交给 Claude 的需求上下文；
+    confirmed: 自动接的活，但这次是我亲手点的派活，不用再发开工确认"""
     root = HOOKS.get("root")
     if not repo or not is_git_repo(repo) or (root and os.path.abspath(repo) == os.path.abspath(root)):
         return False, f"项目「{project or '未识别'}」没有找到本地代码仓，不能自主执行", None
@@ -720,6 +773,9 @@ def create_task(source, ref, title, project, repo, context, meta=None, auto=Fals
             "context": context, "meta": meta or {}, "auto": auto, "status": "queued",
             "created": now(), "created_ts": time.time(), "rounds": [], "costs": [], "tokens": [], "token_totals": empty_tokens(), "log": [],
         }
+        if confirmed:
+            S["tasks"][tid]["start_ok"] = now()
+            grant("start", "panel", "不等讨论结束，直接派活", S["tasks"][tid])
         enqueue(S["tasks"][tid])
         save()
     ledger(tid, "create", True, f"{source} {ref} [{norm_meta['type']}] {title[:60]}" + ("（自动派活）" if auto else ""))
@@ -1417,7 +1473,7 @@ def diagnose_build(tid, b):
                     "summary": f'{jenkins.CAT_NAMES[cat]}{why}：失败阶段「{ex["stage"] or "未知"}」，{ex["root"] or "见日志摘录"}',
                     "changes": [], "questions": [], "verify": []})
                 save()
-            auto_ok = (S["settings"]["levels"].get("rebuild") == "L1" and cat == "env" and not later
+            auto_ok = (authz.normalize_levels(S["settings"]["levels"])["rebuild"] == "L1" and cat == "env" and not later
                        and recent_auto_rebuilds(b["key"]) == 0)
             agent.notify("Claude - 构建失败诊断", t["title"][:40], t["final"]["summary"][:80],
                          None if auto_ok else f'Claude 请确认：{b["job"]} 构建失败，是{jenkins.CAT_NAMES[cat]}')
@@ -1615,7 +1671,7 @@ def required_deps(t, a, has_commit=None):
 
 def auto_eligible_actions(t, settings, has_commit, cfail=False):
     """计算 L1 可立即自动执行的动作和被前置依赖暂缓的动作。返回 (runnable, deferred)。"""
-    levels = settings.get("levels") or {}
+    levels = authz.normalize_levels(settings.get("levels"))
     done = t.get("applied") or {}
     cand = [a for a in ACTIONS if levels.get(a) == "L1" and applicable(t, a) and not done.get(a)]
     if cfail or not has_commit:
@@ -1635,10 +1691,17 @@ def auto_eligible_actions(t, settings, has_commit, cfail=False):
     return runnable, deferred
 
 
+def approval_plan(t):
+    """这条待审任务点「通过」会执行什么、能不能回群、哪些不能执行及原因"""
+    done = t.get("applied") or {}
+    return authz.plan([a for a in ACTIONS if applicable(t, a) and not done.get(a)], S["settings"].get("levels"),
+                      lambda a: required_deps(t, a))
+
+
 def pending_confirm(t):
     """还没执行、且授权为 L2（需你确认）的动作"""
-    lv, done = S["settings"]["levels"], t.get("applied") or {}
-    return [a for a in ACTIONS if applicable(t, a) and lv.get(a) == "L2" and not done.get(a)]
+    p, lv = approval_plan(t), authz.normalize_levels(S["settings"]["levels"])
+    return [a for a in ACTIONS if (a in p["approve"] or (a == "reply" and p["reply"])) and lv[a] == "L2"]
 
 
 def applicable(t, a):
@@ -2253,17 +2316,26 @@ def merge_task_branch(repo, branch, message):
     return True, f"文档冲突已自动两边保留：{'、'.join(resolved)}\n{c_out}"
 
 
-def apply(tid, actions, reply_text=None, jira_text=None, auto=False):
-    """按顺序执行 merge → push → jira → reply；任一步失败即停止"""
+def apply(tid, actions, reply_text=None, jira_text=None, auto=False, via="panel"):
+    """按顺序执行 merge → push → jira → reply；任一步失败即停止。
+    auto=True：按预先授权执行，只做 L1 的动作；否则是本人批准，via 记从哪里批的（card / panel）"""
     with lock:
         t = S["tasks"].get(tid)
         if not t or t["status"] not in ("review",):
             return False, "当前状态不能执行"
+        lv = authz.normalize_levels(S["settings"]["levels"])
+        final = t.get("final") or {}
+        steps = [a for a in ACTIONS if actions.get(a) and lv[a] != "L3" and applicable(t, a) and (lv[a] == "L1" or not auto)]
+        todo = [a for a in steps if not (t.get("applied") or {}).get(a)]
+        if "reply" in todo and not (reply_text if reply_text is not None else final.get("reply_draft") or "").strip():
+            return False, "回群内容为空，什么都没有执行：请先填写回群内容，或选择不回群"
         t["status"] = "applying"
+        names = [ACTION_NAMES[a] for a in todo if a != "reply"]
+        if names or not todo:
+            grant("accept", "auto" if auto else via, "、".join(names) or "结束任务，不执行其他动作", t)
+        if "reply" in todo:
+            grant("reply", via, ACTION_NAMES["reply"], t)
         save()
-    lv = S["settings"]["levels"]
-    final = t.get("final") or {}
-    steps = [a for a in ACTIONS if actions.get(a) and lv.get(a) != "L3" and applicable(t, a)]
     done = t.setdefault("applied", {})
     repo, base = t.get("repo"), t.get("base_branch")      # 纯诊断任务（环境类构建失败 / 资源预检）没有基线分支
     try:
@@ -2731,7 +2803,7 @@ def check_waiting(groups, builder):
         dispatch_waiting(k, items, builder, w.get("final"))
 
 
-def dispatch_waiting(k, items, builder, final=None):
+def dispatch_waiting(k, items, builder, final=None, confirmed=False):
     if not HOOKS["req_assigned"](items):
         with lock:
             S["waiting"].pop(k, None)
@@ -2742,7 +2814,7 @@ def dispatch_waiting(k, items, builder, final=None):
     if final:
         spec["context"] += "\n\n定稿研判给出的最终结论：" + final
     ok, msg, tid = create_task("req", k, spec["title"], spec["project"], spec["repo"], spec["context"],
-                               spec.get("meta"), auto=True)
+                               spec.get("meta"), auto=True, confirmed=confirmed)
     with lock:
         S["waiting"].pop(k, None)
         save()
@@ -2757,7 +2829,7 @@ def waiting_go(k):
     if not items:
         return False, "找不到这条需求"
     w = S["waiting"].get(k) or {}
-    return dispatch_waiting(k, items, HOOKS["build_req_ctx"], w.get("final"))
+    return dispatch_waiting(k, items, HOOKS["build_req_ctx"], w.get("final"), confirmed=True)
 
 
 def waiting_drop(k):

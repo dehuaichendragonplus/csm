@@ -57,9 +57,8 @@ def round_key(t):
 
 
 def default_actions(t):
-    lv = autorun.S["settings"]["levels"]
-    done = t.get("applied") or {}
-    return [a for a in autorun.ACTIONS if autorun.applicable(t, a) and lv.get(a) != "L3" and not done.get(a)]
+    p = autorun.approval_plan(t)
+    return [a for a in autorun.ACTIONS if a in p["approve"] or (a == "reply" and p["reply"])]
 
 
 GREEN = ("#16a34a", "#22c55e")
@@ -138,7 +137,10 @@ def build_card(t, nonce):
         lines.append("「通过」将执行：" + "、".join(names[a] for a in base) + ("（不回群）" if with_reply else ""))
     if with_reply:
         lines.append("「通过并回群」" + ("另外" if base else "将") + "执行：" + names["reply"])
-    add(_txt("acts", "\n".join(lines) if lines else "没有可执行的动作（可以打回或放弃）", 3))
+    off = autorun.approval_plan(t)["off"]
+    if off:
+        lines.append("不会执行：" + "；".join(f"{autorun.authz.SHORT[a]}（{why}）" for a, why in off.items()))
+    add(_txt("acts", "\n".join(lines) if lines else "没有可执行的动作（可以打回或放弃）", 5))
     add({"id": "fb", "component": "TextField", "label": "打回意见 / 放弃理由（选填）", "value": {"path": "/form/text"}})
     ev = lambda op, extra=None: {"event": {"name": "auto_" + op, "context": {"tid": t["id"], "nonce": nonce, "op": op, **(extra or {})}}}
     txt = {"text": {"path": "/form/text"}}
@@ -283,7 +285,7 @@ def send_start_card(t):
              _txt("w", ("确认后：直接在项目主仓库当前分支上开任务分支改，改完在工程里验证、再编译，进入待审再发审批卡片；"
                         "审核期间主仓库停在任务分支，通过后合并回原分支，放弃则切回并删掉分支。"
                         if autorun.use_inplace(t) else "确认后：在独立 worktree 里改，改完先编译，进入待审再发审批卡片；")
-                  + "合并 / 推送 / Jira / 回群仍按授权级别执行。不确认就不会执行。", 4 if autorun.use_inplace(t) else 3),
+                  + "这里只授权开工；做完后合并 / 推送 / Jira 按「任务授权」里的设置执行，回群要你单独确认。", 4 if autorun.use_inplace(t) else 3),
              {"id": "fb", "component": "TextField", "label": "你的意见（选填）：确认时带给 Claude 照做；不做时记为理由", "value": {"path": "/form/text"}},
              *bcomps, _txt("status", {"path": "/ui/status"}, 2)]
     msgs = [{"version": "v1.0", "createSurface": {"surfaceId": sid, "catalogId": CATALOG}},
@@ -315,7 +317,7 @@ def handle_start(ctx):
         return
     c["used"] = op
     note = str(ctx.get("text") or "").strip()
-    ok, msg = autorun.confirm_start(t["id"], op == "s_go", note)
+    ok, msg = autorun.confirm_start(t["id"], op == "s_go", note, via="card")
     if not ok:
         msg += f"（当前状态：{t['status']}）"
     update(fake, picked(op) + (f"（意见：{note[:80]}）" if note else "") + "\n" + ("✅ " if ok else "⚪ ") + msg, pick=op)
@@ -464,7 +466,7 @@ def handle(ev):
         if op == "approve":          # 「通过」不含回群；回群必须点「通过并回群」单独确认
             acts = [a for a in acts if a != "reply"]
         update(t, picked(op) + "\n⏳ 正在执行：" + ("、".join(autorun.ACTION_NAMES[a] for a in acts) or "结束任务"), finish=False, pick=op)
-        ok, msg = autorun.apply(t["id"], {a: True for a in acts})
+        ok, msg = autorun.apply(t["id"], {a: True for a in acts}, via="card")
         retry = not ok and t["status"] == "review"
         if retry:
             c["used"] = False         # 执行失败、任务仍待审：恢复按钮，允许在同一张卡片上再点
