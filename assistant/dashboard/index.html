@@ -875,6 +875,7 @@ const STATUS_LABEL = {
   awaiting: ["待确认开工", "amber"],
   queued: ["排队中", "accent"],
   running: ["执行中", "accent"],
+  desktop: ["桌面处理中", "accent"],
   review: ["待审核", "amber"],
   applying: ["执行动作中", "accent"],
   applied: ["已完成", "green"],
@@ -1108,6 +1109,9 @@ function buildDecideItems() {
   for (const t of tasks.filter(x => x.status === "review")) {
     items.push({ pri: 3, type: "review", obj: t });
   }
+  for (const d of ((D.desk || {}).items || []).filter(x => x.status === "confirm" && isMyProj(x.project) && matchProj(x.project || ""))) {
+    items.push({ pri: 3, type: "desk", obj: d });
+  }
   // 商店撞号 / 上传失败（仅统计已配置项目）
   for (const u of ((D.feeds || {}).uploads || [])) {
     if (!isMyProj(u.project) || !matchProj(u.project || "")) continue;
@@ -1140,7 +1144,7 @@ function renderBadges() {
   ov.textContent = dec + reqs + jiraMine;
   ov.className = "nav-badge" + (dec ? " red" : "");
 
-  const activeTasks = ((D.auto || {}).tasks || []).filter(t => isMyProj(t.project) && ["diagnosing", "awaiting", "queued", "running", "review", "applying"].includes(t.status)).length;
+  const activeTasks = ((D.auto || {}).tasks || []).filter(t => isMyProj(t.project) && ["diagnosing", "awaiting", "queued", "running", "desktop", "review", "applying"].includes(t.status)).length;
   const en = $("#nb-engine");
   en.textContent = activeTasks;
   en.className = "nav-badge" + (activeTasks ? " amber" : "");
@@ -1170,6 +1174,32 @@ function buildReqTaskMap() {
     }
   }
   return reqTask;
+}
+// 「桌面处理」的跟踪状态：没在跟踪时是普通按钮，跟踪中显示进度，点开可以结束
+const DESK_CLS = { opened: "", working: "accent", confirm: "amber" };
+function deskOf(source, refs) {
+  return ((D.desk || {}).items || []).find(i => i.source === source && [i.ref, ...(i.ids || [])].some(x => refs.includes(x)));
+}
+function deskTag(d) {
+  return d ? `<span class="tag ${DESK_CLS[d.status]}" title="在桌面版 Claude 里处理">${d.status === "working" ? '<span class="req-pulse"></span>' : ''}${esc(d.label)}</span>` : "";
+}
+function openDesk(id) {
+  const d = ((D.desk || {}).items || []).find(i => i.id === id);
+  if (!d) return;
+  const say = { opened: "草稿已经在桌面版 Claude 里打开，点发送后这里会自动转为「桌面处理中」。半小时没发送会恢复原状。",
+    working: "桌面端会话正在处理。会话空闲约 2 分钟后会转为「待确认」；期间同项目的自主任务会等着。",
+    confirm: "桌面端会话已经停下来了，请确认是不是处理完了。接着在那个会话里聊，会自动回到「处理中」。" }[d.status];
+  const again = d.source === "jira" ? `handleJira('${esc(d.ref)}')` : `handleReq(${JSON.stringify(d.ids || [])})`;
+  replaceModal(d.title, `<div class="row-title"><span class="tag ${DESK_CLS[d.status]}">${esc(d.label)}</span>${d.project ? `<span class="tag">${esc(d.project)}</span>` : ''}</div>
+    <div style="font-size:13px;line-height:1.7;margin-top:10px">${say}</div>
+    <div class="row-meta mono" style="margin-top:8px"><span>打开 ${esc(shortTime(d.opened))}</span>${d.started ? `<span>开始 ${esc(shortTime(d.started))}</span>` : ''}${d.finished ? `<span>停下 ${esc(shortTime(d.finished))}</span>` : ''}</div>`,
+    `<button class="btn" onclick='closeModal();${again}'>另开一个会话</button><button class="btn" onclick="deskFinish('${d.id}',false)">不跟踪了</button><button class="btn primary" onclick="deskFinish('${d.id}',true)">处理完了</button>`);
+}
+async function deskFinish(id, done) {
+  const r = await post("/api/agent/desk_finish", { id, done });
+  toast(r.msg || (r.ok ? "已更新" : "失败"));
+  closeModal();
+  loadData();
 }
 function buildJiraTaskMap() {
   const jiraTask = {};
@@ -1247,6 +1277,15 @@ function renderOverview() {
           <button class="btn sm" onclick="quickReject('${o.id}')">放弃</button>
         </div></div>`;
       }
+      if (it.type === "desk") {
+        return `<div class="row"><div class="row-main">
+          <div class="row-title">${deskTag(o)}${o.project ? `<span class="tag">${esc(o.project)}</span>` : ''}<span>${esc(o.title)}</span></div>
+          <div class="row-desc">桌面端会话 ${esc(shortTime(o.finished))} 停下来了，处理完了吗？</div>
+        </div><div class="row-acts">
+          <button class="btn sm primary" onclick="deskFinish('${o.id}',true)">处理完了</button>
+          <button class="btn sm" onclick="openDesk('${o.id}')">详情</button>
+        </div></div>`;
+      }
       if (it.type === "collision") {
         return `<div class="row"><div class="row-main">
           <div class="row-title"><span class="tag red">versionCode 撞号</span>${o.project ? `<span class="tag">${esc(o.project)}</span>` : ''}<span>${esc(o.target)}</span></div>
@@ -1321,8 +1360,8 @@ function renderOverview() {
       const [tLbl, tCls] = task ? (STATUS_LABEL[task.status] || [task.status, ""]) : ["", ""];
       const autoBtn = !isMine ? '' : !tActive
         ? `<button class="btn sm primary" onclick='startReq(${JSON.stringify(ids)})'>${task ? '重新自主' : '自主'}</button>`
-        : ['review', 'error', 'applied', 'done'].includes(task.status)
-          ? `<button class="btn sm ${task.status === 'review' ? 'primary' : ''}" title="自主任务 ${esc(task.id)}" onclick="openApprove('${esc(task.id)}')">${task.status === 'review' ? '去审核' : '查看结果'}</button>`
+        : ['review', 'desktop', 'error', 'applied', 'done'].includes(task.status)
+          ? `<button class="btn sm ${task.status === 'review' ? 'primary' : ''}" title="自主任务 ${esc(task.id)}" onclick="openApprove('${esc(task.id)}')">${task.status === 'review' ? '去审核' : task.status === 'desktop' ? '查看进度' : '查看结果'}</button>`
           : `<button class="btn sm" disabled title="自主任务 ${esc(task.id)}：${tLbl}">${tLbl}…</button>`;
       const atts = g.items.flatMap(x => x.attachments || []);
       const mediaHtml = atts.length ? `<div class="media-strip">${atts.slice(0, 4).map(a =>
@@ -1330,7 +1369,8 @@ function renderOverview() {
       ).join("")}</div>` : "";
       const isAsk = g.items.some(i => i.ask && i.override == null);
       const isHigh = ai.priority === 'high';
-      const isRunning = tActive && task.status === 'running';
+      const isRunning = tActive && ['running', 'desktop'].includes(task.status);
+      const desk = deskOf("req", ids);
       const cardCls = isHigh ? 'is-high' : isAsk ? 'is-ask' : isMine ? 'is-mine' : 'is-other';
       const descText = ai.action || ai.summary || (l.clean_content || '').slice(0, 120);
       const hasAction = Boolean(ai.action);
@@ -1340,6 +1380,7 @@ function renderOverview() {
             ${l.project ? `<span class="tag accent">${esc(l.project)}</span>` : ''}
             ${!isMine ? '<span class="tag">非指派</span>' : ''}
             ${tActive ? `<span class="tag ${tCls}" title="自主任务 ${esc(task.id)}">${isRunning ? '<span class="req-pulse"></span>' : ''}自主·${tLbl}</span>` : ''}
+            ${deskTag(desk)}
             ${isHigh ? '<span class="tag red">高优</span>' : ''}
             ${isAsk ? '<span class="tag amber" title="AI 置信度不高，请确认是不是你的">待确认</span>' : ''}
           </div>
@@ -1355,7 +1396,7 @@ function renderOverview() {
           <div class="req-card-meta">${esc(l.chat)} · ${esc(l.sender)}</div>
           <div class="req-card-acts">
             ${autoBtn}
-            <button class="btn sm" title="在桌面版 Claude 里新建会话，预填这条需求的上下文，由你确认后自己动手处理" onclick='handleReq(${JSON.stringify(ids)})'>桌面处理</button>
+            ${desk ? `<button class="btn sm" onclick="openDesk('${desk.id}')">桌面进度</button>` : `<button class="btn sm" title="在桌面版 Claude 里新建会话，预填这条需求的上下文，由你确认后自己动手处理；发送后这里会显示进度" onclick='handleReq(${JSON.stringify(ids)})'>桌面处理</button>`}
             <button class="btn sm ok" onclick='openReply(${JSON.stringify(ids)})'>回复</button>
             ${g.items.some(i => i.ask && i.override == null) ? `<button class="btn sm ok" title="确认是我的" onclick="overrideReq('${l.message_id}',true)">是我的</button>` : ''}
             <button class="btn sm ghost" title="标记已处理" onclick='markHandled(${JSON.stringify(ids)},true)'>✓</button>
@@ -1376,20 +1417,21 @@ function renderOverview() {
         const task = jiraTask[String(j.key || "").toUpperCase()];
         const tActive = task && !["rejected", "cancelled"].includes(task.status);
         const [tLbl, tCls] = task ? (STATUS_LABEL[task.status] || [task.status, ""]) : ["", ""];
-        const isRunning = tActive && task.status === "running";
+        const isRunning = tActive && ["running", "desktop"].includes(task.status);
         const autoBtn = !tActive
           ? `<button class="btn sm primary" onclick="startJira('${esc(j.key)}', this)">${task ? '重新自主' : '自主'}</button>`
-          : ['review', 'error', 'applied', 'done'].includes(task.status)
-            ? `<button class="btn sm ${task.status === 'review' ? 'primary' : ''}" title="自主任务 ${esc(task.id)}" onclick="openApprove('${esc(task.id)}')">${task.status === 'review' ? '去审核' : '查看结果'}</button>`
+          : ['review', 'desktop', 'error', 'applied', 'done'].includes(task.status)
+            ? `<button class="btn sm ${task.status === 'review' ? 'primary' : ''}" title="自主任务 ${esc(task.id)}" onclick="openApprove('${esc(task.id)}')">${task.status === 'review' ? '去审核' : task.status === 'desktop' ? '查看进度' : '查看结果'}</button>`
             : `<button class="btn sm" disabled title="自主任务 ${esc(task.id)}：${tLbl}">${tLbl}…</button>`;
+        const desk = deskOf("jira", [j.key]);
         const styleAttr = tActive ? ` style="${jiraTaskBorderStyle(task)}"` : "";
         return `<div class="row"${styleAttr}><div class="row-main">
-          <div class="row-title"><a class="mono" href="${esc(j.url)}" target="_blank">${esc(j.key)}</a><span class="tag">${esc(j.mapped_project || j.project || '')}</span><span class="tag">${esc(j.status)}</span>${tActive ? `<span class="tag ${tCls}" title="自主任务 ${esc(task.id)}">${isRunning ? '<span class="req-pulse"></span>' : ''}自主·${tLbl}</span>` : ''}</div>
+          <div class="row-title"><a class="mono" href="${esc(j.url)}" target="_blank">${esc(j.key)}</a><span class="tag">${esc(j.mapped_project || j.project || '')}</span><span class="tag">${esc(j.status)}</span>${tActive ? `<span class="tag ${tCls}" title="自主任务 ${esc(task.id)}">${isRunning ? '<span class="req-pulse"></span>' : ''}自主·${tLbl}</span>` : ''}${deskTag(desk)}</div>
           <div class="row-desc">${esc(j.summary)}</div>
         </div><div class="row-acts">
           <button class="btn sm" onclick="openJiraDetail('${esc(j.key)}', false)">详情</button>
           ${autoBtn}
-          <button class="btn sm" title="在桌面版 Claude 里新建会话，预填这张工单的上下文，由你确认后自己动手处理" onclick="handleJira('${esc(j.key)}')">桌面处理</button>
+          ${desk ? `<button class="btn sm" onclick="openDesk('${desk.id}')">桌面进度</button>` : `<button class="btn sm" title="在桌面版 Claude 里新建会话，预填这张工单的上下文，由你确认后自己动手处理；发送后这里会显示进度" onclick="handleJira('${esc(j.key)}')">桌面处理</button>`}
         </div></div>`;
       }).join("");
 
@@ -1501,8 +1543,8 @@ function renderEngine() {
   </div></div>`).join("");
 
   const tasks = (auto.tasks || []).filter(t => isMyProj(t.project) && matchProj(t.project || ""));
-  const act = tasks.filter(t => ["diagnosing", "awaiting", "queued", "running", "review", "applying", "error"].includes(t.status));
-  const done = tasks.filter(t => !["diagnosing", "awaiting", "queued", "running", "review", "applying", "error"].includes(t.status));
+  const act = tasks.filter(t => ["diagnosing", "awaiting", "queued", "running", "desktop", "review", "applying", "error"].includes(t.status));
+  const done = tasks.filter(t => !["diagnosing", "awaiting", "queued", "running", "desktop", "review", "applying", "error"].includes(t.status));
   $("#taskActiveCount").textContent = act.length;
   $("#taskActiveList").innerHTML = !act.length
     ? `<div class="empty">当前没有进行中或待审的自主任务</div>`
@@ -1872,7 +1914,8 @@ async function startReq(ids, force = false) {
 }
 async function handleReq(ids) {
   const r = await post("/api/agent/handle", { ids });
-  toast(r.msg || "已打开桌面版 Claude");
+  toast(r.msg || "已打开桌面版 Claude", r.ok ? 2800 : 8000);
+  loadData();
 }
 async function markHandled(ids, done) {
   await post("/api/handled", { ids, done });
@@ -1908,7 +1951,8 @@ async function startJira(key, btn) {
 }
 async function handleJira(key) {
   const r = await post("/api/agent/jira", { key });
-  toast(r.msg || "已打开桌面版 Claude");
+  toast(r.msg || "已打开桌面版 Claude", r.ok ? 2800 : 8000);
+  loadData();
 }
 async function promAct(id, op, minutes) {
   const r = await post(`/api/promise/${op}`, { id, minutes });
@@ -2145,7 +2189,7 @@ async function openApprove(tid) {
   const list = (title, arr, color) => (arr && arr.length) ? `<div class="field"><label${color ? ` style="color:${color}"` : ''}>${title}</label><ul style="margin:0;padding-left:18px;font-size:12.5px;line-height:1.7">${arr.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>` : "";
   const stripJson = txt => String(txt || "").replace(/```json[\s\S]*?```\s*$/, "").trim();
   const takeoverBtn = (t.session_id
-    ? `<button class="btn" title="在桌面版 Claude 的 Code 标签页打开这个会话接着做。改完后这里会自动核对改动、重写结论并重发钉钉审批卡片" onclick="takeoverTask('${tid}')">桌面端续接</button>` : '');
+    ? `<button class="btn" title="在桌面版 Claude 的 Code 标签页打开这个会话接着做。续接期间任务转为「桌面处理中」，做完后自动核对改动、重写结论，再回到待审核并重发钉钉审批卡片" onclick="takeoverTask('${tid}')">${t.status === 'desktop' ? '打开桌面端会话' : '桌面端续接'}</button>` : '');
   const rounds = (t.rounds || []).map((r, i, a) => `<details ${i === a.length - 1 ? 'open' : ''} style="border:1px solid var(--line);border-radius:8px;padding:6px 10px;margin-bottom:6px">
       <summary style="cursor:pointer;font-size:12.5px"><b>${esc(r.label || `第 ${i + 1} 轮`)}</b> <span class="mono" style="color:var(--ink-2)">${esc(r.at || '')}</span></summary>
       <div style="white-space:pre-wrap;font-size:12.5px;line-height:1.7;margin-top:6px;max-height:420px;overflow:auto">${esc(stripJson(r.text))}</div></details>`).join("");
@@ -2160,6 +2204,7 @@ async function openApprove(tid) {
     ${head}
     ${errText ? `<div style="font-size:12.5px;color:#f87171">❌ ${esc(errText)}</div>` : ''}
     ${t.status === 'queued' && t.wait_reason ? `<div style="font-size:12.5px;color:#fbbf24">⏳ ${esc(t.wait_reason)}</div>` : ''}
+    ${t.status === 'desktop' ? `<div style="font-size:12.5px;color:var(--accent)">🖥 正在桌面端续接（${esc(tm(t.desktop_at))} 开始），现在不能审批。会话做完并空闲约 2 分钟后，会自动核对改动、重写结论，再回到待审核；下面是续接前的结论。</div>` : ''}
     ${t.inplace ? `<div style="font-size:12px;color:var(--ink-2)">📍 直接在主仓库改：<span class="mono">${esc(t.repo || '')}</span>，任务分支 <span class="mono">${esc(t.branch || '')}</span>（基于 ${esc(t.base_branch || '')}）。${t.holds_repo ? (['done', 'rejected', 'cancelled'].includes(t.status) ? '' : '主仓库现在停在这个分支上，可以直接在 Unity 里验证；通过后合并回 ' + esc(t.base_branch || '') + ' 并切回去，放弃则切回去并删掉分支。') : (t.status === 'review' ? '已合并，主仓库已回到 ' + esc(t.base_branch || '') + '。' : '')}</div>` : ''}
     ${t.cleanup_error ? `<div style="font-size:12.5px;color:#f87171">⚠ ${esc(t.cleanup_error)}</div>` : ''}
     <div class="field"><label>结果</label><div style="font-size:12.5px;line-height:1.7">${esc(f.summary || (['queued', 'running', 'awaiting'].includes(t.status) ? '还在执行中，下面是目前的进度' : '（没有结论）'))}</div></div>
@@ -2180,6 +2225,8 @@ async function openApprove(tid) {
     ${timeline ? `<details class="field"><summary style="cursor:pointer;font-size:12px">执行时间线（${(t.log || []).length} 条）</summary><div style="margin-top:6px">${timeline}</div></details>` : ''}
   `, t.status === 'review'
     ? `${takeoverBtn}<button class="btn" onclick="feedbackTask('${tid}')">打回接着改</button><button class="btn danger" onclick="quickReject('${tid}');closeModal()">放弃</button>${okBtns}`
+    : t.status === 'desktop'
+    ? `${takeoverBtn}<button class="btn danger" onclick="quickReject('${tid}');closeModal()">放弃</button><button class="btn primary" title="不等自动判断，马上核对改动、重写结论并回到待审核。会话还在执行时请先在桌面端停掉它" onclick="takeoverDone('${tid}')">续接完了，重新审核</button>`
     : `${takeoverBtn}${['done', 'rejected', 'error'].includes(t.status) ? `<button class="btn" title="结果有问题时，带上新信息让它在原会话里重做；已合并的内容会在其基础上修正" onclick="redoTask('${tid}')">打回重做</button>` : ''}<button class="btn primary" onclick="closeModal()">关闭</button>`, "wide");
 }
 async function redoTask(tid) {
@@ -2193,6 +2240,14 @@ async function redoTask(tid) {
 async function takeoverTask(tid) {
   const r = await post("/api/auto/takeover", { id: tid });
   toast(r.msg || (r.ok ? "已在桌面版打开会话" : "打开失败"));
+  if (r.ok) closeModal();
+  loadData();
+}
+async function takeoverDone(tid) {
+  const r = await post("/api/auto/takeover_done", { id: tid });
+  toast(r.msg || (r.ok ? "正在重新总结" : "失败"));
+  if (r.ok) closeModal();
+  loadData();
 }
 async function applyTask(tid, withReply) {
   const ft = document.querySelector("#modalRoot .modal-ft");
@@ -2653,15 +2708,15 @@ async function openJiraDetail(key, fromPool) {
   const [jtLbl, jtCls] = jTask ? (STATUS_LABEL[jTask.status] || [jTask.status, ""]) : ["", ""];
   const jAutoBtn = !jtActive
     ? `<button class="btn primary" onclick="closeModal();startJira('${esc(j.key)}')">${jTask ? '重新自主' : '自主'}</button>`
-    : ['review', 'error', 'applied', 'done'].includes(jTask.status)
-      ? `<button class="btn ${jTask.status === 'review' ? 'primary' : ''}" onclick="closeModal();openApprove('${esc(jTask.id)}')">${jTask.status === 'review' ? '去审核' : '查看结果'}</button>`
+    : ['review', 'desktop', 'error', 'applied', 'done'].includes(jTask.status)
+      ? `<button class="btn ${jTask.status === 'review' ? 'primary' : ''}" onclick="closeModal();openApprove('${esc(jTask.id)}')">${jTask.status === 'review' ? '去审核' : jTask.status === 'desktop' ? '查看进度' : '查看结果'}</button>`
       : `<button class="btn" disabled>${jtLbl}…</button>`;
   const body = `
     <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
       ${j.mapped_project || j.project ? `<span class="tag accent">${esc(j.mapped_project || j.project)}</span>` : ''}
       ${j.issuetype ? `<span class="tag">${esc(j.issuetype)}</span>` : ''}
       ${j.status ? `<span class="tag amber">${esc(j.status)}</span>` : ''}
-      ${jtActive ? `<span class="tag ${jtCls}" title="自主任务 ${esc(jTask.id)}">自主·${jtLbl}</span>` : ''}
+      ${jtActive ? `<span class="tag ${jtCls}" title="自主任务 ${esc(jTask.id)}">自主·${jtLbl}</span>` : ''}${deskTag(deskOf("jira", [j.key]))}
       ${j.priority ? `<span class="tag">${esc(j.priority)}</span>` : ''}
       ${labelsHtml}
     </div>
@@ -2681,7 +2736,7 @@ async function openJiraDetail(key, fromPool) {
   const foot = `${backBtn}
     <a class="btn" href="${esc(j.url)}" target="_blank">在 Jira 打开 ↗</a>
     ${jAutoBtn}
-    <button class="btn" onclick="closeModal();handleJira('${esc(j.key)}')">桌面处理</button>`;
+    ${deskOf("jira", [j.key]) ? `<button class="btn" onclick="openDesk('${deskOf("jira", [j.key]).id}')">桌面进度</button>` : `<button class="btn" onclick="closeModal();handleJira('${esc(j.key)}')">桌面处理</button>`}`;
   replaceModal(`${esc(j.key)} · Jira 详情`, body, foot, "wide");
 }
 

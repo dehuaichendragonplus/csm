@@ -31,6 +31,7 @@ import reply
 import autorun
 import rules
 import cardapprove
+import deskwork
 import promises
 import reopen
 import feeds
@@ -1165,6 +1166,7 @@ class Handler(BaseHTTPRequestHandler):
                 p_in["closed"] = [x for x in (p_in.get("closed") or []) if keep_opt(x.get("project"))]
                 p_in["overdue"] = sum(1 for x in p_in["open"] if promises.minutes_to(x["due"]) < 0)
                 payload["promises"] = p_out
+                payload["desk"] = {"items": [x for x in deskwork.payload()["items"] if keep_opt(x.get("project"))]}
                 payload["waits"] = p_in
                 rp = reopen.payload()
                 rp["items"] = [x for x in (rp.get("items") or []) if keep_strict(x.get("project"))]
@@ -1470,6 +1472,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/api/promise/"):
             ok, res = promise_api(self.path.rsplit("/", 1)[1], body)
             return self.send(200 if ok else 400, json.dumps(res, ensure_ascii=False))
+        if self.path == "/api/agent/desk_finish":
+            ok, msg = deskwork.finish(body.get("id") or "", bool(body.get("done")))
+            return self.send(200 if ok else 400, json.dumps({"ok": ok, "msg": msg}, ensure_ascii=False))
         if self.path == "/api/agent/handle":
             ok, msg = handle_agent(body.get("ids") or [])
             return self.send(200 if ok else 400, json.dumps({"ok": ok, "msg": msg}, ensure_ascii=False))
@@ -1823,6 +1828,33 @@ def start_agent(ids):
     return ok, "已开始分析" if ok else "正在分析中"
 
 
+def desk_takeover(source, ref):
+    """点「桌面处理」时这条已有自主任务：待审 / 出错的直接续接原会话，正在跑的不另开一个和它抢。
+    返回 None 表示照常新开会话"""
+    ts = [t for t in autorun.S["tasks"].values() if t["source"] == source and t["ref"] == ref]
+    t = max(ts, key=lambda x: x.get("created_ts") or 0, default=None)
+    if not t:
+        return None
+    if t["status"] in ("running", "applying", "diagnosing"):
+        return False, f"自主任务{autorun.STATUS_CN[t['status']]}，两边同时改会冲突；等它做完或先在「AI 任务」里停止，再桌面处理"
+    if t["status"] in ("review", "error", "desktop") and t.get("session_id") and autorun.wt_alive(t):
+        return autorun.takeover(t["id"])
+    return None
+
+
+def desk_still_open(i):
+    """桌面处理的这条还要不要我处理；数据还没拉到时返回 None"""
+    with lock:
+        if i["source"] == "jira":
+            J = data.get("jira") or {}
+            if "mine" not in J or (data.get("errors") or {}).get("jira"):
+                return None
+            return any(x.get("key") == i["ref"] for x in J["mine"])
+        ids = set(i.get("ids") or [i["ref"]])
+        rs = [r for r in data.get("requirements") or [] if r.get("message_id") in ids]
+    return not all(r.get("handled") for r in rs) if rs else None
+
+
 def handle_agent(ids):
     """在桌面版 Claude 新建会话草稿处理需求（预填上下文，用户点发送后开始）"""
     with lock:
@@ -1832,8 +1864,17 @@ def handle_agent(ids):
         return False, "找不到这条需求"
     lead = items[0]
     project = lead.get("project") or ""
-    ok = agent.handle_in_terminal(lead, items[1:20], project, repo_path_of(project), me_name())
-    return ok, "已在桌面版 Claude 打开草稿，确认后点发送" if ok else "打开桌面版 Claude 失败"
+    root = lead.get("req_root") or lead["message_id"]
+    res = desk_takeover("req", root)
+    if res:
+        return res
+    did, repo = deskwork.new_id(), repo_path_of(project)
+    ok = agent.handle_in_terminal(lead, items[1:20], project, repo, me_name(), tag=deskwork.tag_line(did))
+    if ok:
+        a = lead.get("ai") or {}
+        title = (a.get("merged") or {}).get("title") or a.get("title") or (lead.get("clean_content") or "")[:60]
+        deskwork.begin(did, "req", root, title, project, repo, [r["message_id"] for r in items])
+    return ok, "已在桌面版 Claude 打开草稿，点发送后这里会转为「桌面处理中」" if ok else "打开桌面版 Claude 失败"
 
 
 def handle_jira(key):
@@ -1845,8 +1886,14 @@ def handle_jira(key):
     if not issue:
         return False, "找不到这个工单"
     project = issue.get("mapped_project") or ""
-    ok = agent.handle_jira(issue, project, repo_path_of(project), me_name())
-    return ok, "已在桌面版 Claude 打开草稿，确认后点发送" if ok else "打开桌面版 Claude 失败"
+    res = desk_takeover("jira", key)
+    if res:
+        return res
+    did, repo = deskwork.new_id(), repo_path_of(project)
+    ok = agent.handle_jira(issue, project, repo, me_name(), tag=deskwork.tag_line(did))
+    if ok:
+        deskwork.begin(did, "jira", key, f"{key} {issue.get('summary') or ''}".strip(), project, repo)
+    return ok, "已在桌面版 Claude 打开草稿，点发送后这里会转为「桌面处理中」" if ok else "打开桌面版 Claude 失败"
 
 
 def reply_items(ids):
@@ -2204,6 +2251,8 @@ def auto_api(action, body):
         ok, msg = autorun.stop_all()
     elif action == "takeover":
         ok, msg = autorun.takeover(tid)
+    elif action == "takeover_done":
+        ok, msg = autorun.takeover_done(tid)
     elif action == "refresh":
         ok, msg = autorun.refresh_changes(tid)
     elif action == "resummarize":
@@ -2280,6 +2329,7 @@ def main():
                  build_assigned=build_assigned, msg_assigned=msg_assigned)
     autorun.HOOKS["prepare_media"] = prepare_task_media
     autorun.HOOKS["mark_handled"] = mark_req_handled
+    deskwork.init(still_open=desk_still_open, mark_handled=mark_req_handled)
     cardapprove.start()
     reopen.init(me_name=me_name, me_jira=me_jira, recent_messages=recent_messages, snapshot=lambda: data,
                 jira_assigned=jira_assigned, build_jira_ctx=jira_ctx)

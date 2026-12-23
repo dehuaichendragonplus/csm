@@ -66,7 +66,6 @@ DEFAULT_SETTINGS = {
     "inplace": True,            # 需求 / Jira / 手动任务直接在项目主仓库开任务分支修改、验证（关掉则退回独立 worktree）
     "compile_check": True,      # 改完先编译（Roslyn 重编改动的程序集），失败自动让 Claude 修
     "compile_fix_rounds": 2,    # 编译失败时最多自动修几轮       # 美术库这么多分钟没有新提交，才认为这一波推完了
-    "max_parallel": 1,
     "daily_budget": 20.0,
     "timeout_min": 40,
     "model": "",                # 旧字段，兼容：等价于 ai_models.task
@@ -76,7 +75,9 @@ DEFAULT_SETTINGS = {
     "follow_updates": True,     # 派活后同一需求有追加消息时，自动带上新消息让 Claude 续改
 }
 AUTH_LOG_KEPT = 200
-ACTIVE = ("diagnosing", "awaiting", "queued", "running", "review", "applying")
+ACTIVE = ("diagnosing", "awaiting", "queued", "running", "desktop", "review", "applying")
+# 正在动手做的状态：同一个项目同一时间只允许一个（待审不算；主仓库模式待审时仍由 repo_holder 占着仓库）
+WORKING = ("running", "desktop", "applying")
 CATS = authz.CATS
 
 
@@ -351,8 +352,6 @@ def update_settings(patch):
                 st[k] = max(0, min(240, int(v)))
             elif k == "paused":
                 st[k] = bool(v)
-            elif k == "max_parallel":
-                st[k] = max(1, min(3, int(v)))
             elif k in ("daily_budget",):
                 st[k] = max(0.0, float(v))
             elif k == "timeout_min":
@@ -423,7 +422,7 @@ def cleanup_worktree(t, discard=False):
 # 同一份主仓库同一时间只给一个这样的任务用，其余的排队。构建修复 / 资源接力基于远端构建分支，仍用独立 worktree。
 
 INPLACE_SOURCES = ("req", "jira", "manual")
-STATUS_CN = {"diagnosing": "诊断中", "awaiting": "待确认开工", "queued": "排队中", "running": "执行中", "review": "待审核",
+STATUS_CN = {"diagnosing": "诊断中", "awaiting": "待确认开工", "queued": "排队中", "running": "执行中", "desktop": "桌面处理中", "review": "待审核",
              "applying": "执行动作中", "done": "已完成", "rejected": "已放弃", "cancelled": "已停止", "error": "出错"}
 ENDED = ("done", "rejected", "cancelled")
 
@@ -491,8 +490,25 @@ def repo_holder(repo, except_tid=None):
     return None
 
 
+def same_project(a, b):
+    """两个任务算不算同一个项目：项目名相同，或用的是同一份仓库"""
+    return bool(a.get("project") and a.get("project") == b.get("project")) or \
+        bool(a.get("repo") and b.get("repo") and same_path(a["repo"], b["repo"]))
+
+
 def wait_reason(t):
-    """排队中的主仓库模式任务现在为什么还不能开工；能开工返回空串"""
+    """排队中的任务现在为什么还不能开工；能开工返回空串。同一个项目一次只做一个，不同项目互不等待"""
+    why = (HOOKS["desk_hold"](t) if HOOKS.get("desk_hold") else "") or repo_wait_reason(t)
+    if why:
+        return why
+    for o in list(S["tasks"].values()):
+        if o.get("id") != t.get("id") and o.get("status") in WORKING and same_project(o, t):
+            return f"等同项目的任务「{o['title'][:30]}」（{STATUS_CN[o['status']]}）做完，同一个项目依次处理"
+    return ""
+
+
+def repo_wait_reason(t):
+    """主仓库模式任务要用的那份主仓库现在为什么还不能开任务分支；能开（或不用主仓库）返回空串"""
     if t.get("worktree") or not use_inplace(t) or not t.get("repo"):
         return ""
     repo = t["repo"]
@@ -1204,6 +1220,7 @@ def run_round(tid, prompt, resume, label):
         inplace_enter(t)            # 主仓库必须停在本任务的分支上才能开跑
     if resume:
         prompt += wt_hint(t)
+    t["round_ts"] = time.time()     # 桌面端在这之后说的话，这一轮的 Claude 看不到
     p = subprocess.Popen(claude_cmd(t, prompt, resume), cwd=claude_cwd_of(t), stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
                          env=platform_compat.build_utf8_env(base=agent.child_env()), stdin=subprocess.DEVNULL,
@@ -1314,6 +1331,7 @@ def run_round(tid, prompt, resume, label):
                                 if is_inplace(t) else "")
                              + "请修复并提交。规则不变，最后同样以 ```json 结论块结尾。",
                              t.get("session_id"), f"编译修复（第 {n + 1} 轮）")
+    on_desktop = _desktop_session(t)[0] == "busy"
     with lock:      # 校验 / 编译都做完了，现在才进待审
         t.pop("note", None)
         if t.get("status") == "cancelled":
@@ -1321,6 +1339,9 @@ def run_round(tid, prompt, resume, label):
             return
         t["status"] = "review"
         save()
+    if on_desktop:      # 这一轮跑着的时候桌面端又接着干上了：等它做完再重写结论、进待审，现在不通知、不自动执行、不续改
+        enter_desktop(t, "这一轮结束时桌面端还在续接同一个会话")
+        return
     if t["source"] == "res" and t["meta"].get("res_pending") and not t.get("applied"):
         head = t["meta"].pop("res_pending")
         ledger(tid, "res_update", True, f"执行期间美术库又有新提交 → {head[:9]}，自动续查")
@@ -1630,7 +1651,7 @@ def res_card(t, status, summary, blocker=False, reply=""):
 def res_follow():
     """进行中的资源接力：美术库又有新提交 → 待审中（未执行动作）就更新指针并让 Claude 接着检查，执行中等本轮结束"""
     for t in list(S["tasks"].values()):
-        if t["source"] != "res" or t["status"] not in ("review", "running") or t["meta"].get("diagnose_only"):
+        if t["source"] != "res" or t["status"] not in ("review", "running", "desktop") or t["meta"].get("diagnose_only"):
             continue
         m = t["meta"]
         resrelay.fetch(t["repo"])
@@ -1732,16 +1753,20 @@ def update_prompt(msgs, t=None):
 def flush_updates(tid):
     with lock:
         t = S["tasks"].get(tid)
-        msgs = (t or {}).pop("pending_updates", None)
+        # 现在不能续改（比如刚转成桌面处理中）就先留着，等回到待审再带上，不能取出来又丢掉
+        msgs = t.pop("pending_updates", None) if t and t["status"] in ("review", "error") else None
         save()
     if t and msgs:
         feedback(tid, update_prompt(msgs, t), raw=True, label="需求更新续改")
 
 
-def feedback(tid, text, raw=False, label="打回修改"):
+def feedback(tid, text, raw=False, label="打回修改", from_desktop=False):
+    """from_desktop：桌面端续接结束后的重新总结，只有它能从「桌面处理中」开跑"""
     with lock:
         t = S["tasks"].get(tid)
-        if not t or t["status"] not in ("review", "error"):
+        if t and t["status"] == "desktop" and not from_desktop:
+            return False, "桌面端正在续接这个任务，等它做完回到待审核再打回"
+        if not t or t["status"] not in ("review", "error", "desktop"):
             return False, "当前状态不能打回"
         if not wt_alive(t):
             return False, "任务分支已不存在（用「打回重做」重新开）" if is_inplace(t) else "worktree 已不存在"
@@ -1799,26 +1824,115 @@ def _wt_sig(t):
     return hashlib.sha1((head + "\n" + diff + "\n" + "\n".join(keep)).encode("utf-8", "replace")).hexdigest()[:16]
 
 
-def _desktop_last_write(t):
-    """工作树对应的 Claude 会话记录（~/.claude/projects/<路径编码>/*.jsonl）最近一次写入的时间戳；
-    桌面端续接会把对话追加到同一份记录里。没有记录返回 0。"""
+def _session_log(t):
+    """任务对应的 Claude 会话记录文件（~/.claude/projects/<路径编码>/*.jsonl），没有返回空串"""
     try:
         enc = re.sub(r"[^A-Za-z0-9]", "-", claude_cwd_of(t))   # 会话按启动目录归档
         d = os.path.join(os.path.expanduser("~"), ".claude", "projects", enc)
         if not legacy_cwd(t) or is_inplace(t):
             # 新任务在主仓库启动：同目录下还有别的任务 / 用户自己的会话，只看本任务的会话记录
-            sid = t.get("session_id")
-            f = os.path.join(d, f"{sid}.jsonl") if sid else ""
-            return os.path.getmtime(f) if f and os.path.isfile(f) else 0
-        ms = [os.path.getmtime(os.path.join(d, x)) for x in os.listdir(d) if x.endswith(".jsonl")]
-        return max(ms) if ms else 0
+            f = os.path.join(d, f"{t['session_id']}.jsonl") if t.get("session_id") else ""
+            return f if f and os.path.isfile(f) else ""
+        fs = [os.path.join(d, x) for x in os.listdir(d) if x.endswith(".jsonl")]
+        return max(fs, key=os.path.getmtime) if fs else ""
     except Exception:
+        return ""
+
+
+def _desktop_last_write(t):
+    """会话记录最近一次写入的时间戳；桌面端续接会把对话追加到同一份记录里。没有记录返回 0。"""
+    try:
+        f = _session_log(t)
+        return os.path.getmtime(f) if f else 0
+    except OSError:
         return 0
 
 
-def _desktop_idle_secs(t):
-    m = _desktop_last_write(t)
-    return time.time() - m if m else 1e9
+SESSION_TAIL = 4 * 1024 * 1024
+_talk_cache = {}         # 任务 id → ((文件, 修改时间, 大小), 结果)
+
+
+def _desktop_talk_ts(t):
+    """本轮开跑之后，人在桌面端（或终端）续接这个会话的最近一条对话时间戳；没有返回 0。
+    引擎自己跑的轮次（entrypoint 是 sdk-*）不算，光打开会话、改标题这类写入也不算。"""
+    f, mt = _session_log(t), _desktop_last_write(t)
+    if not f or mt <= _round_ts(t):
+        return 0
+    try:
+        size = os.path.getsize(f)
+        key = (f, mt, size, _round_ts(t))
+        hit = _talk_cache.get(t["id"])
+        if hit and hit[0] == key:
+            return hit[1]
+        with open(f, "rb") as fh:
+            fh.seek(max(0, size - SESSION_TAIL))
+            lines = fh.read().splitlines()
+    except OSError:
+        return 0
+    last, tagged = 0, False
+    for ln in lines:
+        if b'"entrypoint"' not in ln:
+            continue
+        try:
+            r = json.loads(ln)
+            ts = datetime.fromisoformat(str(r["timestamp"]).replace("Z", "+00:00")).timestamp()
+        except (ValueError, KeyError, TypeError):
+            continue
+        tagged = True
+        if r.get("type") in ("user", "assistant") and not str(r.get("entrypoint")).startswith("sdk"):
+            last = max(last, ts)
+    if not tagged:         # 旧版 Claude 的记录不带来源：只能看文件在本轮结束后有没有再被写过
+        last = mt if mt > _finished_ts(t) + 30 else 0
+    res = last if last > _round_ts(t) else 0
+    _talk_cache[t["id"]] = (key, res)
+    return res
+
+
+def _pid_matches(pid, started):
+    """登记的进程还在，且不是进程号被别的程序复用了"""
+    if not platform_compat.is_process_alive(pid):
+        return False
+    if platform_compat.is_windows() or not started:
+        return True
+    try:
+        p = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10,
+                           env={**os.environ, "TZ": "UTC", "LC_ALL": "C"})
+        return p.returncode != 0 or p.stdout.split() == str(started).split()
+    except Exception:
+        return True
+
+
+def _desktop_session(t):
+    """桌面版 / 终端里这个任务的会话现在在不在忙：返回 (状态, 这一段忙碌的起点)。
+    Claude 把每个开着的会话登记在 ~/.claude/sessions/<pid>.json，跑长命令、等子任务、等你回答时都不是 idle，
+    比「多久没写会话记录」可靠。状态：busy / idle / 空串（没开着，或旧版 Claude 没有登记状态）。"""
+    sid = t.get("session_id")
+    if not sid:
+        return "", None
+    d = os.path.join(os.path.expanduser("~"), ".claude", "sessions")
+    try:
+        names = [x for x in os.listdir(d) if x.endswith(".json")]
+    except OSError:
+        return "", None
+    by_dir = legacy_cwd(t) and not is_inplace(t)       # 旧任务独占一个 worktree，在里面开的会话都算
+    state = ""
+    for x in names:
+        try:
+            with open(os.path.join(d, x), encoding="utf-8") as f:
+                s = json.load(f)
+            if s.get("sessionId") != sid and not (by_dir and s.get("cwd") and same_path(s["cwd"], claude_cwd_of(t))):
+                continue
+            if not s.get("status") or str(s.get("entrypoint") or "").startswith("sdk"):
+                continue
+            if not _pid_matches(s.get("pid"), s.get("procStart")):
+                continue
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue
+        if s["status"] == "idle":
+            state = "idle"
+        elif s.get("statusUpdatedAt") is None or s.get("statusUpdatedAt") != t.get("desktop_ack"):
+            return "busy", s.get("statusUpdatedAt")
+    return state, None
 
 
 def _finished_ts(t):
@@ -1836,27 +1950,58 @@ def _finished_ts(t):
         return 0
 
 
-DESKTOP_QUIET_SECS = 120
+def _round_ts(t):
+    """最近一轮引擎执行的开跑时间；旧数据没有就用结束时间"""
+    return float(t.get("round_ts") or _finished_ts(t))
+
+
+DESKTOP_QUIET_SECS = 120        # 桌面端会话空闲这么久，才认为这次续接做完了
+DESKTOP_UNUSED_SECS = 600       # 打开了桌面端却一直没说话也没改东西：回到原来的状态（之后再动手会重新识别）
+
+
+def enter_desktop(t, why):
+    """待审 / 出错的任务转成「桌面处理中」：续接期间不能审批，做完重写结论后再进待审"""
+    with lock:
+        if t.get("status") not in ("review", "error"):
+            return False
+        t.update(desktop_from=t["status"], status="desktop", desktop_ts=time.time(), desktop_at=now())
+        t.pop("wt_pending", None)
+        save()
+    ledger(t["id"], "desktop_start", True, why)
+    return True
+
+
+def leave_desktop(t, why):
+    """续接没有产生新内容（或没法重新总结）：回到续接前的状态，把续接期间攒下的更新接着处理"""
+    with lock:
+        if t.get("status") != "desktop":
+            return
+        t["status"] = t.pop("desktop_from", None) or "review"
+        (t.get("meta") or {}).pop("res_pending", None)      # 美术库的新提交交给 res_follow 重新发现
+        pend = t["status"] == "review" and t.get("pending_updates") and S["settings"]["follow_updates"]
+        save()
+    ledger(t["id"], "desktop_end", True, why)
+    if pend:
+        threading.Thread(target=flush_updates, args=(t["id"],), daemon=True).start()
 
 
 def watch_worktree(t):
-    """待审任务的工作树被改动过（桌面端续接 / 手动改）→ 全自动闭环：
-    等工作树静置 + 桌面端会话也静默一阵（认为续接做完了）→ 刷新改动 → 让 Claude 在原会话里核对并重写结论
-    → 跑完回到待审 → 钉钉审批卡片自动重发（旧卡作废）。整个过程不需要手动点任何按钮。
+    """跟踪桌面端续接，全自动闭环，不需要手动点任何按钮：
+    待审 → 发现桌面端会话在忙 / 有新对话（或任务改动变了）→ 桌面处理中 → 会话空闲一阵、确认做完了
+    → 刷新改动，让 Claude 在原会话里核对并重写结论（执行中）→ 回到待审 → 钉钉审批卡片重发（旧卡作废）。
     由 cardapprove.sync_loop 每 15 秒调一次。"""
-    if t.get("status") != "review" or not wt_alive(t):
+    st = t.get("status")
+    if st == "desktop":
+        return _watch_desktop(t)
+    if st not in ("review", "error") or not wt_alive(t):
         return False
-    # 桌面端续接过但没改文件（只是对话 / 讨论 / 排查）：会话记录在本轮结束后又被写入、且静默够久 → 也要重写结论
-    lw = _desktop_last_write(t)
-    if (lw > _finished_ts(t) + 30 and int(lw) != t.get("synced_mtime")
-            and time.time() - lw >= DESKTOP_QUIET_SECS):
-        t["synced_mtime"] = int(lw)
-        t.pop("wt_pending", None)
-        ledger(t["id"], "desktop_activity", True, "检测到桌面端续接对话已结束，自动核对并重写结论，完成后重发钉钉审批卡片")
-        ok, msg = resummarize(t["id"])
-        if not ok:
-            ledger(t["id"], "wt_resummarize", False, msg)
-        return True
+    if _desktop_session(t)[0] == "busy":
+        return enter_desktop(t, "检测到桌面端正在续接这个会话")
+    if st == "error":
+        return False
+    talk = _desktop_talk_ts(t)
+    if talk and int(talk) != t.get("desktop_synced"):
+        return enter_desktop(t, "检测到桌面端有新的对话")
     sig = _wt_sig(t)
     if sig is None:
         return False
@@ -1873,10 +2018,8 @@ def watch_worktree(t):
     if t.get("wt_pending") != sig:        # 还在变：等下一轮
         t["wt_pending"] = sig
         return False
-    if _desktop_idle_secs(t) < DESKTOP_QUIET_SECS:    # 工作树不动了，但桌面端对话还在继续：再等
-        return False
     t.pop("wt_pending", None)
-    ledger(t["id"], "wt_changed", True, "检测到工作树有新改动（桌面端续改？），自动核对并重写结论，完成后重发钉钉审批卡片")
+    ledger(t["id"], "wt_changed", True, "检测到工作树有新改动（手动改的？），自动核对并重写结论，完成后重发钉钉审批卡片")
     ok, msg = resummarize(t["id"])
     if not ok:
         ledger(t["id"], "wt_resummarize", False, msg)
@@ -1884,12 +2027,64 @@ def watch_worktree(t):
     return True
 
 
+def _desktop_work(t):
+    """这次续接有没有产生新内容（新对话或新改动），返回 (有没有, 最近一条对话的时间戳)"""
+    talk = _desktop_talk_ts(t)
+    if talk and int(talk) != t.get("desktop_synced"):
+        return True, talk
+    sig = _wt_sig(t)
+    return bool(sig and t.get("wt_sig") and sig != t["wt_sig"]), talk
+
+
+def _watch_desktop(t):
+    if not wt_alive(t):
+        leave_desktop(t, "任务分支 / 工作树已经不在了，没法重新核对，请看一下是不是已经手动处理完")
+        return True
+    if _desktop_session(t)[0] == "busy":
+        t["desktop_busy_ts"] = time.time()
+        return False
+    work, talk = _desktop_work(t)
+    idle = time.time() - max(talk, t.get("desktop_ts") or 0, t.get("desktop_busy_ts") or 0)
+    if work and idle >= DESKTOP_QUIET_SECS:
+        ledger(t["id"], "desktop_activity", True, "桌面端续接已结束，自动核对并重写结论，完成后重新进入待审")
+        _finish_desktop(t, talk)
+        return True
+    if not work and idle >= DESKTOP_UNUSED_SECS:
+        leave_desktop(t, "打开桌面端后没有新的对话和改动，结论不变")
+        return True
+    return False
+
+
+def _finish_desktop(t, talk):
+    t["desktop_synced"] = int(talk)       # 万一重新总结没跑起来，别拿同一段对话反复触发
+    ok, msg = resummarize(t["id"])
+    if not ok:
+        ledger(t["id"], "wt_resummarize", False, msg)
+        leave_desktop(t, "没能重新总结，先按已同步的改动回到待审")
+    return ok, msg
+
+
+def takeover_done(tid):
+    """手动告诉系统桌面端续接做完了，不等空闲判断"""
+    t = S["tasks"].get(tid)
+    if not t or t["status"] != "desktop":
+        return False, "这个任务现在不在桌面处理中"
+    t["desktop_ack"] = _desktop_session(t)[1]        # 会话还显示在忙（比如挂着后台命令）也以你说的为准
+    work, talk = _desktop_work(t)
+    if not work:
+        leave_desktop(t, "手动结束续接，没有新的对话和改动")
+        return True, "桌面端没有新的对话和改动，已回到续接前的状态"
+    ledger(tid, "desktop_activity", True, "手动结束续接，核对并重写结论")
+    ok, msg = _finish_desktop(t, talk)
+    return ok, "正在核对改动、重写结论，完成后回到待审核" if ok else msg
+
+
 def refresh_changes(tid):
     """桌面端续接 / 手动改过 worktree 后，重新读取改动（不提交、不动状态）：
     更新 diff 补丁、统计、提交列表、涉及文件与仓库校验。工作区里没提交的改动也算进 diff，
     「通过并执行」前会自动补提交。"""
     t = S["tasks"].get(tid)
-    if not t or t["status"] not in ("review", "error", "done"):
+    if not t or t["status"] not in ("review", "error", "done", "desktop"):
         return False, "当前状态不需要刷新"
     wt = t.get("worktree")
     if not wt_alive(t) or not t.get("base_sha"):
@@ -1940,7 +2135,7 @@ def resummarize(tid):
     return feedback(tid, "用户刚在桌面端接着这个会话继续处理过（对话已在上文，可能还改了工作树）。请结合桌面端的讨论结论，"
                          + scope +
                          "确认无误后，按原规则重写最终结论（要体现桌面端讨论后的最新结论和取舍），"
-                         "最后同样以 ```json 结论块结尾。", raw=True, label="桌面续改后重新总结")
+                         "最后同样以 ```json 结论块结尾。", raw=True, label="桌面续改后重新总结", from_desktop=True)
 
 
 def redo(tid, text):
@@ -2319,6 +2514,11 @@ def merge_task_branch(repo, branch, message):
 def apply(tid, actions, reply_text=None, jira_text=None, auto=False, via="panel"):
     """按顺序执行 merge → push → jira → reply；任一步失败即停止。
     auto=True：按预先授权执行，只做 L1 的动作；否则是本人批准，via 记从哪里批的（card / panel）"""
+    t0 = S["tasks"].get(tid)
+    if t0 and t0.get("status") == "review" and _desktop_session(t0)[0] == "busy":
+        enter_desktop(t0, "点通过时桌面端正在续接这个会话")       # 巡检还没轮到：不能把改到一半的东西合并掉
+    if t0 and t0.get("status") == "desktop":
+        return False, "桌面端正在续接这个任务，什么都没有执行；做完后会重新进入待审核"
     with lock:
         t = S["tasks"].get(tid)
         if not t or t["status"] not in ("review",):
@@ -2531,20 +2731,25 @@ def stop_all():
 
 
 def takeover(tid):
+    """在桌面版打开任务的会话接着做；待审 / 出错的任务同时转成「桌面处理中」"""
     t = S["tasks"].get(tid) or {}
     if not t.get("session_id"):
         return False, "这个任务还没有会话"
     ok = agent.open_desktop("claude://resume?" + urllib.parse.urlencode({"session": t["session_id"]}))
     ledger(tid, "takeover", ok)
-    if ok:
-        with lock:
-            t["takeover_at"] = now()
-            save()
     if not ok:
         return False, "打开失败：请确认已安装桌面版 Claude"
-    wt = t.get("worktree") or ""
-    tail = f"；工作树：{wt}（分支 {t.get('branch')}），续接改完后这里会自动核对改动、重写结论并重发钉钉审批卡片，你只需审批" if wt and os.path.isdir(wt) else ""
-    return True, "已在桌面版打开会话" + tail
+    with lock:
+        t["takeover_at"] = now()
+        if t["status"] == "desktop":
+            t["desktop_ts"] = time.time()
+        save()
+    if t["status"] in ("review", "error") and wt_alive(t):
+        enter_desktop(t, "点了「桌面端续接」")
+    if t["status"] != "desktop":
+        return True, "已在桌面版打开会话"
+    return True, (f"已在桌面版打开会话，任务转为「桌面处理中」；工作树：{t.get('worktree')}（分支 {t.get('branch')}）。"
+                  "做完后会自动核对改动、重写结论，再回到待审核")
 
 
 def diff_text(tid):
@@ -2565,12 +2770,15 @@ def diff_text(tid):
 # ---------- 调度 ----------
 
 def pick_next():
-    """下一个能开工的排队任务（最早派的优先）。主仓库被别的任务占着的先跳过，原因记在 wait_reason 上给页面看。"""
+    """下一个能开工的排队任务（最早派的优先）。同项目有任务在做、或主仓库被占着的先跳过，原因记在 wait_reason 上给页面看。"""
     with lock:
         queued = sorted((t for t in S["tasks"].values() if t["status"] == "queued"), key=lambda t: t["created_ts"])
-    pick = None
+    ready = []          # 各项目排在最前面、现在就能开工的
     for q in queued:
         why = wait_reason(q)
+        first = next((r for r in ready if same_project(r, q)), None) if not why else None
+        if first:
+            why = f"同项目排在「{first['title'][:30]}」后面，依次处理"
         if (q.get("wait_reason") or "") != why:
             with lock:
                 if why:
@@ -2578,9 +2786,9 @@ def pick_next():
                 else:
                     q.pop("wait_reason", None)
                 save()
-        if not why and pick is None:
-            pick = q
-    return pick
+        if not why:
+            ready.append(q)
+    return ready[0] if ready else None
 
 
 def scheduler_loop():
@@ -2590,10 +2798,8 @@ def scheduler_loop():
             st = S["settings"]
             if st["paused"]:
                 continue
-            with lock:
-                running = sum(1 for t in S["tasks"].values() if t["status"] == "running")
-            nxt = pick_next()
-            if not nxt or running >= st["max_parallel"]:
+            nxt = pick_next()          # 不同项目可以同时跑，不设总数上限；同项目由 pick_next 保证依次来
+            if not nxt:
                 continue
             if st["daily_budget"] and today_cost() >= st["daily_budget"]:
                 continue
@@ -2867,7 +3073,7 @@ def jira_reassigned_to(key):
 def check_reassigned():
     """进行中的 Jira 任务被改派给别人：还没开始 / 执行中的停掉；已经做完在待审的保留 worktree，只提醒一次由你决定"""
     for t in list(S["tasks"].values()):
-        if t["source"] != "jira" or t["status"] not in ("awaiting", "queued", "running", "review") or t.get("applied"):
+        if t["source"] != "jira" or t["status"] not in ("awaiting", "queued", "running", "desktop", "review") or t.get("applied"):
             continue
         if HOOKS["jira_assigned"](t["ref"]):
             t.pop("reassigned_to", None)      # 又回到我名下：之后再被改派要重新提醒
@@ -2880,11 +3086,11 @@ def check_reassigned():
         who = jira_reassigned_to(t["ref"])
         if not who:
             continue
-        if t["status"] == "review":
+        if t["status"] in ("review", "desktop"):
             with lock:
                 t["reassigned_to"] = who
                 save()
-            ledger(t["id"], "not_mine", True, f"{t['ref']} 已改派给 {who}；任务已在待审，改动保留，由你决定通过还是放弃")
+            ledger(t["id"], "not_mine", True, f"{t['ref']} 已改派给 {who}；任务已做出改动，都保留着，由你决定通过还是放弃")
             agent.notify("Claude - 工单已改派", t["title"][:40], f"已改派给 {who}，待审的改动还留着，请决定通过还是放弃",
                          f"Claude 请确认：{t['ref']} 已改派给别人，待审的改动请你决定怎么处理")
             continue
@@ -2916,7 +3122,7 @@ def track_updates(groups):
             status = t["status"]
             if status in ("queued", "awaiting", "diagnosing"):      # 还没开工：并进上下文，开工时 Claude 才看得到
                 t["context"] = (t.get("context") or "") + "\n\n派活后群里又有追加消息，以最新为准：\n" + lines
-            elif status == "running" or (status == "review" and not t.get("applied")):
+            elif status in ("running", "desktop") or (status == "review" and not t.get("applied")):
                 t.setdefault("pending_updates", []).extend(msgs)
             save()
         ledger(t["id"], "req_update", True, f"需求有 {len(msgs)} 条追加消息（{status}）")

@@ -122,6 +122,10 @@ function summarizePendingFromData(payload) {
     if (!isMyProj(t.project)) continue;
     if (t.status === 'awaiting' || t.status === 'review' || t.status === 'error') decide++;
   }
+  const desk = (d.desk && Array.isArray(d.desk.items)) ? d.desk.items : [];
+  for (const i of desk) {
+    if (i.status === 'confirm' && isMyProj(i.project)) decide++;
+  }
   const reopens = (d.reopens && Array.isArray(d.reopens.items)) ? d.reopens.items : [];
   for (const r of reopens) {
     if (r.state === 'pending' && isMyProj(r.project)) decide++;

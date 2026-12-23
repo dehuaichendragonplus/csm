@@ -251,6 +251,7 @@ test('assistant-host: summarizePendingFromData 按待办总览口径统计并区
         { project: 'RoomMatch2', status: 'done' }
       ]
     },
+    desk: { items: [{ project: 'MergeX11', status: 'confirm' }, { project: 'MergeX11', status: 'working' }, { project: 'OtherProj', status: 'confirm' }] },
     reopens: { items: [{ project: 'RoomMatch2', state: 'pending' }, { project: 'RoomMatch2', state: 'done' }] },
     feeds: { uploads: [{ project: 'RoomMatch2', collision: true }, { project: 'OtherProj', collision: true }] },
     promises: { open: [{ due: soon }, { due: later }] },
@@ -276,15 +277,15 @@ test('assistant-host: summarizePendingFromData 按待办总览口径统计并区
     mine: { req: ['m1'] }
   });
   assert.strictEqual(mineOnly.reqs, 1);
-  // decide = awaiting(1) + review(1) + reopen(1) + collision(1) + soon promise(1) + overdue wait(1) = 6
-  assert.strictEqual(s.decide, 6);
+  // decide = awaiting(1) + review(1) + reopen(1) + collision(1) + soon promise(1) + overdue wait(1) + 桌面待确认(1) = 7
+  assert.strictEqual(s.decide, 7);
   // reqs grouped by req_root = 1 (r1)
   assert.strictEqual(s.reqs, 1);
   assert.strictEqual(s.buildFailures, 1);
   assert.strictEqual(s.jiraMine, 1);
   assert.strictEqual(s.urgent, true);
-  assert.strictEqual(s.total, 8);   // 待决定 6 + 新需求 1 + Jira 1
-  assert.ok(s.summary.includes('6 项待决定'));
+  assert.strictEqual(s.total, 9);   // 待决定 7 + 新需求 1 + Jira 1
+  assert.ok(s.summary.includes('7 项待决定'));
 
   const calm = summarizePendingFromData({
     my_projects: ['RoomMatch2'],

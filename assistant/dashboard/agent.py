@@ -363,7 +363,7 @@ AI 提炼：{a.get('title') or ''}
 """
 
 
-def handle_in_terminal(lead, thread, project, cwd, me):
+def handle_in_terminal(lead, thread, project, cwd, me, tag=""):
     """在桌面版 Claude 的 Code 标签页新建会话草稿：预填需求上下文（含已有的深度分析结果）和项目目录，
     由用户确认后自己点发送。深链不支持自动发送。"""
     d = os.path.join(DATA_DIR, "handle_prompts")
@@ -374,14 +374,14 @@ def handle_in_terminal(lead, thread, project, cwd, me):
         f.write(prompt)
     if len(prompt) > DESKTOP_PROMPT_MAX:
         prompt = f"需求上下文太长，已写入文件：{pf}\n请先完整读取这个文件，再按里面的要求处理。"
-    q = {"q": prompt}
+    q = {"q": prompt + tag}
     if cwd and os.path.isdir(cwd):
         q["folder"] = cwd
     return open_desktop("claude://code/new?" + urllib.parse.urlencode(q, quote_via=urllib.parse.quote))
 
 
 
-def handle_jira(issue, project, cwd, me):
+def handle_jira(issue, project, cwd, me, tag=""):
     """Jira 工单一键交给桌面版 Claude：新建会话草稿，预填工单链接与上下文、定位到项目目录，用户点发送开始。
     提示词里带工单链接，桌面版会按全局规则走 jira-dev 流程（拉单、分诊、修复、评论、流转）。"""
     prompt = f"""请处理这个 Jira 工单：{issue.get('url')}
@@ -395,7 +395,7 @@ def handle_jira(issue, project, cwd, me):
 项目：{project or '未识别'}
 代码目录：{cwd}
 """
-    q = {"q": prompt[:DESKTOP_PROMPT_MAX]}
+    q = {"q": prompt[:DESKTOP_PROMPT_MAX] + tag}
     if cwd and os.path.isdir(cwd):
         q["folder"] = cwd
     return open_desktop("claude://code/new?" + urllib.parse.urlencode(q, quote_via=urllib.parse.quote))

@@ -450,6 +450,9 @@ def handle(ev):
         else:
             autorun.ledger(t["id"], "card_click", False, f"点的是旧卡片（{LABELS.get(op, op)}），没有执行")
         return
+    if t["status"] == "desktop" and ctx.get("nonce") == c.get("nonce") and not c.get("used"):
+        update(t, picked(op) + DESKTOP_NOTE, finish=False)      # 卡片没过期：桌面端没产生新内容的话还能接着用
+        return
     if ctx.get("nonce") != c.get("nonce") or c.get("round") != round_key(t) or t["status"] != "review":
         if c.get("used"):
             return            # 已处理过：卡片上已经标了选中的按钮
@@ -467,7 +470,7 @@ def handle(ev):
             acts = [a for a in acts if a != "reply"]
         update(t, picked(op) + "\n⏳ 正在执行：" + ("、".join(autorun.ACTION_NAMES[a] for a in acts) or "结束任务"), finish=False, pick=op)
         ok, msg = autorun.apply(t["id"], {a: True for a in acts}, via="card")
-        retry = not ok and t["status"] == "review"
+        retry = not ok and t["status"] in ("review", "desktop")
         if retry:
             c["used"] = False         # 执行失败、任务仍待审：恢复按钮，允许在同一张卡片上再点
             msg += "（已执行的步骤不会重复，处理好后可以再点「通过」，或去电脑面板）"
@@ -519,16 +522,38 @@ def _watch_err(p):
             state["listener"] = "已就绪"
 
 
+DESKTOP_NOTE = "\n🖥 桌面端正在续接这个任务，现在不能审批；做完后会重新发审批卡片"
+
+
+def note_desktop(t):
+    """续接开始时在当前卡片上标一句，没产生新内容就结束时再改回可以审批"""
+    c = t.get("card") or {}
+    if not c.get("biz") or c.get("used"):
+        return
+    if t["status"] == "desktop" and c.get("desktop_note") != t.get("desktop_ts"):
+        c["desktop_note"] = t.get("desktop_ts")
+        update(t, DESKTOP_NOTE.strip(), finish=False)
+    elif t["status"] == "review" and c.get("desktop_note") and c.get("round") == round_key(t):
+        c.pop("desktop_note")
+        update(t, "桌面端没有新的改动，可以继续在这张卡片上审批", finish=False)
+
+
 def sync_once():
-    """巡检一遍：待审任务没有本轮卡片的补发，开工确认卡片没发出去的重发。每个任务各自兜错，一个出问题不挡住别的。"""
+    """巡检一遍：跟踪桌面端续接，待审任务没有本轮卡片的补发，开工确认卡片没发出去的重发。
+    每个任务各自兜错，一个出问题不挡住别的。"""
+    for t in list(autorun.S["tasks"].values()):
+        if t["status"] in ("review", "error", "desktop"):
+            try:
+                autorun.watch_worktree(t)       # 任务状态靠它推进，关掉钉钉审批卡片时也要跑
+            except Exception as ex:
+                autorun.ledger(t["id"], "wt_watch", False, repr(ex)[:200])
     if not autorun.S["settings"].get("card_approve", True):
         return
     for t in list(autorun.S["tasks"].values()):
-        if t["status"] == "review":
-            try:
-                autorun.watch_worktree(t)       # 桌面端续改过 → 同步改动并让下面的判断重发卡片
-            except Exception as ex:
-                autorun.ledger(t["id"], "wt_watch", False, repr(ex)[:200])
+        try:
+            note_desktop(t)
+        except Exception as ex:
+            autorun.ledger(t["id"], "card_note", False, repr(ex)[:200])
         c = t.get("card") or {}
         if t["status"] == "review" and c.get("round") != round_key(t) and _due(c):
             try:
