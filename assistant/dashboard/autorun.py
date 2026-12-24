@@ -2698,7 +2698,33 @@ def reject(tid, reason=""):
     return True, "已放弃，worktree 和分支已删除"
 
 
-def cancel(tid):
+def keep_unmerged(t):
+    """收尾会删任务分支：分支上有还没进任何其他分支的提交时，先另存一个 claude/keep-<任务号> 分支。
+    返回 (能不能放心收尾, 说明)。"""
+    repo, br, wt = t.get("repo"), t.get("branch"), t.get("worktree")
+    if not branch_exists(repo, br):
+        return True, ""
+    if not is_inplace(t) and wt and os.path.isdir(wt) and not same_path(wt, repo):
+        ok, out = git(["status", "--porcelain"], wt)
+        if not ok or any(ln.strip() and not ln[3:].startswith(JUNK) for ln in out.splitlines()):
+            return False, f"worktree 里还有没提交的改动，原样留着：{wt}"
+    ok, sha = git(["rev-parse", f"refs/heads/{br}"], repo)
+    if not ok:
+        return False, f"读不到任务分支 {br}，没有清理"
+    sha = sha.strip()
+    ok, refs = git(["for-each-ref", "--contains", sha, "--format=%(refname)", "refs/heads", "refs/remotes"], repo)
+    if ok and any(r.strip() and r.strip() != f"refs/heads/{br}" for r in refs.splitlines()):
+        return True, ""
+    keep = f"claude/keep-{t['id']}"
+    ok, out = git(["branch", "-f", keep, sha], repo)
+    if not ok:
+        return False, f"备份任务分支失败，{br} 原样留着：{out[-200:]}"
+    t["kept_branch"] = keep
+    return True, f"没合并的提交已留在分支 {keep}"
+
+
+def cancel(tid, keep=False):
+    """停止并清理任务。keep：不是用户点的放弃（工单已在别处解决），没合并的提交另存分支，没提交的改动留在原地"""
     with lock:
         t = S["tasks"].get(tid)
         if not t:
@@ -2714,8 +2740,11 @@ def cancel(tid):
                 p.wait(timeout=10)      # 等 Claude 真的停下来再收拾主仓库，免得它还在写文件
             except Exception:
                 pass
-    note = cleanup_worktree(t, discard=True)
-    ledger(tid, "cancel", True, f"从 {prev} 停止")
+    safe, kept = keep_unmerged(t) if keep else (True, "")
+    note = "；".join(x for x in (kept, cleanup_worktree(t, discard=not keep) if safe else "") if isinstance(x, str) and x)
+    with lock:
+        save()
+    ledger(tid, "cancel", True, f"从 {prev} 停止" + (f"；{note}" if keep and note else ""))
     return True, "已停止并清理" + (f"；{note}" if isinstance(note, str) and note else "")
 
 
@@ -3051,6 +3080,56 @@ _reassign_checked = {}     # task id -> 上次直接查经办人的时间
 REASSIGN_RECHECK_SECS = 600
 
 
+def jira_done_status(key):
+    """直接查工单状态：已解决 / QA Review / 已关闭时返回状态名，否则（含查询失败）返回空串"""
+    try:
+        name = _jira_status_name(jira_call("GET", f"/rest/api/2/issue/{key}?fields=status"))
+        return name if name.strip().lower() in JIRA_DONE_STATUSES else ""
+    except Exception:
+        return ""
+
+
+def _repo_session_busy(repo):
+    """有没有桌面版 / 终端会话正在这份仓库里干活（不限于任务自己的会话）"""
+    d = os.path.join(os.path.expanduser("~"), ".claude", "sessions")
+    try:
+        names = [x for x in os.listdir(d) if x.endswith(".json")]
+    except OSError:
+        return False
+    root = os.path.realpath(repo)
+    for x in names:
+        try:
+            with open(os.path.join(d, x), encoding="utf-8") as f:
+                s = json.load(f)
+            cwd = os.path.realpath(s.get("cwd") or "/")
+            if (cwd == root or cwd.startswith(root + os.sep)) and s.get("status") not in (None, "", "idle") \
+                    and not str(s.get("entrypoint") or "").startswith("sdk") and _pid_matches(s.get("pid"), s.get("procStart")):
+                return True
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue
+    return False
+
+
+def close_resolved(t, status):
+    """工单已在别处（桌面端、别的 AI、同事）解决：任务不用再做也不用再审，直接关掉。
+    会话还在忙、或关掉会切走别人正在用的主仓库分支时先不动，返回 False 等下次再查。"""
+    if t["status"] != "running":
+        if _desktop_session(t)[0] == "busy":
+            return False
+        if is_inplace(t) and cur_branch(t["repo"]) == t.get("branch") and _repo_session_busy(t["repo"]):
+            return False
+    prev = STATUS_CN.get(t["status"], t["status"])
+    with lock:
+        t["error"] = f"{t['ref']} 在 Jira 上已是「{status}」，自动关闭（原状态：{prev}）"
+        t["resolved_elsewhere"] = status
+        save()
+    _, msg = cancel(t["id"], keep=True)
+    ledger(t["id"], "jira_resolved", True, f"{t['error']}；{msg}")
+    if t.get("kept_branch") or t.get("cleanup_error"):
+        agent.notify("Claude - 工单已解决，任务已关闭", t["title"][:40], msg[:160], None)
+    return True
+
+
 def jira_reassigned_to(key):
     """直接查工单当前经办人：明确是别人时返回对方名字，否则返回 ""。
     查询失败、未分配、经办人就是我，都不算改派——「我的未解决」列表里查不到这张单，可能只是它被解决了、
@@ -3071,18 +3150,27 @@ def jira_reassigned_to(key):
 
 
 def check_reassigned():
-    """进行中的 Jira 任务被改派给别人：还没开始 / 执行中的停掉；已经做完在待审的保留 worktree，只提醒一次由你决定"""
+    """没做完的 Jira 任务，工单已不在「我的未解决」里：
+    - 已在别处解决（解决后经办人常会自动变成提单人，所以先看状态再看改派）：不管排队、待审还是出错，都关掉；
+    - 改派给别人：还没开始 / 执行中的停掉；已经做完在待审的保留 worktree，只提醒一次由你决定"""
     for t in list(S["tasks"].values()):
-        if t["source"] != "jira" or t["status"] not in ("awaiting", "queued", "running", "desktop", "review") or t.get("applied"):
+        if t["source"] != "jira" or t["status"] not in ("awaiting", "queued", "running", "desktop", "review", "error"):
+            continue
+        if (t.get("applied") or {}).get("jira"):      # 引擎自己流转的，后面的动作照常走完
             continue
         if HOOKS["jira_assigned"](t["ref"]):
             t.pop("reassigned_to", None)      # 又回到我名下：之后再被改派要重新提醒
             continue
-        if t.get("reassigned_to"):
-            continue
         if time.time() - _reassign_checked.get(t["id"], 0) < REASSIGN_RECHECK_SECS:
             continue
         _reassign_checked[t["id"]] = time.time()
+        done = jira_done_status(t["ref"])
+        if done:
+            if not close_resolved(t, done):
+                _reassign_checked.pop(t["id"], None)      # 等会话空闲，下一轮就再看
+            continue
+        if t["status"] == "error" or t.get("applied") or t.get("reassigned_to"):
+            continue
         who = jira_reassigned_to(t["ref"])
         if not who:
             continue

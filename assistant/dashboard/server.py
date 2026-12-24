@@ -603,6 +603,12 @@ def filter_active_fresh_jira(items):
     return [i for i in (items or []) if (i.get("status") or "").strip().lower() not in JIRA_CLOSED_STATUSES]
 
 
+def drop_done_mine(items, total):
+    """「我的 Jira」只留还要我做的：已解决 / QA Review（审查中）但没填解决结果的单，仍会被「未解决」查出来，这里去掉"""
+    left = [i for i in items if (i.get("status") or "").strip().lower() not in autorun.JIRA_DONE_STATUSES]
+    return left, total - (len(items) - len(left))
+
+
 JIRA_NOTICE_TICK = 10
 _jira_notice = {"offset": None}
 
@@ -622,6 +628,7 @@ def jira_loop():
                                        "AND updated >= -30d ORDER BY updated DESC")
             fresh, fresh_total = jira_search(f'project in ({",".join(keys)}) AND created >= -3d ORDER BY created DESC', n=40) \
                 if keys else ([], 0)
+            mine, mine_total = drop_done_mine(mine, mine_total)
             mine_e = enrich_jira_items(mine)
             qa_e = enrich_jira_items(qa)
             fresh_e = enrich_jira_items(fresh)

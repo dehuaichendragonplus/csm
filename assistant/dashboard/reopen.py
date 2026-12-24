@@ -104,7 +104,7 @@ def prev_block(p):
     if not p:
         return ""
     fin = p.get("final") or {}
-    _, patch = autorun.git(["log", "-p", "--no-merges", "-n", "5", p["branch"]], p["repo"]) if p.get("branch") else (False, "")
+    _, patch = autorun.git(["log", "-p", "--no-merges", "-n", "5", p.get("kept_branch") or p["branch"]], p["repo"]) if p.get("branch") else (False, "")
     return ("\n上次自主任务（" + p["id"] + "）的处理：\n"
             f"- 结论：{fin.get('summary') or ''}\n- 改动点：" + "；".join(fin.get("changes") or []) + "\n"
             f"- 提交：\n{(p.get('commits') or '').strip()[:800]}\n"
