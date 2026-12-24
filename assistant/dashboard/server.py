@@ -1006,6 +1006,10 @@ class Handler(BaseHTTPRequestHandler):
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             ok, res = promise_detail((qs.get("id") or [""])[0])
             return self.send(200 if ok else 404, json.dumps(res, ensure_ascii=False))
+        if path_only == "/api/req/detail":
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            ok, res = req_detail((qs.get("id") or [""])[0])
+            return self.send(200 if ok else 404, json.dumps(res, ensure_ascii=False))
         if path_only == "/api/workprofile":
             return self.send(200, json.dumps(workprofile_payload(), ensure_ascii=False))
         if path_only == "/api/learning":
@@ -1598,6 +1602,34 @@ def me_jira():
     return _me_jira["names"]
 
 
+def message_context(conv, mid, when, sender, text, quoted=""):
+    """某条消息所在会话的对话（往前 24 小时到现在，按时间排好），返回 (消息列表, 这条消息的下标)"""
+    when = when[:19]
+    since = (datetime.strptime(when, "%Y-%m-%d %H:%M:%S") - timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
+    msgs, seen = [], set()
+    for m in chat_transcript(conv, since, 10 ** 6)[0] if conv else []:
+        if m["message_id"] not in seen:
+            seen.add(m["message_id"])
+            msgs.append(m)
+    msgs.sort(key=lambda m: m["when"])
+    idx = next((n for n, m in enumerate(msgs) if m["message_id"] == mid), None)
+    if idx is None:          # 原消息已被日志轮换掉：用当时存下的正文补上
+        idx = sum(1 for m in msgs if m["when"] < when)
+        msgs.insert(idx, {"when": when, "sender": sender, "message_id": mid,
+                          "content": clean_req_content(text) + (f"\n[引用] {quoted}" if quoted else ""),
+                          "attachments": media.extract_media(text)})
+    return msgs, idx
+
+
+def talk_rows(msgs, cur):
+    """对话整理成前端展示用：正文和引用拆开，标出当前这条"""
+    out = []
+    for m in msgs:
+        main, _, q = m["content"].partition("[引用]")
+        out.append({**m, "content": main.strip(), "quoted": q.strip(), "current": m is cur})
+    return out
+
+
 def promise_detail(pid, before=8, after=30):
     """承诺 / 等待事项的详情：原消息、同会话前后的对话、附件、催办记录"""
     with promises.lock:
@@ -1612,27 +1644,25 @@ def promise_detail(pid, before=8, after=30):
     if not it["conv"]:       # 手动记的，没有对应的钉钉消息
         return True, {"ok": True, "item": it, "messages": [], "omitted": 0, "source_text": text if text != it["what"] else ""}
 
-    when = it["when"][:19]
-    since = (datetime.strptime(when, "%Y-%m-%d %H:%M:%S") - timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
-    msgs, seen = [], set()
-    for m in chat_transcript(it["conv"], since, 10 ** 6)[0]:
-        if m["message_id"] not in seen:
-            seen.add(m["message_id"])
-            msgs.append(m)
-    msgs.sort(key=lambda m: m["when"])
-    idx = next((n for n, m in enumerate(msgs) if m["message_id"] == it["mid"]), None)
-    if idx is None:          # 原消息已被日志轮换掉：用记事项时存下的正文补上
-        idx = sum(1 for m in msgs if m["when"] < when)
-        msgs.insert(idx, {"when": when, "sender": it["to"] if it["type"] == "their" else me_name(), "message_id": it["mid"],
-                          "content": clean_req_content(text) + (f"\n[引用] {quoted}" if quoted else ""),
-                          "attachments": media.extract_media(text)})
+    msgs, idx = message_context(it["conv"], it["mid"], it["when"], it["to"] if it["type"] == "their" else me_name(), text, quoted)
     pre, cur, post = msgs[max(0, idx - before):idx], msgs[idx], msgs[idx + 1:]
     omitted = max(0, len(post) - after)      # 等得越久越关心最近说了什么，所以略去的是中间靠前的
-    out = []
-    for m in pre + [cur] + post[omitted:]:
-        main, _, q = m["content"].partition("[引用]")
-        out.append({**m, "content": main.strip(), "quoted": q.strip(), "current": m is cur})
-    return True, {"ok": True, "item": it, "messages": out, "omitted": omitted}
+    return True, {"ok": True, "item": it, "messages": talk_rows(pre + [cur] + post[omitted:], cur), "omitted": omitted}
+
+
+def req_detail(mid, before=12, after=20):
+    """钉钉消息的详情：完整原文、同会话紧挨着的前后对话、附件、AI 的判断。用来看懂一句没头没尾的话到底在说什么"""
+    with lock:
+        r = next((x for x in data.get("requirements") or [] if x.get("message_id") == mid), None)
+        if not r:
+            return False, {"ok": False, "msg": "找不到这条消息，可能已超出保留时间"}
+        it = {k: r.get(k) for k in ("message_id", "conversation_id", "kind", "chat", "sender", "when", "project", "reason",
+                                    "handled", "show", "ask", "override", "ai")}
+        text, quoted = r.get("content") or "", r.get("quoted") or r.get("quoted_content") or ""
+    msgs, idx = message_context(it["conversation_id"], mid, it["when"], it["sender"], text, quoted)
+    cur, post = msgs[idx], msgs[idx + 1:]
+    return True, {"ok": True, "item": it, "messages": talk_rows(msgs[max(0, idx - before):idx + 1] + post[:after], cur),
+                  "omitted": 0, "later": max(0, len(post) - after)}
 
 
 def promise_api(op, body):

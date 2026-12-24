@@ -1341,7 +1341,8 @@ function renderOverview() {
   const askHtml = asks.length ? `<div class="row" style="background:rgba(245,158,11,.06)"><div class="row-main">
       <div class="row-title"><span class="tag amber">AI 拿不准 · 请你确认 ${asks.length}</span><span class="row-desc" style="margin:0">你的每次确认都会成为以后同类消息的判断先例</span></div>
       ${asks.slice(0, 5).map(r => `<div class="row-desc" style="display:flex;gap:6px;align-items:center;margin-top:6px">
-        <span style="flex:1;min-width:0">${r.project ? `<span class="tag">${esc(r.project)}</span>` : ''}${esc(r.chat)} · ${esc(r.sender)}：${esc((r.clean_content || '').slice(0, 70))}${(r.ai || {}).why ? ` <span class="mono" style="opacity:.7">（${esc(r.ai.why)}）</span>` : ''}</span>
+        <span style="flex:1;min-width:0;cursor:pointer" onclick="openReqDetail('${esc(r.message_id)}')">${r.project ? `<span class="tag">${esc(r.project)}</span>` : ''}${esc(r.chat)} · ${esc(r.sender)}：${esc((r.clean_content || '').slice(0, 70))}${(r.ai || {}).why ? ` <span class="mono" style="opacity:.7">（${esc(r.ai.why)}）</span>` : ''}</span>
+        <button class="btn sm" title="看完整消息、前后对话和 AI 的判断" onclick="openReqDetail('${esc(r.message_id)}')">详情</button>
         <button class="btn sm ok" onclick="overrideReq('${esc(r.message_id)}',true)">是我的</button>
         <button class="btn sm ghost" onclick="overrideReq('${esc(r.message_id)}',false)">不是</button></div>`).join("")}
     </div></div>` : "";
@@ -2095,7 +2096,61 @@ function previewMediaEl(el) {
   previewMedia(d.id, d.source, d.label, { message_id: d.mid, conversation_id: d.conv });
 }
 
+// 原消息 + 前后对话（承诺 / 等待事项和钉钉消息的详情共用）
+function talkHtml(r, conv, lead = 2) {
+  const attHtml = m => (m.attachments || []).map(a => {
+    const data = `data-id="${esc(a.id)}" data-source="${esc(a.source)}" data-label="${esc(a.label)}" data-mid="${esc(m.message_id || '')}" data-conv="${esc(conv || '')}"`;
+    const chip = `<button class="media-chip" ${data} onclick="previewMediaEl(this)">${a.kind === 'image' ? '🖼' : '📎'} ${esc(a.label)}</button>`;
+    // 原消息的图直接铺开；前后对话里的图点了才下载
+    return m.current && a.kind === "image"
+      ? `<img class="talk-img" alt="${esc(a.label)}" ${data} src="${esc(mediaUrl(a.id, a.source, a.label, { message_id: m.message_id, conversation_id: conv }))}" onclick="previewMediaEl(this)" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><div hidden class="row-meta">图片下载失败 ${chip}</div>`
+      : `<div class="media-strip" style="margin-top:4px">${chip}</div>`;
+  }).join("");
+  const msgs = r.messages || [];
+  const rows = msgs.map((m, i) => {
+    const gap = r.omitted && i > 0 && msgs[i - 1].current ? `<div class="empty-slim">……中间省略 ${r.omitted} 条……</div>` : "";
+    return `${gap}<div class="talk-msg ${m.current ? 'current' : ''}">
+      <div class="row-meta"><span style="color:var(--ink-2);font-weight:600">${esc(m.sender || '未知')}</span><span class="mono">${shortTime(m.when)}</span>${m.current ? '<span class="tag accent">原消息</span>' : ''}</div>
+      ${m.quoted ? `<div class="talk-quoted">${esc(m.quoted)}</div>` : ''}
+      ${m.content ? `<div class="talk-body">${esc(m.content)}</div>` : ''}${attHtml(m)}</div>`;
+  });
+  // 原消息要一打开就看得到：前文只露最近几条，更早的折叠
+  const early = Math.max(0, msgs.findIndex(m => m.current) - lead);
+  return (early ? `<details><summary class="row-meta" style="cursor:pointer;display:list-item;margin-left:16px">更早的对话（${early} 条）</summary><div class="talk" style="margin-top:6px">${rows.slice(0, early).join("")}</div></details>` : "") + rows.slice(early).join("")
+    + (r.later ? `<div class="empty-slim">……后面还有 ${r.later} 条……</div>` : "");
+}
+
 let _detailSeq = 0;
+async function openReqDetail(id) {
+  const seq = ++_detailSeq;
+  openModal("消息详情", `<div class="empty" id="pdLoading${seq}">正在加载原消息和对话…</div>`, "", "wide");
+  let r;
+  try { r = await api(`/api/req/detail?id=${encodeURIComponent(id)}`); } catch (e) { r = { ok: false, msg: e.message }; }
+  if (!$(`#pdLoading${seq}`)) return;      // 加载期间已经关掉或打开了别的弹窗
+  if (!r.ok || !r.item) {
+    $(`#pdLoading${seq}`).textContent = "加载失败：" + (r.msg || "未知错误");
+    return;
+  }
+  const it = r.item, ai = it.ai || {};
+  const verdict = it.override != null ? (it.override ? ["你已确认是你的", "green"] : ["你已确认不是", ""])
+    : it.ask ? ["AI 拿不准", "amber"] : it.show ? ["AI 判为你的需求", "accent"] : ["AI 判为非需求", ""];
+  const conf = typeof ai.confidence === "number" ? `，把握 ${Math.round(ai.confidence * 100)}%` : "";
+  const line = (label, html) => html ? `<div class="field"><label>${label}</label><div style="font-size:12.5px;line-height:1.6">${html}</div></div>` : "";
+  const body = `
+    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+      <span class="tag ${verdict[1]}">${verdict[0]}</span>${it.project ? `<span class="tag accent">${esc(it.project)}</span>` : ''}${it.handled ? '<span class="tag green">已处理</span>' : ''}
+    </div>
+    ${ai.title ? `<div style="font-size:15px;font-weight:650;line-height:1.45">${esc(ai.title)}</div>` : ''}
+    <div class="row-meta"><span>${esc(it.sender)}</span><span>${it.kind === 'all-direct' ? '单聊' : '群聊'}「${esc(it.chat)}」</span><span class="mono">${shortTime(it.when)}</span></div>
+    ${line("AI 判断", it.ai ? `${ai.is_req ? '倾向是你的需求' : '倾向不是你的需求'}${conf}${ai.why ? `。理由：${esc(ai.why)}` : ''}` : '')}
+    ${line("需求概述", esc(ai.summary || ''))}
+    ${line("待办", (ai.todo || []).map(x => `· ${esc(x)}`).join("<br>"))}
+    <div class="field"><label>原消息与前后对话</label><div class="talk">${talkHtml(r, it.conversation_id, 5)}</div></div>`;
+  const act = (cls, val, label) => `<button class="btn ${cls}" onclick="closeModal();overrideReq('${esc(it.message_id)}',${val})">${label}</button>`;
+  const foot = it.override == null && !it.handled && (it.ask || !it.show) ? (it.ask ? act('', false, '不是') : '') + act('ok', true, '是我的')
+    : `<button class="btn primary" onclick="closeModal()">关闭</button>`;
+  replaceModal(`消息详情 · ${it.sender}`, body, foot, "wide");
+}
 async function openPromiseDetail(id) {
   const seq = ++_detailSeq;
   openModal("事项详情", `<div class="empty" id="pdLoading${seq}">正在加载原消息和对话…</div>`, "", "wide");
@@ -2111,25 +2166,7 @@ async function openPromiseDetail(id) {
   const status = open ? (late ? ["已超时", "red"] : [it.status === "snoozed" ? "已推迟" : (isIn ? "等待中" : "进行中"), "amber"])
     : it.status === "done" ? [isIn ? "已收到" : "已完成", "green"] : ["不再跟踪", ""];
   const origin = !it.mid ? "手动记录" : !isIn ? "我在钉钉里答应的" : it.type === "their" ? "对方答应我的" : "我托对方办的";
-  const attHtml = m => (m.attachments || []).map(a => {
-    const data = `data-id="${esc(a.id)}" data-source="${esc(a.source)}" data-label="${esc(a.label)}" data-mid="${esc(m.message_id || '')}" data-conv="${esc(it.conv || '')}"`;
-    const chip = `<button class="media-chip" ${data} onclick="previewMediaEl(this)">${a.kind === 'image' ? '🖼' : '📎'} ${esc(a.label)}</button>`;
-    // 原消息的图直接铺开；前后对话里的图点了才下载
-    return m.current && a.kind === "image"
-      ? `<img class="talk-img" alt="${esc(a.label)}" ${data} src="${esc(mediaUrl(a.id, a.source, a.label, { message_id: m.message_id, conversation_id: it.conv }))}" onclick="previewMediaEl(this)" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><div hidden class="row-meta">图片下载失败 ${chip}</div>`
-      : `<div class="media-strip" style="margin-top:4px">${chip}</div>`;
-  }).join("");
-  const msgs = r.messages || [];
-  const rows = msgs.map((m, i) => {
-    const gap = r.omitted && i > 0 && msgs[i - 1].current ? `<div class="empty-slim">……中间省略 ${r.omitted} 条……</div>` : "";
-    return `${gap}<div class="talk-msg ${m.current ? 'current' : ''}">
-      <div class="row-meta"><span style="color:var(--ink-2);font-weight:600">${esc(m.sender || '未知')}</span><span class="mono">${shortTime(m.when)}</span>${m.current ? '<span class="tag accent">原消息</span>' : ''}</div>
-      ${m.quoted ? `<div class="talk-quoted">${esc(m.quoted)}</div>` : ''}
-      ${m.content ? `<div class="talk-body">${esc(m.content)}</div>` : ''}${attHtml(m)}</div>`;
-  });
-  // 原消息要一打开就看得到：前文只露最近两条，更早的折叠
-  const early = Math.max(0, msgs.findIndex(m => m.current) - 2);
-  const talk = (early ? `<details><summary class="row-meta" style="cursor:pointer;display:list-item;margin-left:16px">更早的对话（${early} 条）</summary><div class="talk" style="margin-top:6px">${rows.slice(0, early).join("")}</div></details>` : "") + rows.slice(early).join("");
+  const talk = talkHtml(r, it.conv);
   const NS = { sent: ["已送达", "green"], unknown: ["回执未知", "amber"], failed: ["发送失败", "red"] };
   const nudges = (it.nudges || []).map(n => {
     const [l, c] = NS[n.state] || [n.state || "", ""];
@@ -2653,7 +2690,7 @@ function openVetoDrawer() {
   openModal(`AI 判定非需求（${veto.length}）`, veto.slice(0, 30).map(r => `<div class="row"><div class="row-main">
     <div class="row-title"><span class="tag">${esc(r.chat)}</span><span>${esc(r.sender)}</span></div>
     <div class="row-desc">${esc((r.clean_content || '').slice(0, 120))}</div>
-  </div><div class="row-acts"><button class="btn sm ok" onclick="overrideReq('${esc(r.message_id)}',true);closeModal()">其实是需求</button></div></div>`).join("") || `<div class="empty">暂无被否决消息</div>`, "", "wide");
+  </div><div class="row-acts"><button class="btn sm" onclick="openReqDetail('${esc(r.message_id)}')">详情</button><button class="btn sm ok" onclick="overrideReq('${esc(r.message_id)}',true);closeModal()">其实是需求</button></div></div>`).join("") || `<div class="empty">暂无被否决消息</div>`, "", "wide");
 }
 
 function openJiraPool() {
