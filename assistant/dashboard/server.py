@@ -587,6 +587,19 @@ def jira_valid_keys():
     return ok
 
 
+_jira_keys = {"of": None, "ok": []}
+
+
+def jira_keys():
+    """校验过的 Jira 项目 key。配置的 key 变了（改 Key、增删项目）或上次一个都没验出来，就重新校验；
+    否则沿用上次结果，免得每轮都去逐个探测"""
+    want = sorted({p["jira"] for p in CFG["projects"] if p.get("jira")})
+    if want != _jira_keys["of"] or not _jira_keys["ok"]:
+        _jira_keys["ok"] = jira_valid_keys()
+        _jira_keys["of"] = want
+    return _jira_keys["ok"]
+
+
 JIRA_CLOSED_STATUSES = {"已关闭", "closed", "done", "完成"}
 
 
@@ -646,17 +659,17 @@ def resolve_jira(key):
 
 JIRA_NOTICE_TICK = 10
 _jira_notice = {"offset": None}
+_jira_wake = threading.Event()   # 项目的 Jira Key / 别名改了：马上重新查询并归属，不等 5 分钟轮询
 
 
 def jira_loop():
-    keys = []
     _jira_notice["offset"] = refine.scan_new_jira_notices(EVENTS, None)[1]
     while True:
-        if not keys:
-            try:
-                keys = jira_valid_keys()
-            except Exception:
-                keys = []
+        _jira_wake.clear()
+        try:
+            keys = jira_keys()
+        except Exception:
+            keys = []
         try:
             asked = time.time()
             mine, mine_total = jira_search("assignee = currentUser() AND resolution = Unresolved ORDER BY priority DESC, updated DESC")
@@ -678,7 +691,8 @@ def jira_loop():
         # 否则这类通知已被「钉钉新需求」过滤，面板会空窗最多 5 分钟
         deadline = time.time() + 300
         while time.time() < deadline:
-            time.sleep(JIRA_NOTICE_TICK)
+            if _jira_wake.wait(JIRA_NOTICE_TICK):
+                break
             try:
                 hit, _jira_notice["offset"] = refine.scan_new_jira_notices(EVENTS, _jira_notice["offset"])
             except Exception:
@@ -1804,8 +1818,21 @@ def repo_path_of(project):
     return ""
 
 
+def jira_mapping_sig():
+    """项目与 Jira 工单的对应关系（名称、Jira Key、别名）；它变了，已拉到的工单要重新归属"""
+    return sorted((str(p.get("name") or ""), str(p.get("jira") or "").upper(), sorted(p.get("aliases") or []))
+                  for p in CFG.get("projects") or [])
+
+
+_jira_sig = {"v": jira_mapping_sig()}
+
+
 def save_projects_cfg():
     save_json(CONFIG, CFG)
+    sig = jira_mapping_sig()
+    if sig != _jira_sig["v"]:
+        _jira_sig["v"] = sig
+        _jira_wake.set()
 
 
 def load_ignored_paths():
