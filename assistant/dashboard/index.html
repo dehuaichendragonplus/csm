@@ -1335,6 +1335,8 @@ const detailMain = (o, inner) => `<div class="row-main open-detail" role="button
     onclick="openPromiseDetail('${esc(o.id)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openPromiseDetail('${esc(o.id)}')}">${inner}
     ${o.excerpt ? `<div class="row-quote">「${esc(o.excerpt)}」</div>` : ''}</div>`;
 const detailBtn = o => `<button class="btn sm" onclick="openPromiseDetail('${esc(o.id)}')">详情</button>`;
+// 「⋯」按钮：菜单内容放在紧跟着的 <template> 里，点开时由 openMore 取用。key 在页面内要唯一
+const moreHtml = (key, name, items, cls = "sm ") => `<button class="btn ${cls}more" data-more="${esc(key)}" title="更多操作" aria-label="${esc(name)} 更多操作" aria-haspopup="menu" aria-expanded="false" onclick="openMore(this)">⋯</button><template>${items.filter(Boolean).join("")}</template>`;
 // 承诺 / 等待事项的「⋯」菜单：列表、待你处理、详情弹窗共用一套，操作和叫法保持一致
 const promMore = (o, inModal = false) => {
   const id = esc(o.id), act = (cls, js, label, tip) =>
@@ -1347,7 +1349,7 @@ const promMore = (o, inModal = false) => {
        act("", `promAct('${id}','snooze',60)`, "推迟 1 小时", "截止时间往后推 1 小时"),
        o.project && act("primary", `promAi('${id}')`, "交给 AI", "派给 Claude 自主执行"),
        act("", `promAct('${id}','drop')`, "不跟了", "不再跟踪这件事")];
-  return `<button class="btn ${inModal ? '' : 'sm '}more" data-more="${inModal ? 'modal:' : ''}${id}" title="更多操作" aria-label="${esc(o.what)} 更多操作" aria-haspopup="menu" aria-expanded="false" onclick="openMore(this)">⋯</button><template>${items.filter(Boolean).join("")}</template>`;
+  return moreHtml((inModal ? "modal:" : "") + o.id, o.what, items, inModal ? "" : "sm ");
 };
 
 function renderOverview() {
@@ -1471,8 +1473,9 @@ function renderOverview() {
       ${asks.slice(0, 5).map(r => `<div class="row-desc" style="display:flex;gap:6px;align-items:center;margin-top:6px">
         <span style="flex:1;min-width:0;cursor:pointer" onclick="openReqDetail('${esc(r.message_id)}')">${r.project ? `<span class="tag">${esc(r.project)}</span>` : ''}${esc(r.chat)} · ${esc(r.sender)}：${esc((r.clean_content || '').slice(0, 70))}${(r.ai || {}).why ? ` <span class="mono" style="opacity:.7">（${esc(r.ai.why)}）</span>` : ''}</span>
         <button class="btn sm" title="看完整消息、前后对话和 AI 的判断" onclick="openReqDetail('${esc(r.message_id)}')">详情</button>
-        <button class="btn sm ok" onclick="overrideReq('${esc(r.message_id)}',true)">是我的</button>
-        <button class="btn sm ghost" onclick="overrideReq('${esc(r.message_id)}',false)">不是</button></div>`).join("")}
+        ${moreHtml("ask:" + r.message_id, "这条消息", [
+          `<button class="btn sm ok" title="确认是我的需求" onclick="overrideReq('${esc(r.message_id)}',true)">是我的</button>`,
+          `<button class="btn sm" title="不是我的需求，移到已否决" onclick="overrideReq('${esc(r.message_id)}',false)">不是我的</button>`])}</div>`).join("")}
     </div></div>` : "";
   if (!reqs.length) {
     $("#reqList").innerHTML = askHtml + `<div class="empty">暂无待处理的指派需求</div>`;
@@ -1524,12 +1527,14 @@ function renderOverview() {
         <div class="req-card-ft">
           <div class="req-card-meta">${esc(l.chat)} · ${esc(l.sender)}</div>
           <div class="req-card-acts">
-            ${autoBtn}
-            ${desk ? `<button class="btn sm" onclick="openDesk('${desk.id}')">桌面进度</button>` : `<button class="btn sm" title="在桌面版 Claude 里新建会话，预填这条需求的上下文，由你确认后自己动手处理；发送后这里会显示进度" onclick='handleReq(${JSON.stringify(ids)})'>桌面处理</button>`}
-            <button class="btn sm ok" onclick='openReply(${JSON.stringify(ids)})'>回复</button>
-            ${g.items.some(i => i.ask && i.override == null) ? `<button class="btn sm ok" title="确认是我的" onclick="overrideReq('${l.message_id}',true)">是我的</button>` : ''}
-            <button class="btn sm ghost" title="标记已处理" onclick='markHandled(${JSON.stringify(ids)},true)'>✓</button>
-            <button class="btn sm ghost" title="不是需求" onclick="overrideReq('${l.message_id}',false)">×</button>
+            <button class="btn sm" title="看完整消息、前后对话和 AI 的判断" onclick="openReqDetail('${esc(l.message_id)}')">详情</button>
+            ${moreHtml("req:" + l.message_id, ai.title || "这条需求", [
+              autoBtn,
+              desk ? `<button class="btn sm" onclick="openDesk('${desk.id}')">桌面进度</button>` : `<button class="btn sm" title="在桌面版 Claude 里新建会话，预填这条需求的上下文，由你确认后自己动手处理；发送后这里会显示进度" onclick='handleReq(${JSON.stringify(ids)})'>桌面处理</button>`,
+              `<button class="btn sm ok" title="引用原消息回复" onclick='openReply(${JSON.stringify(ids)})'>回复</button>`,
+              isAsk && `<button class="btn sm ok" title="确认是我的需求" onclick="overrideReq('${esc(l.message_id)}',true)">是我的</button>`,
+              `<button class="btn sm" title="已经处理完了，移到已处理" onclick='markHandled(${JSON.stringify(ids)},true)'>已处理</button>`,
+              `<button class="btn sm" title="不是需求，移到已否决" onclick="overrideReq('${esc(l.message_id)}',false)">不是需求</button>`])}
           </div>
         </div>
       </div>`;
@@ -1559,12 +1564,10 @@ function renderOverview() {
           <div class="row-desc">${esc(j.summary)}</div>
         </div><div class="row-acts">
           <button class="btn sm" onclick="openJiraDetail('${esc(j.key)}', false)">详情</button>
-          <button class="btn sm more" data-more="${esc(j.key)}" title="更多操作" aria-label="${esc(j.key)} 更多操作" aria-haspopup="menu" aria-expanded="false" onclick="openMore(this)">⋯</button>
-          <template>
-          ${autoBtn}
-          ${desk ? `<button class="btn sm" onclick="openDesk('${desk.id}')">桌面进度</button>` : `<button class="btn sm" title="在桌面版 Claude 里新建会话，预填这张工单的上下文，由你确认后自己动手处理；发送后这里会显示进度" onclick="handleJira('${esc(j.key)}')">桌面处理</button>`}
-          ${jiraInProgress(j) ? `<button class="btn sm ok" title="直接把 Jira 状态流转为「已解决」" onclick="resolveJira('${esc(j.key)}', moreBtn('${esc(j.key)}'))">已解决</button>` : ''}
-          </template>
+          ${moreHtml(j.key, j.key, [
+            autoBtn,
+            desk ? `<button class="btn sm" onclick="openDesk('${desk.id}')">桌面进度</button>` : `<button class="btn sm" title="在桌面版 Claude 里新建会话，预填这张工单的上下文，由你确认后自己动手处理；发送后这里会显示进度" onclick="handleJira('${esc(j.key)}')">桌面处理</button>`,
+            jiraInProgress(j) ? `<button class="btn sm ok" title="直接把 Jira 状态流转为「已解决」" onclick="resolveJira('${esc(j.key)}', moreBtn('${esc(j.key)}'))">已解决</button>` : ''])}
         </div></div>`;
       }).join("");
 
@@ -2918,7 +2921,9 @@ function openHandledDrawer() {
       <div class="row-desc">${esc((r.clean_content || '').slice(0, 140))}</div>
       ${taskBox}
       <div class="row-meta mono"><span>${esc(r.sender)}</span><span>${shortTime(r.when)}</span><span>处理于 ${esc(r.handled)}</span></div>
-    </div><div class="row-acts">${taskBtn}<button class="btn sm" onclick="markHandled(['${esc(r.message_id)}'],false);closeModal()">恢复</button></div></div>`;
+    </div><div class="row-acts"><button class="btn sm" onclick="openReqDetail('${esc(r.message_id)}')">详情</button>${moreHtml("done:" + r.message_id, reqTitle, [
+      taskBtn,
+      `<button class="btn sm" title="放回待处理需求" onclick="markHandled(['${esc(r.message_id)}'],false);closeModal()">恢复</button>`])}</div></div>`;
   }).join("") || `<div class="empty">暂无已处理需求</div>`, "", "wide");
 }
 
@@ -2927,7 +2932,8 @@ function openVetoDrawer() {
   openModal(`AI 判定非需求（${veto.length}）`, veto.slice(0, 30).map(r => `<div class="row"><div class="row-main">
     <div class="row-title"><span class="tag">${esc(r.chat)}</span><span>${esc(r.sender)}</span></div>
     <div class="row-desc">${esc((r.clean_content || '').slice(0, 120))}</div>
-  </div><div class="row-acts"><button class="btn sm" onclick="openReqDetail('${esc(r.message_id)}')">详情</button><button class="btn sm ok" onclick="overrideReq('${esc(r.message_id)}',true);closeModal()">其实是需求</button></div></div>`).join("") || `<div class="empty">暂无被否决消息</div>`, "", "wide");
+  </div><div class="row-acts"><button class="btn sm" onclick="openReqDetail('${esc(r.message_id)}')">详情</button>${moreHtml("veto:" + r.message_id, "这条消息", [
+    `<button class="btn sm ok" title="纠正为我的需求" onclick="overrideReq('${esc(r.message_id)}',true);closeModal()">其实是需求</button>`])}</div></div>`).join("") || `<div class="empty">暂无被否决消息</div>`, "", "wide");
 }
 
 function openJiraPool() {
