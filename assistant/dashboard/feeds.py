@@ -379,52 +379,93 @@ def refresh(project_of=None, notify_fn=None, my_projects=None):
     return payload()
 
 
+PLATFORM_RE = re.compile(r"(?:^|[_\-])(android|ios)(?=$|[_\-])", re.I)
+PLATFORMS = ("Android", "iOS")
+AUX_JOB_RE = re.compile(r"(?:^|[_\-])(dll|res)(?=$|[_\-])", re.I)
+UPLOAD_JOB_RE = re.compile(r"(?:^|[_\-])upload(?=$|[_\-])", re.I)
+
+
+def job_kind(job):
+    """Jenkins 任务名 → (平台, 类别, 变体)。类别：build 出包 / upload 传商店 / aux 编 DLL、资源（不是包，不算平台的出包结果）。
+    平台取名字里第一个：RoomMatch2_Android_Release_ios_check 是 ios_check 分支上的 Android 包"""
+    m = PLATFORM_RE.search(job or "")
+    plat = {"android": "Android", "ios": "iOS"}[m.group(1).lower()] if m else ""
+    if AUX_JOB_RE.search(job or "") or not plat:
+        return plat, "aux", job or ""
+    return plat, "upload" if UPLOAD_JOB_RE.search(job) else "build", job[m.end():].strip("_-")
+
+
+def _platform_builds(jobs):
+    """每个平台最近一次出包结果；同平台别的变体（如 Release）最近一次是失败的也列出来，免得被后来成功的 Debug 盖住。
+    DLL / 资源任务只在失败时列出"""
+    out, now = [], datetime.now()
+    row = lambda plat, var, j: {"platform": plat, "variant": var, "status": j.get("status") or "unknown", "number": j.get("number") or "",
+                                "time": j.get("time") or "", "job": j.get("job") or "", "url": j.get("url") or "", "stale": bool(j.get("stale_running"))}
+    kinds = [(job_kind(j.get("job")), j) for j in sorted(jobs or [], key=lambda j: j.get("time") or "", reverse=True)]
+    recent = lambda j: (j.get("time") or "") >= (now - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
+    for p in PLATFORMS:
+        mine = [(var, j) for (plat, kind, var), j in kinds if plat == p and kind == "build"]
+        if not mine:
+            continue
+        first = next((x for x in mine if not x[1].get("stale_running")), mine[0])      # 一直没等到结果的「运行中」不当作最近结果
+        out.append(row(p, *first))
+        out += [row(p, var, j) for var, j in mine if j is not first[1] and j.get("status") == "failure" and recent(j)]
+    aux = [j for (_, kind, _), j in kinds if kind == "aux"]
+    out += [row("", j.get("job") or "", j) for j in aux if j.get("status") == "failure" and recent(j)]
+    return out or [row("", j.get("job") or "", j) for j in aux[:1]]
+
+
+def _platform_uploads(jobs, uploads):
+    """每个平台最近一次商店上传：优先用上传机器人的消息（带撞号等原因），没有对应消息时用 Jenkins 的 Upload 任务结果"""
+    out = []
+    for p in PLATFORMS + ("",):
+        u = max((u for u in uploads if (u["platform"] if u["platform"] in PLATFORMS else "") == p), key=lambda u: u["time"], default=None)
+        j = max((j for j in jobs or [] if p and job_kind(j.get("job"))[:2] == (p, "upload")), key=lambda j: j.get("time") or "", default=None)
+        ut, jt = (parse_time(x) for x in ((u or {}).get("time"), (j or {}).get("time")))
+        # 两边说的是同一次上传时以机器人消息为准（有失败原因）；任务明显更晚，或之后又传失败了，才用任务结果
+        if j and jt and (not ut or jt - ut > timedelta(hours=2) or (jt > ut and j.get("status") == "failure" and u["status"] == "uploaded")):
+            out.append({"platform": p, "status": {"success": "uploaded", "failure": "failed"}.get(j.get("status"), j.get("status") or "unknown"),
+                        "time": j["time"], "collision": False, "summary": f'{j.get("job")} #{j.get("number") or ""}', "from_job": True})
+        elif u:
+            out.append({"platform": p, "status": u["status"], "time": u["time"], "collision": bool(u["collision"]),
+                        "summary": u.get("suggest") or u.get("summary") or "", "from_job": False})
+    return out
+
+
+def parse_time(s):
+    try:
+        return datetime.strptime(str(s or "")[:19], "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+
+
 def build_pipeline_summary(build_groups, uploads, allowed_projects=None):
-    """把构建状态和包包上传状态按项目合并成「构建 → 上传 → 可提审」视图。"""
+    """按项目汇总「构建 → 上传 → 可提审」，构建和上传都分平台给出结果。"""
     allowed = set(allowed_projects) if allowed_projects is not None else None
-    by_proj = {}
-    for g in (build_groups or []):
+    ok = lambda p: p and (allowed is None or p in allowed)
+    jobs, ups = {}, {}
+    for g in build_groups or []:
         p = g.get("project") or g.get("folder") or ""
-        if not p or (allowed is not None and p not in allowed):
-            continue
-        latest_ok = next((j for j in (g.get("jobs") or []) if j.get("status") == "success"), None)
-        latest_fail = next((j for j in (g.get("jobs") or []) if j.get("status") == "failure"), None)
-        by_proj[p] = {
-            "project": p,
-            "build_status": "failure" if g.get("has_recent_failure") else ("running" if g.get("has_active_running") else ("success" if latest_ok else "unknown")),
-            "build_time": (latest_fail or latest_ok or {}).get("time", ""),
-            "build_num": (latest_fail or latest_ok or {}).get("number", ""),
-            "build_job": (latest_fail or latest_ok or {}).get("job", ""),
-            "upload_status": "none",
-            "upload_time": "",
-            "upload_platform": "",
-            "upload_collision": False,
-            "upload_artifact": "",
-            "upload_summary": "",
-            "ready_to_submit": False,
-        }
-    for u in (uploads or []):
-        p = u.get("project") or ""
-        if not p or (allowed is not None and p not in allowed):
-            continue
-        row = by_proj.setdefault(p, {
-            "project": p, "build_status": "unknown", "build_time": "", "build_num": "", "build_job": "",
-            "upload_status": "none", "upload_time": "", "upload_platform": "", "upload_collision": False,
-            "upload_artifact": "", "upload_summary": "", "ready_to_submit": False,
-        })
-        if not row["upload_time"] or u["time"] > row["upload_time"]:
-            row["upload_status"] = u["status"]
-            row["upload_time"] = u["time"]
-            row["upload_platform"] = u["platform"]
-            row["upload_collision"] = bool(u["collision"])
-            row["upload_artifact"] = u.get("artifact") or u.get("target") or ""
-            row["upload_summary"] = u.get("suggest") or u.get("summary") or ""
-            row["ready_to_submit"] = (u["status"] == "uploaded" and u["platform"] in ("iOS", "Android"))
-    out = list(by_proj.values())
-    out.sort(key=lambda r: (
-        0 if r["upload_collision"] else (1 if r["upload_status"] == "failed" or r["build_status"] == "failure" else (2 if r["ready_to_submit"] else 3)),
-        r["upload_time"] or r["build_time"],
-    ), reverse=False)
+        if ok(p):
+            jobs.setdefault(p, []).extend(g.get("jobs") or [])
+    for u in uploads or []:
+        if ok(u.get("project")):
+            ups.setdefault(u["project"], []).append(u)
+    out = []
+    for p in dict.fromkeys([*jobs, *ups]):
+        builds, upl = _platform_builds(jobs.get(p)), _platform_uploads(jobs.get(p), ups.get(p, []))
+        out.append({"project": p, "builds": builds, "uploads": upl,
+                    "ready": [u["platform"] for u in upl if u["platform"] and u["status"] == "uploaded" and not u["from_job"]],
+                    "time": max([x["time"] for x in builds + upl], default="")})
+
+    def rank(r):
+        if any(u["collision"] for u in r["uploads"]):
+            return 0
+        if any(x["status"] in ("failure", "failed") for x in r["builds"] + r["uploads"]):
+            return 1
+        return 2 if r["ready"] else 3
+    out.sort(key=lambda r: r["time"], reverse=True)      # 同一档里新的在前
+    out.sort(key=rank)
     return out
 
 

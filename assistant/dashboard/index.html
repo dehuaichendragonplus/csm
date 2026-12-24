@@ -242,7 +242,15 @@ a:hover { text-decoration: underline; }
 .row-desc { font-size: 12px; color: var(--ink-2); line-height: 1.48; word-break: break-word; }
 .row-meta { font-size: 11px; color: var(--ink-3); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .row-acts { display: flex; align-items: center; gap: 5px; flex: none; flex-wrap: wrap; justify-content: flex-end; max-width: 300px; }
-@media (min-width: 761px) { #jiraList .row-acts { max-width: 180px; } }  /* 第 4 个按钮「已解决」换到第二行，不挤标题 */
+
+/* 构建与出包：每个平台一行 */
+.plat-line { display: flex; align-items: center; gap: 6px; line-height: 1.4; }
+.plat-line + .plat-line { margin-top: 5px; }
+.plat-name { min-width: 46px; font-size: 11.5px; color: var(--ink-2); }
+.plat-line .mono { font-size: 11px; color: var(--ink-3); white-space: nowrap; }
+.plat-line .var { display: inline-block; max-width: 92px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+#relTabBody { overflow-x: auto; }
+@media (max-width: 1280px) { .plat-line .clock { display: none; } .plat-line .var { max-width: 56px; } }
 
 /* Badges & Buttons */
 .tag {
@@ -273,6 +281,20 @@ a:hover { text-decoration: underline; }
 .btn.ghost { background: transparent; border-color: transparent; color: var(--ink-2); }
 .btn.ghost:hover { background: var(--surface-hover); color: var(--ink); }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* 「⋯」更多：不常用的操作收进弹出菜单 */
+.btn.more { border-radius: 999px; padding: 0 10px; }
+.btn.more[aria-expanded="true"] { background: var(--accent-bg); border-color: var(--accent-bd); color: var(--accent); }
+.more-menu {
+  position: fixed; inset: auto; margin: 0; padding: 4px; min-width: 116px;
+  border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface-2); color: var(--ink); box-shadow: var(--shadow);
+}
+.more-menu:popover-open { display: flex; flex-direction: column; gap: 2px; }
+.more-menu .btn { height: 28px; padding: 0 10px; border-color: transparent; background: transparent; font-size: 12px; }
+.more-menu .btn.primary { color: var(--accent); }
+.more-menu .btn.ok { color: var(--green); }
+.more-menu .btn:hover:not(:disabled), .more-menu .btn:focus-visible { background: var(--surface-hover); outline: none; filter: none; }
+.more-menu .btn:focus-visible { border-color: var(--accent-bd); }
 
 .empty { padding: 18px 14px; font-size: 12px; color: var(--ink-3); text-align: center; }
 .empty-slim { padding: 10px 14px; font-size: 12px; color: var(--ink-3); display: flex; align-items: center; justify-content: space-between; }
@@ -853,6 +875,7 @@ pre.code {
 <div id="modalRoot" hidden></div>
 <div class="toast" id="toast" hidden></div>
 
+<div id="moreMenu" class="more-menu" popover="auto" role="menu" aria-label="更多操作"></div>
 <script>
 // ========== State ==========
 let D = null;
@@ -1145,7 +1168,7 @@ function renderBadges() {
   ov.textContent = dec + reqs + jiraMine;
   ov.className = "nav-badge" + (dec ? " red" : "");
 
-  const activeTasks = ((D.auto || {}).tasks || []).filter(t => isMyProj(t.project) && ["diagnosing", "awaiting", "queued", "running", "desktop", "review", "applying"].includes(t.status)).length;
+  const activeTasks = ((D.auto || {}).tasks || []).filter(t => isMyProj(t.project) && ["diagnosing", "queued", "running", "desktop", "review", "applying"].includes(t.status)).length;
   const en = $("#nb-engine");
   en.textContent = activeTasks;
   en.className = "nav-badge" + (activeTasks ? " amber" : "");
@@ -1250,11 +1273,14 @@ function renderOverview() {
     $("#decideList").innerHTML = dec.map(it => {
       const o = it.obj;
       if (it.type === "await") {
-        return `<div class="row"><div class="row-main">
+        return `<div class="row"><div class="row-main open-detail" role="button" tabindex="0" title="点开看原消息和要做什么"
+            onclick="openStartDetail('${o.id}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openStartDetail('${o.id}')}">
           <div class="row-title"><span class="tag amber">确认开工</span>${o.project ? `<span class="tag">${esc(o.project)}</span>` : ''}<span>${esc(o.title)}</span></div>
           <div class="row-desc">${esc(SRC_MAP[o.source] || o.source)} · 等待你在手机或此处确认后才开工</div>
         </div><div class="row-acts">
+          <button class="btn sm" onclick="openStartDetail('${o.id}')">详情</button>
           <button class="btn sm ok" onclick="startDecision('${o.id}', true)">确认开工</button>
+          <button class="btn sm" title="我已经自己处理完了：不再开工，需求移到「已处理」" onclick="startHandled('${o.id}', this)">已处理</button>
           <button class="btn sm" onclick="startDecision('${o.id}', false)">不做</button>
         </div></div>`;
       }
@@ -1264,6 +1290,7 @@ function renderOverview() {
           <div class="row-desc">${esc(o.who || '未知')} ${esc((o.at || '').slice(5, 16))} 打回${o.said ? `：「${esc(o.said.slice(0, 80))}」` : ''}</div>
           ${o.comment ? `<div class="row-desc">要改的：${esc(o.comment.slice(0, 160))}</div>` : ''}
         </div><div class="row-acts">
+          <button class="btn sm" onclick="${o.source === 'req' ? `openReqDetail('${esc(o.ref)}')` : `openJiraDetail('${esc(o.key)}', false)`}">详情</button>
           <button class="btn sm primary" onclick="reopenAct('${o.id}', true)">续做</button>
           <button class="btn sm" onclick="reopenAct('${o.id}', false)">忽略</button>
         </div></div>`;
@@ -1421,7 +1448,7 @@ function renderOverview() {
         const [tLbl, tCls] = task ? (STATUS_LABEL[task.status] || [task.status, ""]) : ["", ""];
         const isRunning = tActive && ["running", "desktop"].includes(task.status);
         const autoBtn = !tActive
-          ? `<button class="btn sm primary" onclick="startJira('${esc(j.key)}', this)">${task ? '重新自主' : '自主'}</button>`
+          ? `<button class="btn sm primary" onclick="startJira('${esc(j.key)}', moreBtn('${esc(j.key)}'))">${task ? '重新自主' : '自主'}</button>`
           : ['review', 'desktop', 'error', 'applied', 'done'].includes(task.status)
             ? `<button class="btn sm ${task.status === 'review' ? 'primary' : ''}" title="自主任务 ${esc(task.id)}" onclick="openApprove('${esc(task.id)}')">${task.status === 'review' ? '去审核' : task.status === 'desktop' ? '查看进度' : '查看结果'}</button>`
             : `<button class="btn sm" disabled title="自主任务 ${esc(task.id)}：${tLbl}">${tLbl}…</button>`;
@@ -1432,9 +1459,12 @@ function renderOverview() {
           <div class="row-desc">${esc(j.summary)}</div>
         </div><div class="row-acts">
           <button class="btn sm" onclick="openJiraDetail('${esc(j.key)}', false)">详情</button>
+          <button class="btn sm more" data-more="${esc(j.key)}" title="更多操作" aria-label="${esc(j.key)} 更多操作" aria-haspopup="menu" aria-expanded="false" onclick="openMore(this)">⋯</button>
+          <template>
           ${autoBtn}
           ${desk ? `<button class="btn sm" onclick="openDesk('${desk.id}')">桌面进度</button>` : `<button class="btn sm" title="在桌面版 Claude 里新建会话，预填这张工单的上下文，由你确认后自己动手处理；发送后这里会显示进度" onclick="handleJira('${esc(j.key)}')">桌面处理</button>`}
-          ${jiraInProgress(j) ? `<button class="btn sm ok" title="直接把 Jira 状态流转为「已解决」" onclick="resolveJira('${esc(j.key)}', this)">已解决</button>` : ''}
+          ${jiraInProgress(j) ? `<button class="btn sm ok" title="直接把 Jira 状态流转为「已解决」" onclick="resolveJira('${esc(j.key)}', moreBtn('${esc(j.key)}'))">已解决</button>` : ''}
+          </template>
         </div></div>`;
       }).join("");
 
@@ -1545,9 +1575,11 @@ function renderEngine() {
     <button class="btn sm" onclick="waitAct('${esc(w.root)}', false)">不自动做</button>
   </div></div>`).join("");
 
-  const tasks = (auto.tasks || []).filter(t => isMyProj(t.project) && matchProj(t.project || ""));
-  const act = tasks.filter(t => ["diagnosing", "awaiting", "queued", "running", "desktop", "review", "applying", "error"].includes(t.status));
-  const done = tasks.filter(t => !["diagnosing", "awaiting", "queued", "running", "desktop", "review", "applying", "error"].includes(t.status));
+  // 待确认开工的还不算 AI 任务，只在「今日待办 › 待你处理」里出现，确认后才进队列
+  const tasks = (auto.tasks || []).filter(t => t.status !== "awaiting" && isMyProj(t.project) && matchProj(t.project || ""));
+  const isAct = t => ["diagnosing", "queued", "running", "desktop", "review", "applying", "error"].includes(t.status);
+  const act = tasks.filter(isAct);
+  const done = tasks.filter(t => !isAct(t));
   $("#taskActiveCount").textContent = act.length;
   $("#taskActiveList").innerHTML = !act.length
     ? `<div class="empty">当前没有进行中或待审的自主任务</div>`
@@ -1570,7 +1602,6 @@ function renderTaskRow(t) {
     <div class="row-desc">${esc(((t.status === 'queued' && t.wait_reason) || (t.final || {}).summary || t.error || '').slice(0, 160))}</div>
     <div class="row-meta mono"><span>${esc(t.id)}</span><span>${shortTime(t.created)}</span>${t.branch ? `<span>${esc(t.branch)}</span>` : ''}${(t.token_totals || {}).total ? `<span title="输入 ${t.token_totals.input} / 输出 ${t.token_totals.output} / 缓存创建 ${t.token_totals.cache_create} / 缓存读取 ${t.token_totals.cache_read}">${fmtTok(t.token_totals.total)} tok</span>` : ''}</div>
   </div><div class="row-acts">
-    ${t.status === 'awaiting' ? `<button class="btn sm ok" onclick="startDecision('${t.id}',true)">确认开工</button><button class="btn sm" onclick="startDecision('${t.id}',false)">不做</button>` : ''}
     <button class="btn sm ${['review', 'error'].includes(t.status) ? 'primary' : ''}" onclick="openApprove('${t.id}')">${t.status === 'review' ? '审批 / 详情' : '详情'}</button>
     ${['running', 'queued'].includes(t.status) ? `<button class="btn sm danger" onclick="cancelTask('${t.id}')">停止</button>` : ''}
   </div></div>`;
@@ -1583,20 +1614,30 @@ function renderReleaseTab() {
   if (REL_TAB === "pipeline") {
     const rows = (feeds.pipeline || []).filter(r => isMyProj(r.project) && matchProj(r.project));
     if (!rows.length) { box.innerHTML = `<div class="empty">所选范围内暂无构建或上传记录</div>`; return; }
+    const B = { success: ["成功", "green"], failure: ["失败", "red"], running: ["构建中", "amber"], unstable: ["不稳定", "amber"], aborted: ["已中止", ""] };
+    const U = { uploaded: ["已上传", "green"], failed: ["上传失败", "red"], running: ["上传中", "amber"], aborted: ["已中止", ""], info: ["有通知", ""] };
+    const none = '<span style="color:var(--ink-3)">—</span>';
+    const line = (label, [txt, cls], meta, title) => `<div class="plat-line" title="${esc(title)}"><span class="plat-name">${esc(label)}</span><span class="tag ${cls}">${esc(txt)}</span><span class="mono">${meta}</span></div>`;
+    const when = t => { const [d, c] = shortTime(t).split(" "); return `${esc(d || "")}${c ? `<span class="clock"> ${esc(c)}</span>` : ''}`; };      // 窄窗口只显示日期，完整时间在悬停提示里
     box.innerHTML = `<table class="tbl"><thead><tr>
       <th>项目</th><th>最近构建</th><th>商店上传</th><th>状态 / 建议</th><th>操作</th>
     </tr></thead><tbody>${rows.map(r => {
-      const bCls = r.build_status === 'failure' ? 'red' : r.build_status === 'success' ? 'green' : r.build_status === 'running' ? 'amber' : '';
-      const uCls = r.upload_collision || r.upload_status === 'failed' ? 'red' : r.upload_status === 'uploaded' ? 'green' : '';
-      const badge = r.upload_collision ? '<span class="tag red">撞号阻断</span>'
-        : r.ready_to_submit ? '<span class="tag green">可提审</span>'
-        : r.build_status === 'failure' ? '<span class="tag red">构建失败</span>'
-        : r.upload_status === 'failed' ? '<span class="tag red">上传失败</span>' : '<span class="tag">跟进中</span>';
+      const builds = r.builds.map(b => line(b.platform || "其他", b.stale ? ["没等到结果", ""] : B[b.status] || [b.status, ""],
+        `<span class="var">${esc(b.platform ? b.variant : b.job)}</span>${b.number ? ` #${esc(b.number)}` : ''} ${when(b.time)}`, `${b.job} · ${shortTime(b.time)}`)).join("");
+      const ups = r.uploads.map(u => line(u.platform || "未知平台", u.collision ? ["撞号", "red"] : U[u.status] || [u.status, ""], when(u.time), `${u.summary} · ${shortTime(u.time)}`)).join("");
+      const uniq = a => [...new Set(a)];
+      const badges = [
+        ...uniq(r.uploads.filter(u => u.collision).map(u => `${u.platform || ''} 撞号阻断`)).map(x => [x, "red"]),
+        ...uniq(r.builds.filter(b => b.status === "failure").map(b => `${b.platform || b.job} 构建失败`)).map(x => [x, "red"]),
+        ...uniq(r.uploads.filter(u => u.status === "failed" && !u.collision).map(u => `${u.platform || ''} 上传失败`)).map(x => [x, "red"]),
+        ...r.ready.map(p => [`${p} 可提审`, "green"]),
+      ];
+      const note = (r.uploads.find(u => u.collision || u.status === "failed") || {}).summary || "";
       return `<tr>
         <td><b>${esc(r.project)}</b></td>
-        <td class="nowrap"><span class="tag ${bCls}">${esc(r.build_status || '无')}</span> <span class="mono" style="color:var(--ink-3)">${r.build_num ? '#' + esc(r.build_num) : ''} ${shortTime(r.build_time)}</span></td>
-        <td class="nowrap">${r.upload_status !== 'none' ? `<span class="tag ${uCls}">${esc(r.upload_platform)} · ${esc(r.upload_status)}</span> <span class="mono" style="color:var(--ink-3)">${shortTime(r.upload_time)}</span>` : '<span style="color:var(--ink-3)">—</span>'}</td>
-        <td>${badge} <span style="color:var(--ink-2);margin-left:6px">${esc((r.upload_summary || '').slice(0, 56))}</span></td>
+        <td class="nowrap">${builds || none}</td>
+        <td class="nowrap">${ups || none}</td>
+        <td><div style="display:flex;gap:4px;flex-wrap:wrap">${(badges.length ? badges : [["跟进中", ""]]).map(([t, c]) => `<span class="tag ${c}">${esc(t.trim())}</span>`).join("")}</div>${note ? `<div style="color:var(--ink-2);margin-top:4px">${esc(note.slice(0, 56))}</div>` : ''}</td>
         <td><button class="btn sm" onclick="selectPreflight('${esc(r.project)}')">发版巡检</button></td>
       </tr>`;
     }).join("")}</tbody></table>`;
@@ -1879,12 +1920,22 @@ async function cleanupDisk() {
 }
 
 // ========== ACTIONS ==========
-async function startDecision(tid, go) {
+async function startHandled(tid, btn, inModal) {
+  btn.disabled = true;
+  let r;
+  try { r = await post("/api/auto/start_done", { id: tid }); } catch (e) { r = { ok: false, msg: "操作失败：" + (e.message || e) }; }
+  toast(r.msg || (r.ok ? "已标记为已处理" : "失败"), r.ok ? 2800 : 8000);
+  if (!r.ok) btn.disabled = false;
+  else if (inModal) closeModal();
+  loadData();
+}
+async function startDecision(tid, go, inModal) {
   const a = await askText(go ? "开工" : "不做", go ? "补充给 Claude 的意见（可留空）" : "不做理由（可留空，将提炼为项目规则）", { okLabel: go ? "开工" : "不做" });
   if (!a) return;
   const text = a.text;
   const r = await post(`/api/auto/${go ? 'start_go' : 'start_no'}`, { id: tid, text });
   toast(r.msg || (r.ok ? "已处理" : "失败"));
+  if (r.ok && inModal) closeModal();
   loadData();
 }
 async function reopenAct(id, go) {
@@ -1930,6 +1981,44 @@ async function overrideReq(id, val) {
   toast(val ? "已纠正为需求" : "已移入非需求");
   loadData();
 }
+// 「⋯」更多菜单：内容取自按钮后面的 <template>，放在顶层弹出，列表定时刷新时不会被冲掉
+let moreClosed = { key: "", at: 0 };
+const moreBtn = key => [...document.querySelectorAll("[data-more]")].find(b => b.dataset.more === key);
+function openMore(btn) {
+  const menu = $("#moreMenu"), key = btn.dataset.more;
+  // 菜单开着时再点「⋯」：浏览器已先把它关掉，这里不再重新打开
+  if (moreClosed.key === key && performance.now() - moreClosed.at < 250) return;
+  menu.replaceChildren(btn.nextElementSibling.content.cloneNode(true));
+  menu.querySelectorAll("button").forEach(b => b.setAttribute("role", "menuitem"));
+  menu.dataset.key = key;
+  menu.showPopover();
+  const r = btn.getBoundingClientRect(), h = menu.offsetHeight;
+  menu.style.left = Math.max(8, r.right - menu.offsetWidth) + "px";
+  menu.style.top = (r.bottom + 4 + h > innerHeight - 8 ? Math.max(8, r.top - 4 - h) : r.bottom + 4) + "px";
+  btn.setAttribute("aria-expanded", "true");
+  menu.querySelector("button:not(:disabled)")?.focus({ preventScroll: true });
+}
+function closeMore() {
+  const menu = $("#moreMenu");
+  if (menu.matches(":popover-open")) menu.hidePopover();
+}
+$("#moreMenu").addEventListener("beforetoggle", e => {
+  if (e.newState !== "closed") return;
+  const key = e.target.dataset.key;
+  moreClosed = { key, at: performance.now() };
+  moreBtn(key)?.setAttribute("aria-expanded", "false");
+});
+$("#moreMenu").addEventListener("click", e => { if (e.target.closest("button")) closeMore(); });
+$("#moreMenu").addEventListener("keydown", e => {
+  if (!["ArrowDown", "ArrowUp"].includes(e.key)) return;
+  e.preventDefault();
+  const items = [...e.currentTarget.querySelectorAll("button:not(:disabled)")];
+  const i = items.indexOf(document.activeElement) + (e.key === "ArrowDown" ? 1 : -1);
+  items[(i + items.length) % items.length]?.focus();
+});
+document.addEventListener("scroll", closeMore, true);
+window.addEventListener("resize", closeMore);
+
 async function startJira(key, btn) {
   const prevText = btn ? btn.textContent : "";
   if (btn) {
@@ -1957,6 +2046,7 @@ async function resolveJira(key, btn, inModal) {
   const task = buildJiraTaskMap()[String(key).toUpperCase()];
   if (task && ["awaiting", "queued", "running", "desktop", "review", "error"].includes(task.status) &&
       !confirm(`${key} 还有自主任务（${STATUS_LABEL[task.status][0]}），流转为已解决后任务会自动关闭，没合并的提交另存分支。继续？`)) return;
+  const prevText = btn.textContent;
   btn.disabled = true;
   btn.textContent = "流转中…";
   let r;
@@ -1968,7 +2058,7 @@ async function resolveJira(key, btn, inModal) {
   toast(r.msg || (r.ok ? "已流转为已解决" : "流转失败"), r.ok ? 2800 : 8000);
   if (!r.ok) {
     btn.disabled = false;
-    btn.textContent = "已解决";
+    btn.textContent = prevText;
   } else if (inModal) closeModal();
   loadData();
 }
@@ -2173,6 +2263,35 @@ async function openReqDetail(id) {
     : `<button class="btn primary" onclick="closeModal()">关闭</button>`;
   replaceModal(`消息详情 · ${it.sender}`, body, foot, "wide");
 }
+// 待确认开工的任务：先看清原消息和要做什么，再决定开不开工
+async function openStartDetail(tid) {
+  const seq = ++_detailSeq;
+  openModal("任务详情", `<div class="empty" id="pdLoading${seq}">正在加载任务详情…</div>`, "", "wide");
+  let r;
+  try { r = await api(`/api/auto/detail?id=${encodeURIComponent(tid)}`); } catch (e) { r = { ok: false, msg: e.message }; }
+  if (!$(`#pdLoading${seq}`)) return;      // 加载期间已经关掉或打开了别的弹窗
+  if (!r.ok || !r.item) {
+    $(`#pdLoading${seq}`).textContent = "加载失败：" + (r.msg || "未知错误");
+    return;
+  }
+  const it = r.item, ai = it.ai || {}, talk = (r.messages || []).length;
+  const [lbl, cls] = STATUS_LABEL[it.status] || [it.status, ""];
+  const line = (label, html) => html ? `<div class="field"><label>${label}</label><div style="font-size:12.5px;line-height:1.6">${html}</div></div>` : "";
+  const body = `
+    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+      <span class="tag ${cls}">${esc(lbl)}</span><span class="tag">${esc(SRC_MAP[it.source] || it.source)}</span>${it.project ? `<span class="tag accent">${esc(it.project)}</span>` : ''}${ai.priority ? `<span class="tag">优先级 ${esc(ai.priority)}</span>` : ''}
+    </div>
+    <div class="row-meta">${it.chat ? `<span>${esc(it.sender || '')}</span><span>${it.kind === 'all-direct' ? '单聊' : '群聊'}「${esc(it.chat)}」</span><span class="mono">${shortTime(it.when)}</span>` : `<span class="mono">创建 ${esc(it.created || '')}</span>`}</div>
+    ${line("需求概述", esc(ai.summary || ''))}
+    ${line("待办", (ai.todo || []).map(x => `· ${esc(x)}`).join("<br>"))}
+    ${ai.due ? line("期望时间", esc(ai.due)) : ''}
+    ${talk ? `<div class="field"><label>原消息与前后对话</label><div class="talk">${talkHtml(r, it.conversation_id)}</div></div>` : ''}
+    ${it.context ? `<details class="fold" ${talk ? '' : 'open'}><summary>开工后交给 Claude 的完整说明</summary><div style="font-size:12px;white-space:pre-wrap;word-break:break-word;line-height:1.6;margin-top:6px;color:var(--ink-2)">${esc(it.context)}</div></details>` : ''}`;
+  const foot = (it.source === "jira" ? `<button class="btn" onclick="openJiraDetail('${esc(it.ref)}', true)">工单详情</button>` : '')
+    + (it.status === "awaiting" ? `<button class="btn" onclick="startDecision('${esc(it.id)}', false, true)">不做</button><button class="btn" title="我已经自己处理完了：不再开工，需求移到「已处理」" onclick="startHandled('${esc(it.id)}', this, true)">已处理</button><button class="btn primary" onclick="startDecision('${esc(it.id)}', true, true)">确认开工</button>`
+      : `<button class="btn primary" onclick="closeModal()">关闭</button>`);
+  replaceModal(it.title, body, foot, "wide");
+}
 async function openPromiseDetail(id) {
   const seq = ++_detailSeq;
   openModal("事项详情", `<div class="empty" id="pdLoading${seq}">正在加载原消息和对话…</div>`, "", "wide");
@@ -2219,6 +2338,7 @@ async function openPromiseDetail(id) {
 async function openApprove(tid) {
   const t = ((D.auto || {}).tasks || []).find(x => x.id === tid);
   if (!t) return;
+  if (t.status === "awaiting") return openStartDetail(tid);      // 还没开工，没有执行结果可看
   const f = t.final || {};
   const diff = await api(`/api/auto/diff?id=${encodeURIComponent(tid)}`);
   const acts = D.auto.action_names || {};

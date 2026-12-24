@@ -155,6 +155,21 @@ def confirm_start(tid, go, note="", via="panel"):
         return True, "已确认，开始排队执行" + ("，你的意见已带给 Claude" if note else "")
     return True, "已取消，不会执行" + ("，理由已记下" if note else "")
 
+
+def start_handled(tid):
+    """等确认开工的单子你已经自己处理完了：不再开工，需求移到「已处理」。和「不做」不同，不当成否定意见"""
+    with lock:
+        t = S["tasks"].get(tid)
+        if not t or t["status"] != "awaiting":
+            return False, "这条已经不在等待确认了"
+        t.update(status="cancelled", finished=now(), error="你已自行处理，没有开工")
+        save()
+    ledger(tid, "start_handled", True, t["title"][:60])
+    _mark_req_handled(t)
+    if t["source"] == "jira":
+        return True, "已关闭，不会执行；Jira 状态没有改动，需要的话在「我的 Jira」里点「已解决」"
+    return True, "已标记为已处理，不会执行"
+
 lock = threading.RLock()
 S = {"settings": dict(DEFAULT_SETTINGS), "tasks": {}, "baseline": {}, "waiting": {}}
 procs = {}       # task id -> Popen
@@ -2671,7 +2686,7 @@ def _mark_req_handled(t):
     if t["source"] != "req" or not hook:
         return
     try:
-        hook(list(t["meta"].get("ids") or [t["ref"]]))
+        hook(list(dict.fromkeys([t["ref"], *(t["meta"].get("ids") or [])])))      # ids 里不一定有根消息，漏标它需求会重新冒出来
     except Exception as ex:
         ledger(t["id"], "mark_handled", False, repr(ex)[:300])
 

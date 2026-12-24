@@ -207,7 +207,7 @@ def send(t):
 
 LABELS = {"approve": "通过并执行", "approve_reply": "通过并回群", "feedback": "打回修改", "reject": "放弃", "p_done": "已完成",
           "p_snooze": "推迟 1 小时", "p_tomorrow": "推迟到明天", "p_drop": "不用跟了",
-          "s_go": "确认开工", "s_no": "不做",
+          "s_go": "确认开工", "s_no": "不做", "s_done": "已处理",
           "w_nudge": "帮我催一下", "w_done": "已收到", "w_tomorrow": "明天再说", "w_drop": "不用等了"}
 SPECS = {}
 

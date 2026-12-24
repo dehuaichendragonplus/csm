@@ -146,7 +146,8 @@ def job_url(b):
     u = (b.get("url") or "").rstrip("/")
     if u and is_own_url(u):
         return u
-    return f'{cfg()["url"]}/job/{urllib.parse.quote(b["folder"])}/job/{urllib.parse.quote(b["job"])}'
+    path = b.get("path") or f'{b["folder"]}/{b["job"]}'      # 任务可能在子文件夹里
+    return cfg()["url"] + "".join(f"/job/{urllib.parse.quote(p)}" for p in path.split("/"))
 
 
 def build_info(jurl, number):

@@ -221,7 +221,7 @@ def set_part(key, value, err=None):
 
 # ---------- 1+2 钉钉消息：需求与构建 ----------
 
-BUILD_RE = re.compile(r"\[?([\w.\-]+)\s*»\s*([\w.\-]+)\]?(?:\((https?://[^)]+)\))?")
+BUILD_RE = re.compile(r"\[?([\w.\-]+(?:\s*»\s*[\w.\-]+)+)\]?(?:\((https?://[^)]+)\))?")      # 文件夹 »（子文件夹 »）任务
 STATUS_RE = re.compile(r"(?:状态[:：]\s*(?:<font[^>]*>)?\s*([A-Za-z]+))|\b(success|succeeded|failure|failed|start|started|aborted|unstable)\b", re.I)
 NUM_RE = re.compile(r"#(\d+)")
 FIELD_RE = {"duration": re.compile(r"持续时间[:：]\s*(.+)"), "by": re.compile(r"执行人[:：]\s*(.+)"),
@@ -245,7 +245,8 @@ def parse_build(chat, sender, text, when):
         return None
     st = STATUS_RE.search(text)
     status = norm_status((st.group(1) or st.group(2)) if st else "")
-    b = {"folder": m.group(1), "job": m.group(2), "url": m.group(3) or "", "status": status, "time": when,
+    path = re.split(r"\s*»\s*", m.group(1))      # 任务可能在子文件夹里（food_flow1 » ios_check » X），任务名取最后一段
+    b = {"folder": path[0], "job": path[-1], "path": "/".join(path), "url": m.group(2) or "", "status": status, "time": when,
          "chat": chat, "sender": sender, "number": ""}
     n = NUM_RE.search(text)
     if n:
@@ -264,7 +265,7 @@ def is_build_chat(chat):
 def backfill_builds():
     """启动时从各打包群拉最近 30 条消息，补齐构建看板（结果缓存 10 分钟）"""
     cache = load_json(BUILD_CACHE, {})
-    if cache.get("at") and time.time() - cache["at"] < 600:
+    if cache.get("at") and time.time() - cache["at"] < 600 and all(b.get("path") for b in cache.get("builds", [])):
         return cache.get("builds", [])
     code, out, err = run(["dws", "chat", "+chat-list", "--types", "group", "--page-all", "--page-size", "100",
                           "--page-limit", "50", "-f", "json"], timeout=180)
@@ -359,11 +360,11 @@ def merge_builds(backfill, live):
     """按 文件夹/任务 聚合：最新一次状态 + 最近 10 次历史"""
     allb = {}
     for b in backfill + live:
-        key = (b["time"], b["folder"], b["job"], b["number"], b["status"])
+        key = (b["time"], b["path"], b["number"], b["status"])
         allb[key] = b
     by_job = {}
     for b in sorted(allb.values(), key=lambda x: x["time"]):
-        by_job.setdefault(f'{b["folder"]}/{b["job"]}', []).append(b)
+        by_job.setdefault(b["path"], []).append(b)
     jobs = []
     for name, hist in by_job.items():
         last = hist[-1]
@@ -453,7 +454,8 @@ def group_builds(builds, now_dt=None):
     return groups
 
 
-_backfill = {"builds": load_json(BUILD_CACHE, {}).get("builds", []), "at": 0, "busy": False}
+# 旧版缓存没有 path（子文件夹里的任务名解析错了），不用，等重新拉
+_backfill = {"builds": [b for b in load_json(BUILD_CACHE, {}).get("builds", []) if b.get("path")], "at": 0, "busy": False}
 
 
 def _refresh_backfill():
@@ -1043,6 +1045,10 @@ class Handler(BaseHTTPRequestHandler):
         if path_only == "/api/req/detail":
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             ok, res = req_detail((qs.get("id") or [""])[0])
+            return self.send(200 if ok else 404, json.dumps(res, ensure_ascii=False))
+        if path_only == "/api/auto/detail":
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            ok, res = task_detail((qs.get("id") or [""])[0])
             return self.send(200 if ok else 404, json.dumps(res, ensure_ascii=False))
         if path_only == "/api/workprofile":
             return self.send(200, json.dumps(workprofile_payload(), ensure_ascii=False))
@@ -1699,6 +1705,36 @@ def req_detail(mid, before=12, after=20):
                   "omitted": 0, "later": max(0, len(post) - after)}
 
 
+def task_detail(tid, before=12, after=20):
+    """待确认开工的任务详情：钉钉需求给出全部原消息、前后对话和 AI 的归纳；各来源都带上会交给 Claude 的完整说明"""
+    with autorun.lock:
+        t = autorun.S["tasks"].get(tid)
+        if not t:
+            return False, {"ok": False, "msg": "找不到这个任务，可能已被清理"}
+        # 只挑展示要用的字段：start_card 里有审批卡片的 nonce，不能带出去
+        it = {k: t.get(k) for k in ("id", "source", "ref", "title", "project", "repo", "status", "created", "context")}
+        mids = [t["ref"]] + list((t.get("meta") or {}).get("ids") or []) if t["source"] == "req" else []
+    res = {"ok": True, "item": it, "messages": [], "omitted": 0, "later": 0}
+    with lock:
+        rs = sorted((dict(r) for r in data.get("requirements") or [] if r.get("message_id") in mids), key=lambda r: r.get("when") or "")
+    if not rs:           # 不是钉钉需求，或原消息已超出保留时间
+        return True, res
+    first = rs[0]
+    lead = next((r for r in rs if r["message_id"] == it["ref"]), rs[-1])
+    a = lead.get("ai") or {}
+    a = {**a, **(a.get("merged") or {})}
+    it.update({k: first.get(k) for k in ("chat", "kind", "sender", "when", "conversation_id")},
+              ai={k: a.get(k) for k in ("summary", "todo", "priority", "due")})
+    msgs, idx = message_context(first.get("conversation_id"), first["message_id"], first.get("when") or "", first.get("sender"),
+                                first.get("content") or "", first.get("quoted") or first.get("quoted_content") or "")
+    end = max(n for n, m in enumerate(msgs) if m["message_id"] in mids)
+    rows = talk_rows(msgs[max(0, idx - before):end + 1 + after], None)
+    for m in rows:
+        m["current"] = m["message_id"] in mids      # 同一需求常由好几条消息组成，都标出来
+    res.update(messages=rows, later=max(0, len(msgs) - end - 1 - after))
+    return True, res
+
+
 def promise_api(op, body):
     pid = body.get("id") or ""
     if op == "compose":  # 一段描述 → AI 拆成事项，只返回给前端核对，不入库
@@ -2208,14 +2244,14 @@ def auto_api(action, body):
         ok, msg, ntid = autorun.create_task("manual", "selftest-" + str(int(time.time())), "【测试】开工确认联调：README 加一行", "autotest",
                                             repo, "在 README.md 末尾加一行「开工确认联调」，提交即可。", {}, auto=True)
         return ok, {"ok": ok, "msg": msg, "id": ntid}
-    if action in ("start_go", "start_no"):
-        note = str(body.get("text") or "").strip()
-        ok, msg = autorun.confirm_start(tid, action == "start_go", note)
+    if action in ("start_go", "start_no", "start_done"):
+        note = str(body.get("text") or "").strip() if action != "start_done" else ""
+        ok, msg = autorun.start_handled(tid) if action == "start_done" else autorun.confirm_start(tid, action == "start_go", note)
         if ok:
             t = autorun.S["tasks"].get(tid) or {}
             c = t.get("start_card") or {}
             if c.get("biz") and not c.get("used"):
-                c["used"] = "s_go" if action == "start_go" else "s_no"
+                c["used"] = action.replace("start_", "s_")
                 threading.Thread(target=cardapprove.update, args=({"card": c}, cardapprove.picked(c["used"]) + "（在电脑上点的）" + (f"（意见：{note[:80]}）" if note else "") + "\n" + ("✅ " if action == "start_go" else "⚪ ") + msg),
                                  kwargs={"pick": c["used"]}, daemon=True).start()
         return ok, {"ok": ok, "msg": msg}
