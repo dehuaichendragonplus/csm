@@ -239,6 +239,8 @@ a:hover { text-decoration: underline; }
 .kpi .klbl { font-size: 11px; color: var(--ink-3); }
 .kpi .kval { font-size: 20px; font-weight: 650; letter-spacing: -0.02em; font-family: "IBM Plex Mono", "SF Mono", monospace; font-variant-numeric: tabular-nums; }
 .kpi .ksub { font-size: 11px; color: var(--ink-2); }
+.kpi .kval.hero { font-size: 30px; line-height: 1.15; font-weight: 700; color: var(--green); }
+.kpi .kval.hero small { margin-left: 6px; font-size: 12px; font-weight: 500; color: var(--ink-3); }
 
 /* Rows */
 .list { display: flex; flex-direction: column; }
@@ -1933,8 +1935,8 @@ function renderMetrics() {
   const tt = m.today_tokens || {};
   const wCache = (wt.cache_read || 0) + (wt.cache_create || 0);
   $("#kpiGrid").innerHTML = `
-    <div class="kpi"><span class="klbl">今日花费 / 预算</span><span class="kval">$${m.today_cost.toFixed(2)}</span><span class="ksub">日限 $${m.daily_budget.toFixed(2)} · 近7日 $${m.week_cost.toFixed(2)}</span></div>
-    <div class="kpi"><span class="klbl">近 7 日 Token 消耗</span><span class="kval">${fmtTok(wt.total || 0)}</span><span class="ksub">今日 ${fmtTok(tt.total || 0)} · 入 ${fmtTok(wt.input)} / 出 ${fmtTok(wt.output)} / 缓 ${fmtTok(wCache)}</span></div>
+    <div class="kpi"><span class="klbl">今日 Token / 花费</span><span class="kval hero">${fmtTok(tt.total || 0)}<small>Token</small></span><span class="ksub">花费 $${m.today_cost.toFixed(2)} / 日限 $${m.daily_budget.toFixed(2)} · 近7日 $${m.week_cost.toFixed(2)}</span></div>
+    <div class="kpi"><span class="klbl">近 7 日 Token 消耗</span><span class="kval">${fmtTok(wt.total || 0)}</span><span class="ksub">入 ${fmtTok(wt.input)} / 出 ${fmtTok(wt.output)} / 缓 ${fmtTok(wCache)}</span></div>
     <div class="kpi"><span class="klbl">单任务平均 Token</span><span class="kval">${m.token_task_count ? fmtTok(m.avg_tokens_per_task || 0) : '—'}</span><span class="ksub">已采样 ${m.token_task_count || 0} 个任务 · 一次通过率 ${m.first_pass_rate === null ? '—' : m.first_pass_rate + '%'}</span></div>
     <div class="kpi"><span class="klbl">沉淀项目规则</span><span class="kval">${m.rules_count}</span><span class="ksub">打回自动提炼 · 审核样本 ${m.reviewed_total} 条</span></div>
   `;
