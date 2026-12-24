@@ -19,7 +19,7 @@ class TestProjectQueue(tim.Base):
         return self.task(tid, repo or os.path.join(self.root, project), project=project, source=source, status=status,
                          created_ts=1000 + order)
 
-    def run_scheduler(self, rounds):
+    def run_scheduler(self, rounds, budget=0):
         """空转调度循环 rounds 次，返回依次开工的任务"""
         started, naps = [], [0]
 
@@ -35,7 +35,7 @@ class TestProjectQueue(tim.Base):
         with mock.patch.object(autorun, "start_task", side_effect=start), \
                 mock.patch.object(autorun.threading, "Thread", tim.SyncThread), \
                 mock.patch.object(autorun.time, "sleep", side_effect=sleep), \
-                mock.patch.dict(autorun.S["settings"], {"paused": False, "daily_budget": 0}):
+                mock.patch.dict(autorun.S["settings"], {"paused": False, "daily_budget": budget}):
             with self.assertRaises(StopLoop):
                 autorun.scheduler_loop()
         return started
@@ -68,6 +68,15 @@ class TestProjectQueue(tim.Base):
         a2 = self.q("a2", "A", 2)
         self.assertEqual(autorun.pick_next()["id"], "a1")
         self.assertIn("依次处理", a2["wait_reason"])
+
+    def test_over_budget_shows_reason_and_resumes_after_raise(self):
+        done = self.q("a1", "A", 1, status="cancelled")
+        done["costs"] = [[time.strftime("%Y-%m-%d"), 155.16]]
+        b1 = self.q("b1", "B", 2)
+        self.assertEqual(self.run_scheduler(2, budget=100), [], "预算用完不开新任务")
+        self.assertIn("今日预算已用完（$155.16 / $100.00）", b1["wait_reason"])
+        self.assertEqual(self.run_scheduler(2, budget=200), ["b1"], "调高预算后自动开工")
+        self.assertFalse(b1.get("wait_reason"))
 
 
 if __name__ == "__main__":

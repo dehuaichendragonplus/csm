@@ -2803,13 +2803,22 @@ def diff_text(tid):
 
 # ---------- 调度 ----------
 
+def budget_wait_reason():
+    """今日花费到了每日预算、不能再开新任务时的说明；没到（或预算设为 0 不限）返回空串"""
+    budget, cost = S["settings"]["daily_budget"], today_cost()
+    if not budget or cost < budget:
+        return ""
+    return f"今日预算已用完（${cost:.2f} / ${budget:.2f}），在设置里调高每日预算后自动开工，或等明天"
+
+
 def pick_next():
-    """下一个能开工的排队任务（最早派的优先）。同项目有任务在做、或主仓库被占着的先跳过，原因记在 wait_reason 上给页面看。"""
+    """下一个能开工的排队任务（最早派的优先）。同项目有任务在做、主仓库被占着、或今日预算用完的先跳过，原因记在 wait_reason 上给页面看。"""
     with lock:
         queued = sorted((t for t in S["tasks"].values() if t["status"] == "queued"), key=lambda t: t["created_ts"])
+    over_budget = budget_wait_reason() if queued else ""
     ready = []          # 各项目排在最前面、现在就能开工的
     for q in queued:
-        why = wait_reason(q)
+        why = wait_reason(q) or over_budget
         first = next((r for r in ready if same_project(r, q)), None) if not why else None
         if first:
             why = f"同项目排在「{first['title'][:30]}」后面，依次处理"
@@ -2832,10 +2841,8 @@ def scheduler_loop():
             st = S["settings"]
             if st["paused"]:
                 continue
-            nxt = pick_next()          # 不同项目可以同时跑，不设总数上限；同项目由 pick_next 保证依次来
+            nxt = pick_next()          # 不同项目可以同时跑，不设总数上限；同项目依次来、预算用完不开工都由 pick_next 保证
             if not nxt:
-                continue
-            if st["daily_budget"] and today_cost() >= st["daily_budget"]:
                 continue
             threading.Thread(target=start_task, args=(nxt["id"],), daemon=True).start()
             time.sleep(2)
