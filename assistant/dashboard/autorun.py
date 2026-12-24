@@ -60,7 +60,6 @@ DEFAULT_SETTINGS = {
     "build_only_mine": True,    # 只处理我触发的构建
     "auto_reopen": True,
     "start_confirm": {"req": True, "jira": True, "build": True, "res": True, "reopen": True},   # 自动派的活开工前要我在钉钉确认        # QA 打回（Jira 重开 / 已完成需求群里说没改好）自动续做（仍受项目白名单限制）
-    "auto_res": False,          # 群里说资源到了（推到美术库了 / 传了一波资源）自动接力
     "res_settle_min": 10,
     "card_approve": True,       # 进入待审时往我的钉钉单聊发审批卡片，手机上点通过 / 打回 / 放弃
     "inplace": True,            # 需求 / Jira / 手动任务直接在项目主仓库开任务分支修改、验证（关掉则退回独立 worktree）
@@ -353,7 +352,7 @@ def update_settings(patch):
         st = S["settings"]
         before = json.loads(json.dumps(st))
         _merge_authz(st, patch)
-        for k in ("auto_req", "auto_jira", "auto_build", "auto_res"):
+        for k in ("auto_req", "auto_jira", "auto_build"):
             if st.get(k) and not before.get(k):   # 仅在从未开启切到开启时建立新基线
                 S["baseline"][k] = None
         for k, v in patch.items():
@@ -2886,7 +2885,10 @@ def auto_pick_loop(build_req_ctx, build_jira_ctx):
             groups = {k: v for k, v in groups.items() if not any(r.get("handled") for r in v)
                       and HOOKS["req_assigned"](v)}      # 只处理明确指派给我的需求
             if st["auto_req"]:
-                pick(groups, "auto_req", "req", allow, build_req_ctx, wait=True)
+                # 资源到达消息隔久了就不再自动接单（列表里仍可手动派活），免得翻出历史消息
+                fresh = {k: v for k, v in groups.items() if not any(r.get("res") for r in v)
+                         or min(minutes_since(r.get("when") or "") or 0 for r in v) < RES_PICK_MIN}
+                pick(fresh, "auto_req", "req", allow, build_req_ctx, wait=True)
                 check_waiting(groups, build_req_ctx)
             if st["auto_build"]:
                 pool = {}
@@ -2896,8 +2898,6 @@ def auto_pick_loop(build_req_ctx, build_jira_ctx):
                             continue
                         pool[f'{b["key"]}#{b["number"]}'] = [b]
                 pick_builds(pool, allow)
-            if st["auto_res"]:
-                pick_res(allow)
             if time.time() - S.get("_res_follow_at", 0) > 300:
                 S["_res_follow_at"] = time.time()
                 res_follow()
@@ -2906,6 +2906,9 @@ def auto_pick_loop(build_req_ctx, build_jira_ctx):
                 pick(pool, "auto_jira", "jira", allow, build_jira_ctx)
         except Exception as ex:
             ledger("-", "auto_pick", False, ex)
+
+
+RES_PICK_MIN = 6 * 60
 
 
 def pick(groups, key, source, allow, builder, wait=False):
@@ -2953,35 +2956,6 @@ AI 提炼的需求：{title}
 只输出一个 JSON：{{"ready": true/false, "reason": "一句话理由", "missing": ["还缺什么/还在等谁确认…"], "final": "如果 ready，用一两句话写出最终结论"}}
 判 ready=false 的情况：还有未回答的关键问题、明确说了"等等/我再想想/晚点给你"、需要的资源或数值还没给、最后几条消息还在争论方案。
 """
-
-
-def pick_res(allow):
-    msgs = HOOKS["recent_messages"](30)
-    me = HOOKS["me_name"]()
-    pool = {}
-    for e in msgs:
-        if not resrelay.is_arrival(e, me) or not HOOKS["msg_assigned"](e):   # 必须是单聊 / @我 / 点名 / 引用我
-            continue
-        pool[e["message_id"]] = [e]
-    with lock:
-        base = S["baseline"].get("auto_res")
-        if base is None:
-            S["baseline"]["auto_res"] = list(pool)
-            save()
-            return
-        new = [k for k in pool if k not in base]
-        S["baseline"]["auto_res"] = list(dict.fromkeys(base + new))[-2000:]
-        save()
-    for k in new:
-        e = pool[k][0]
-        proj = e.get("project") or ""
-        if proj not in allow:
-            ledger("-", "res_skip", True, f"{e.get('chat')}：{e.get('content', '')[:40]}（项目 {proj or '未识别'} 不在白名单）")
-            continue
-        repo = HOOKS["repo_path_of"](proj)
-        hint = resrelay.branch_hint(repo, HOOKS["chat_text"](e)) if resrelay.res_dir(repo) else ""
-        create_res_task(proj, repo, {"ids": [e["message_id"]], "when": e.get("when"), "chat": e.get("chat"),
-                                     "sender": e.get("sender"), "content": e.get("content")}, hint, auto=True)
 
 
 def pick_builds(pool, allow):

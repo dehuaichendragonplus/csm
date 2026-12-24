@@ -712,9 +712,6 @@ pre.code {
             <div class="auth-strip" id="authStrip"></div>
             <div style="display:flex;gap:6px;flex-wrap:wrap">
               <button class="btn sm primary" onclick="openManualTask()">+ 手动派活</button>
-              <button class="btn sm" onclick="openResRelay()">资源接力</button>
-              <button class="btn sm" onclick="openRulesModal()">项目规则</button>
-              <button class="btn sm" onclick="openLedgerModal()">今日流水</button>
               <button class="btn sm warn" id="pauseBtn" onclick="togglePause()">暂停</button>
               <button class="btn sm danger" onclick="stopAll()">全部停止</button>
             </div>
@@ -930,7 +927,6 @@ const CAT_MAP = [
   ["req", "auto_req", "需求"],
   ["jira", "auto_jira", "Jira"],
   ["build", "auto_build", "构建"],
-  ["res", "auto_res", "资源"],
   ["reopen", "auto_reopen", "打回"],
 ];
 window.CAT_MAP = CAT_MAP;
@@ -3075,6 +3071,8 @@ function openPalette() {
     { lbl: "新建 AI 任务", act: () => openManualTask() },
     { lbl: "发起资源接力", act: () => openResRelay() },
     { lbl: "新建智能提醒", act: () => openReminderAdd() },
+    { lbl: "查看 / 编辑项目规则", act: () => openRulesModal() },
+    { lbl: "查看今日流水（AI 执行记录）", act: () => openLedgerModal() },
     { lbl: "检查连接与环境状态", act: () => { switchView("system"); runHealthCheck(); } },
     { lbl: "打开周报总结", act: () => window.CSM_ASSISTANT_SHELL ? window.CSM_ASSISTANT_SHELL.openWeeklyOverlay() : (location.href = "/weekly") },
     ...(D?.my_projects || []).map(p => ({ lbl: `筛选项目：${p}`, act: () => setProj(p) })),
@@ -3083,7 +3081,7 @@ function openPalette() {
     <div id="palList" class="list" style="margin-top:6px;max-height:300px;overflow:auto"></div>`, "", "narrow");
   const draw = q => {
     const hits = items.filter(x => !q || x.lbl.toLowerCase().includes(q.toLowerCase()));
-    $("#palList").innerHTML = hits.map((x, i) => `<button class="row" style="width:100%;border:none;border-bottom:1px solid var(--border);background:transparent;cursor:pointer;text-align:left" onclick="window._pal[${i}].act();closeModal()">${esc(x.lbl)}</button>`).join("");
+    $("#palList").innerHTML = hits.map((x, i) => `<button class="row" style="width:100%;border:none;border-bottom:1px solid var(--border);background:transparent;cursor:pointer;text-align:left" onclick="closeModal();window._pal[${i}].act()">${esc(x.lbl)}</button>`).join("");
     window._pal = hits;
   };
   draw("");

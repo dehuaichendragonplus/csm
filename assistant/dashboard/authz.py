@@ -16,8 +16,8 @@ ACTION_NAMES = {"merge": "合并到本地基线分支", "push": "推送到远端
                 "rebuild": "用原参数重新触发 Jenkins 构建"}
 SHORT = {"merge": "合并", "push": "推送", "jira": "Jira", "reply": "回群", "rebuild": "重构建"}
 LEVEL_NAMES = {"L1": "自动执行", "L2": "我确认后执行", "L3": "禁止"}
-CATS = {"req": "钉钉新需求", "jira": "新 Jira 单", "build": "构建失败自愈", "res": "资源到达接力", "reopen": "QA 打回续做"}
-CAT_SWITCH = {"req": "auto_req", "jira": "auto_jira", "build": "auto_build", "res": "auto_res", "reopen": "auto_reopen"}
+CATS = {"req": "钉钉新需求", "jira": "新 Jira 单", "build": "构建失败自愈", "reopen": "QA 打回续做"}
+CAT_SWITCH = {"req": "auto_req", "jira": "auto_jira", "build": "auto_build", "reopen": "auto_reopen"}
 MODE_NAMES = {"off": "不接", "confirm": "接单，我确认后开工", "auto": "接单并自动开工"}
 GATES = {"start": "开工", "accept": "验收", "reply": "回群", "settings": "修改授权"}
 VIAS = {"card": "钉钉卡片", "panel": "电脑面板", "auto": "按预先授权自动执行"}

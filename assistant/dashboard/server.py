@@ -43,6 +43,7 @@ import platform_compat
 import identity
 import discovery
 import repo_policy
+import resrelay
 import jenkins
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -300,6 +301,26 @@ def clean_req_content(text):
     return cleaned.strip()
 
 
+# 「美术资源到了」也是一种需求：进需求列表，之后和其他需求走同一套确认、派活流程
+RES_ACTION = "美术库有新资源：更新主仓库的 Res 指针，并检查程序侧要不要跟着改"
+RES_WAVE_HOURS = 2      # 同一个群同一项目在这个时间内的几条消息算同一波资源
+RES_HINT = """
+
+这条需求是「美术资源到达」：
+- 在 Res 子模块里 fetch，确认对应分支的新提交；把主仓库的 Res 子模块指针更新到它并提交（不需要检出时用 git update-index --cacheinfo 160000,<sha>,Res）；
+- 美术库里的内容只读，不要修改、提交或推送美术库；
+- 检查主仓库代码 / prefab / 配置是否引用了被删的资源或路径，新增内容在程序侧有没有对应配置；需要改就做最小改动；
+- 美术侧问题（缺图、命名不规范、配置没导出等）写进 questions，并在回群话术里点名需要谁处理。"""
+
+
+def res_requirement(verdict, project):
+    """AI 没判过或判成非需求时，资源到达消息仍按需求处理；AI 判成需求的保留它提炼的内容"""
+    if verdict and not verdict.get("fallback") and verdict.get("is_req"):
+        return verdict
+    return {**(verdict or {}), "is_req": True, "merge_into": "", "merged": None, "project": project,
+            "title": f"{project} 美术资源到达接力".strip(), "action": RES_ACTION, "summary": RES_ACTION}
+
+
 def collect_messages():
     state = load_json(STATE, {"handled": {}})
     overrides = state.get("override", {})
@@ -307,6 +328,7 @@ def collect_messages():
     known = {p["name"].lower(): p["name"] for p in all_projects()}
     since = (datetime.now() - timedelta(days=refine.LOOKBACK_DAYS)).strftime("%Y-%m-%d")
     reqs, live_builds = [], []
+    me, res_waves = me_name(), {}
     if os.path.exists(EVENTS):
         with open(EVENTS, encoding="utf-8") as f:
             lines = f.readlines()[-5000:]
@@ -326,7 +348,8 @@ def collect_messages():
             if when[:10] < since and not v:
                 continue
             rule_ok, rule_reason, cand = refine.rule_eval(e)
-            if not (cand or v or mid in overrides):
+            is_res = resrelay.is_arrival(e, me) and refine.addressed_to_me(e)
+            if not (cand or v or mid in overrides or is_res):
                 continue
             ai_ok = v is not None and not v.get("fallback")
             if mid in overrides:
@@ -338,7 +361,7 @@ def collect_messages():
             conf = (v or {}).get("confidence")
             ask = bool(ai_ok and mid not in overrides and isinstance(conf, (int, float))
                        and learning.ASK_LOW <= conf <= learning.ASK_HIGH and not (v or {}).get("merge_into"))
-            if not show and not (ai_ok and rule_ok) and mid not in overrides and not ask:
+            if not show and not (ai_ok and rule_ok) and mid not in overrides and not ask and not is_res:
                 continue  # 规则和 AI 都不认为是需求的候选不进列表；规则命中但被 AI 否决的进「AI 判定非需求」
             raw_proj = ((v or {}).get("project") or "").strip()
             # AI 给的项目不在名单里也照原样保留（多半是不属于我的项目），不能退回去按群名套到我的项目上
@@ -349,6 +372,17 @@ def collect_messages():
                      reason=rule_reason, rule_req=rule_ok, ai=v if ai_ok else None, show=show,
                      override=overrides.get(mid), ask=ask,
                      req_root=refine.root_of(mid, verdicts) if ai_ok and v.get("is_req") else mid)
+            if is_res and overrides.get(mid) is not False:
+                e.update(res=True, show=True, ask=False, ai=res_requirement(v, e["project"]))
+                if not (ai_ok and v.get("is_req")):      # AI 已归并过的沿用 AI 的分组
+                    key = (e.get("conversation_id"), e["project"])
+                    wave = res_waves.get(key)
+                    near = wave and when and wave[1] and datetime.strptime(when, "%Y-%m-%d %H:%M:%S") \
+                        - datetime.strptime(wave[1], "%Y-%m-%d %H:%M:%S") <= timedelta(hours=RES_WAVE_HOURS)
+                    # 已处理的那一波不再并入，否则新消息会跟着被藏起来
+                    if near and bool(state["handled"].get(wave[0])) == bool(e["handled"]):
+                        e["req_root"] = wave[0]
+                    res_waves[key] = (e["req_root"], when)
             reqs.append(e)
     reqs.sort(key=lambda r: r["when"], reverse=True)
     reqs.sort(key=lambda r: (1 if r.get("handled") else 0, 0 if r.get("mentioned") else 1))
@@ -2218,6 +2252,8 @@ def req_ctx(root, items):
     if msgs:
         prompt += ("\n\n群里围绕这个需求的完整讨论（按时间顺序，含没被判成需求的消息；以最后的结论为准，"
                    "前面被否定的方案不要做）：\n" + transcript_text(msgs))
+    if any(i.get("res") for i in items):
+        prompt += RES_HINT
     a = lead.get("ai") or {}
     a = {**a, **(a.get("merged") or {})}
     ids = [lead["message_id"]] + [i["message_id"] for i in items if i is not lead]
