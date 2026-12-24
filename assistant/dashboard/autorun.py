@@ -3178,6 +3178,13 @@ def jira_reassigned_to(key):
         return ""
 
 
+def recheck_jira_tasks(key):
+    """工单刚在面板上流转：清掉复查间隔，下一轮 check_reassigned 立刻处理它的任务"""
+    for t in list(S["tasks"].values()):
+        if t["source"] == "jira" and t["ref"] == key:
+            _reassign_checked.pop(t["id"], None)
+
+
 def check_reassigned():
     """没做完的 Jira 任务，工单已不在「我的未解决」里：
     - 已在别处解决（解决后经办人常会自动变成提单人，所以先看状态再看改派）：不管排队、待审还是出错，都关掉；

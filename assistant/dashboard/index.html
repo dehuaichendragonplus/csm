@@ -242,6 +242,7 @@ a:hover { text-decoration: underline; }
 .row-desc { font-size: 12px; color: var(--ink-2); line-height: 1.48; word-break: break-word; }
 .row-meta { font-size: 11px; color: var(--ink-3); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .row-acts { display: flex; align-items: center; gap: 5px; flex: none; flex-wrap: wrap; justify-content: flex-end; max-width: 300px; }
+@media (min-width: 761px) { #jiraList .row-acts { max-width: 180px; } }  /* 第 4 个按钮「已解决」换到第二行，不挤标题 */
 
 /* Badges & Buttons */
 .tag {
@@ -1433,6 +1434,7 @@ function renderOverview() {
           <button class="btn sm" onclick="openJiraDetail('${esc(j.key)}', false)">详情</button>
           ${autoBtn}
           ${desk ? `<button class="btn sm" onclick="openDesk('${desk.id}')">桌面进度</button>` : `<button class="btn sm" title="在桌面版 Claude 里新建会话，预填这张工单的上下文，由你确认后自己动手处理；发送后这里会显示进度" onclick="handleJira('${esc(j.key)}')">桌面处理</button>`}
+          ${jiraInProgress(j) ? `<button class="btn sm ok" title="直接把 Jira 状态流转为「已解决」" onclick="resolveJira('${esc(j.key)}', this)">已解决</button>` : ''}
         </div></div>`;
       }).join("");
 
@@ -1949,6 +1951,26 @@ async function startJira(key, btn) {
     }
     toast("派活失败：" + (e.message || e));
   }
+}
+const jiraInProgress = j => ["处理中", "in progress"].includes(String(j.status || "").trim().toLowerCase());
+async function resolveJira(key, btn, inModal) {
+  const task = buildJiraTaskMap()[String(key).toUpperCase()];
+  if (task && ["awaiting", "queued", "running", "desktop", "review", "error"].includes(task.status) &&
+      !confirm(`${key} 还有自主任务（${STATUS_LABEL[task.status][0]}），流转为已解决后任务会自动关闭，没合并的提交另存分支。继续？`)) return;
+  btn.disabled = true;
+  btn.textContent = "流转中…";
+  let r;
+  try {
+    r = await post("/api/auto/resolve_jira", { key });
+  } catch (e) {
+    r = { ok: false, msg: "流转失败：" + (e.message || e) };
+  }
+  toast(r.msg || (r.ok ? "已流转为已解决" : "流转失败"), r.ok ? 2800 : 8000);
+  if (!r.ok) {
+    btn.disabled = false;
+    btn.textContent = "已解决";
+  } else if (inModal) closeModal();
+  loadData();
 }
 async function handleJira(key) {
   const r = await post("/api/agent/jira", { key });
@@ -2773,7 +2795,8 @@ async function openJiraDetail(key, fromPool) {
   const foot = `${backBtn}
     <a class="btn" href="${esc(j.url)}" target="_blank">在 Jira 打开 ↗</a>
     ${jAutoBtn}
-    ${deskOf("jira", [j.key]) ? `<button class="btn" onclick="openDesk('${deskOf("jira", [j.key]).id}')">桌面进度</button>` : `<button class="btn" onclick="closeModal();handleJira('${esc(j.key)}')">桌面处理</button>`}`;
+    ${deskOf("jira", [j.key]) ? `<button class="btn" onclick="openDesk('${deskOf("jira", [j.key]).id}')">桌面进度</button>` : `<button class="btn" onclick="closeModal();handleJira('${esc(j.key)}')">桌面处理</button>`}
+    ${jiraInProgress(j) && ((D.jira || {}).mine || []).some(m => m.key === j.key) ? `<button class="btn ok" title="直接把 Jira 状态流转为「已解决」" onclick="resolveJira('${esc(j.key)}', this, true)">已解决</button>` : ''}`;
   replaceModal(`${esc(j.key)} · Jira 详情`, body, foot, "wide");
 }
 

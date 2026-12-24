@@ -609,6 +609,39 @@ def drop_done_mine(items, total):
     return left, total - (len(items) - len(left))
 
 
+_resolved_here = {}         # 在面板上点「已解决」的工单 -> 流转完成的时间
+RESOLVED_INDEX_LAG = 15     # Jira 搜索索引的延迟（秒）
+
+
+def drop_resolved_here(items, total, since):
+    """去掉刚在面板上点了「已解决」的单：since 是这次查询的发起时间，在它之后（或索引还没更新时）解决的，查回来的仍是旧状态"""
+    left = [i for i in items if _resolved_here.get(i.get("key"), 0) + RESOLVED_INDEX_LAG < since]
+    return left, total - (len(items) - len(left))
+
+
+def resolve_jira(key):
+    """「我的 Jira」上点「已解决」：直接流转工单并从列表去掉；只动指派给我的单，不发评论、不改其他字段"""
+    if not jira_assigned(key):
+        return False, f"{key} 不在「我的 Jira」里，没有改动"
+    who = autorun.jira_reassigned_to(key)       # 列表最多滞后 5 分钟，动手前再直接查一次经办人
+    if who:
+        return False, f"{key} 已改派给 {who}，没有改动"
+    try:
+        res = autorun.jira_resolve_issue(key)
+    except Exception as ex:
+        autorun.ledger("-", "jira", False, f"{key} 手动流转已解决失败：{ex}")
+        return False, f"{key} 流转失败：{ex}"
+    autorun.ledger("-", "jira", True, f"{key} 手动流转已解决：{res['detail']}")
+    with lock:
+        _resolved_here[key] = time.time()
+        J = data.get("jira") or {}
+        left = [i for i in J.get("mine") or [] if i.get("key") != key]
+        gone = len(J.get("mine") or []) - len(left)
+        data["jira"] = {**J, "mine": left, "mine_total": max(0, (J.get("mine_total") or 0) - gone)}
+    autorun.recheck_jira_tasks(key)
+    return True, f"{key} 当前已是「{res['to_status']}」" if res.get("already") else f"{key} 已流转为「{res['to_status']}」"
+
+
 JIRA_NOTICE_TICK = 10
 _jira_notice = {"offset": None}
 
@@ -623,12 +656,13 @@ def jira_loop():
             except Exception:
                 keys = []
         try:
+            asked = time.time()
             mine, mine_total = jira_search("assignee = currentUser() AND resolution = Unresolved ORDER BY priority DESC, updated DESC")
             qa, qa_total = jira_search('assignee was currentUser() AND assignee != currentUser() AND status in ("QA Review", "已解决") '
                                        "AND updated >= -30d ORDER BY updated DESC")
             fresh, fresh_total = jira_search(f'project in ({",".join(keys)}) AND created >= -3d ORDER BY created DESC', n=40) \
                 if keys else ([], 0)
-            mine, mine_total = drop_done_mine(mine, mine_total)
+            mine, mine_total = drop_resolved_here(*drop_done_mine(mine, mine_total), asked)
             mine_e = enrich_jira_items(mine)
             qa_e = enrich_jira_items(qa)
             fresh_e = enrich_jira_items(fresh)
@@ -2233,6 +2267,9 @@ def auto_api(action, body):
         target_path = (chosen_repo or {}).get("path") or spec["repo"]
         ok, msg, tid = autorun.create_task("jira", key, spec["title"], spec["project"], target_path, spec["context"], spec["meta"], repo_meta=chosen_repo)
         return ok, {"ok": ok, "msg": msg, "id": tid}
+    if action == "resolve_jira":
+        ok, msg = resolve_jira(str(body.get("key") or ""))
+        return ok, {"ok": ok, "msg": msg}
     if action == "start_build":
         key, num = body.get("key") or "", str(body.get("number") or "")
         with lock:
