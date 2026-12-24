@@ -1506,11 +1506,18 @@
       ${projs.map((p, pi) => `
         <div class="csm-card" data-pi="${pi}">
           <div class="csm-row">
-            <div><strong>${esc(p.name)}</strong> ${p.jira ? `<span class="csm-badge">${esc(p.jira)}</span>` : ''} <span class="csm-muted">${esc((p.aliases || []).join(', '))}</span></div>
+            <div><strong>${esc(p.name)}</strong> ${p.jira ? `<span class="csm-badge">${esc(p.jira)}</span>` : '<span class="csm-muted">未填 Jira Key</span>'} <span class="csm-muted">${esc((p.aliases || []).join(', '))}</span></div>
             <div style="display:flex;gap:6px">
+              <button class="csm-btn" data-edit-proj="${pi}">编辑</button>
               <button class="csm-btn" data-add-repo="${pi}">+ 添加仓库</button>
               <button class="csm-btn danger" data-del-proj="${esc(p.name)}">移除配置</button>
             </div>
+          </div>
+          <div class="csm-row" data-edit-row="${pi}" style="display:none;margin-top:8px;justify-content:flex-start">
+            <input class="csm-input" data-edit-jira="${pi}" value="${esc(p.jira || '')}" placeholder="Jira Key（可留空）" aria-label="${esc(p.name)} 的 Jira Key" style="width:120px">
+            <input class="csm-input" data-edit-aliases="${pi}" value="${esc((p.aliases || []).join(', '))}" placeholder="别名（逗号分隔）" aria-label="${esc(p.name)} 的别名" style="flex:1">
+            <button class="csm-btn primary" data-edit-save="${pi}">保存</button>
+            <button class="csm-btn" data-edit-cancel="${pi}">取消</button>
           </div>
           ${(p.repos || []).map((r, ri) => `
             <div class="csm-repo-line">
@@ -1562,6 +1569,51 @@
       await api('/api/projects', { method: 'POST', body: { name, jira, aliases: aliases.length ? aliases : [name.toLowerCase()], repos: [] } });
       await renderProjects(bd);
     };
+
+    // Jira Key / 别名：建好之后（含探索、智能关联导入的项目）也能改，不影响已关联的仓库
+    bd.querySelectorAll('[data-edit-proj]').forEach(btn => {
+      const pi = btn.dataset.editProj;
+      const p = projs[Number(pi)];
+      const row = bd.querySelector(`[data-edit-row="${pi}"]`);
+      const jiraEl = row.querySelector('[data-edit-jira]');
+      const aliasEl = row.querySelector('[data-edit-aliases]');
+      const saveBtn = row.querySelector('[data-edit-save]');
+      const close = () => {
+        row.style.display = 'none';
+        jiraEl.value = p.jira || '';
+        aliasEl.value = (p.aliases || []).join(', ');
+      };
+      const save = async () => {
+        const jira = jiraEl.value.trim().toUpperCase();
+        if (jira && !/^[A-Z][A-Z0-9_]*$/.test(jira)) {
+          alert('Jira Key 只能包含字母、数字和下划线，并以字母开头（例如 ABC）。');
+          jiraEl.focus();
+          return;
+        }
+        const aliases = Array.from(new Set(aliasEl.value.split(/[,，]/).map(s => s.trim()).filter(Boolean)));
+        saveBtn.disabled = true;
+        try {
+          await api(`/api/projects/${encodeURIComponent(p.name)}`, { method: 'PUT', body: { jira, aliases } });
+          await renderProjects(bd);
+        } catch (err) {
+          saveBtn.disabled = false;
+          alert(`保存失败：${err.message}`);
+        }
+      };
+      btn.onclick = () => {
+        if (row.style.display !== 'none') return close();
+        row.style.display = '';
+        jiraEl.focus();
+      };
+      saveBtn.onclick = save;
+      row.querySelector('[data-edit-cancel]').onclick = close;
+      [jiraEl, aliasEl].forEach(el => {
+        el.onkeydown = e => {
+          if (e.key === 'Enter') { e.preventDefault(); save(); }
+          if (e.key === 'Escape') { e.stopPropagation(); close(); }
+        };
+      });
+    });
 
     bd.querySelectorAll('[data-del-proj]').forEach(btn => {
       btn.onclick = async () => {

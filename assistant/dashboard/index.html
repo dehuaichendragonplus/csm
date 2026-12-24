@@ -166,6 +166,19 @@ a:hover { text-decoration: underline; }
 .chip:hover { border-color: var(--border-strong); color: var(--ink); background: var(--surface-hover); }
 .chip.active { background: var(--ink); color: var(--bg); border-color: var(--ink); font-weight: 600; }
 .chip .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--red); }
+/* 「其余 N」：暂时没事的项目收在这里，点开再选 */
+.chip.more { border-style: dashed; }
+.chip.more .caret { width: 0; height: 0; margin-left: 1px; border: 4px solid transparent; border-bottom-width: 0; border-top-color: currentColor; opacity: .75; }
+.proj-more {
+  position: fixed; z-index: 60; min-width: 190px; max-width: 300px; max-height: min(60vh, 420px); overflow: auto;
+  padding: 5px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--surface); box-shadow: var(--shadow);
+}
+.proj-more-hd { padding: 5px 8px 6px; font-size: 10.5px; color: var(--ink-3); }
+.proj-more button {
+  display: flex; width: 100%; align-items: center; height: 28px; padding: 0 8px;
+  border: none; border-radius: 6px; background: transparent; color: var(--ink-2); font-size: 12px; text-align: left; cursor: pointer;
+}
+.proj-more button:hover, .proj-more button:focus-visible { background: var(--surface-hover); color: var(--ink); outline: none; }
 
 .top-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 .search-trigger {
@@ -872,6 +885,7 @@ pre.code {
 </div>
 
 <!-- Modal Root -->
+<div class="proj-more" id="projMore" role="menu" aria-label="暂时没有待办的项目" hidden></div>
 <div id="modalRoot" hidden></div>
 <div class="toast" id="toast" hidden></div>
 
@@ -994,7 +1008,10 @@ document.addEventListener("keydown", e => {
     e.preventDefault();
     openPalette();
   }
-  if (e.key === "Escape") closeModal();
+  if (e.key === "Escape") {
+    if (!$("#projMore").hidden) closeProjMore(true);
+    else closeModal();
+  }
 });
 
 // ========== Data Fetching ==========
@@ -1063,28 +1080,99 @@ function visibleReqGroups() {
   return groupReqs().filter(g => showNon || g.items.some(i => mineSet.has(i.message_id)));
 }
 
+// 顶栏页签数量是动态的：只摆「现在有事」的项目（有待办、构建/上传失败、AI 正在处理，或当前选中的），
+// 没事的收进「其余 N」。来了待办自动冒出来，清空后自动收回。项目不多时全摆出来，省得多点一下。
+const PROJ_FOLD_MIN = 5;
+const TASK_ACTIVE = ["diagnosing", "awaiting", "queued", "running", "desktop", "review", "applying"];
+let PROJ_REST = [];
+
+// 各项目的待办数，口径同左侧「今日待办」角标（待拍板 + 需求 + 我的 Jira）。不随当前选中的项目变，否则一筛选别的页签就全消失了
+function projStats() {
+  const stats = {};
+  const at = p => stats[p] || (stats[p] = { dec: 0, req: 0, jira: 0, red: false, busy: false });
+  const keep = PROJ_FILTER;
+  PROJ_FILTER = "";
+  try {
+    for (const it of buildDecideItems()) if (isMyProj(it.obj.project)) at(it.obj.project).dec++;
+    for (const g of visibleReqGroups()) if (g.lead.project) at(g.lead.project).req++;
+  } finally {
+    PROJ_FILTER = keep;
+  }
+  for (const j of ((D.jira || {}).mine || [])) if (isMyProj(j.mapped_project)) at(j.mapped_project).jira++;
+  for (const b of (D.build_groups || [])) if (isMyProj(b.project) && b.has_recent_failure) at(b.project).red = true;
+  for (const u of ((D.feeds || {}).uploads || [])) if (isMyProj(u.project) && (u.collision || u.status === "failed")) at(u.project).red = true;
+  for (const t of ((D.auto || {}).tasks || [])) if (isMyProj(t.project) && TASK_ACTIVE.includes(t.status)) at(t.project).busy = true;
+  return stats;
+}
+
 function renderProjStrip() {
   const projs = D.my_projects || [];
-  const reqByProj = {};
-  for (const g of visibleReqGroups()) {
-    const p = g.lead.project || "";
-    if (p) reqByProj[p] = (reqByProj[p] || 0) + 1;
-  }
-  const failByProj = new Set((D.build_groups || []).filter(b => isMyProj(b.project) && b.has_recent_failure).map(b => b.project));
-  for (const u of ((D.feeds || {}).uploads || [])) if (isMyProj(u.project) && (u.collision || u.status === "failed")) failByProj.add(u.project);
+  const stats = projStats();
+  const none = { dec: 0, req: 0, jira: 0, red: false, busy: false };
+  const todo = s => s.dec + s.req + s.jira;
+  const live = p => p === PROJ_FILTER || todo(stats[p] || none) > 0 || (stats[p] || none).red || (stats[p] || none).busy;
+  const fold = projs.length > PROJ_FOLD_MIN;
+  PROJ_REST = fold ? projs.filter(p => !live(p)) : [];
 
   const html = [`<button class="chip ${!PROJ_FILTER ? 'active' : ''}" onclick="setProj('')">全部</button>`];
-  for (const p of projs) {
-    const cnt = reqByProj[p] || 0;
-    const red = failByProj.has(p);
-    html.push(`<button class="chip ${PROJ_FILTER === p ? 'active' : ''}" onclick="setProj('${esc(p)}')">${red ? '<span class="dot"></span>' : ''}${esc(p)}${cnt ? ` <span class="mono">${cnt}</span>` : ''}</button>`);
+  for (const p of (fold ? projs.filter(live) : projs)) {
+    const s = stats[p] || none;
+    const cnt = todo(s);
+    const tip = [s.dec && `待拍板 ${s.dec}`, s.req && `需求 ${s.req}`, s.jira && `Jira ${s.jira}`, s.red && "构建或上传有失败", s.busy && "AI 处理中"].filter(Boolean).join(" · ");
+    html.push(`<button class="chip ${PROJ_FILTER === p ? 'active' : ''}" title="${esc(tip || "暂无待办")}" onclick="setProj('${esc(p)}')">${s.red ? '<span class="dot"></span>' : ''}${esc(p)}${cnt ? ` <span class="mono">${cnt}</span>` : ''}</button>`);
+  }
+  if (PROJ_REST.length) {
+    html.push(`<button class="chip more" id="projMoreBtn" aria-haspopup="menu" aria-expanded="false" title="暂时没有待办的项目，点开可以选" onclick="toggleProjMore(event)">其余 ${PROJ_REST.length}<span class="caret"></span></button>`);
   }
   const strip = $("#projStrip");
   const left = strip.scrollLeft;      // 定时刷新会重建页签，别把用户滑到的位置弹回去
   strip.innerHTML = html.join("");
   strip.scrollLeft = left;
   syncProjStrip();
+  if (!$("#projMore").hidden) drawProjMore();   // 菜单开着时页签被定时刷新重建：内容和位置跟着更新
 }
+function drawProjMore() {
+  const box = $("#projMore");
+  const key = PROJ_REST.join("\n");
+  if (box.dataset.key !== key) {      // 内容没变就不重建，免得键盘焦点被定时刷新打掉
+    box.dataset.key = key;
+    box.innerHTML = `<div class="proj-more-hd">暂时没有待办的项目</div>` +
+      PROJ_REST.map((p, i) => `<button role="menuitem" onclick="pickProjMore(${i})">${esc(p)}</button>`).join("");
+  }
+  placeProjMore();
+}
+function placeProjMore() {
+  const box = $("#projMore"), btn = $("#projMoreBtn");
+  if (box.hidden) return;
+  if (!btn) return closeProjMore();
+  const r = btn.getBoundingClientRect();
+  box.style.top = `${r.bottom + 6}px`;
+  box.style.left = `${Math.max(8, Math.min(r.left, innerWidth - box.offsetWidth - 8))}px`;
+  btn.setAttribute("aria-expanded", "true");
+}
+function toggleProjMore(e) {
+  e.stopPropagation();
+  const box = $("#projMore");
+  if (!box.hidden) return closeProjMore();
+  box.hidden = false;
+  drawProjMore();
+  if (e.detail === 0) box.querySelector("button")?.focus();   // 键盘打开的，把焦点送进菜单
+}
+function closeProjMore(refocus) {
+  const box = $("#projMore");
+  if (box.hidden) return;
+  box.hidden = true;
+  const btn = $("#projMoreBtn");
+  if (btn) btn.setAttribute("aria-expanded", "false");
+  if (btn && refocus) btn.focus();
+}
+function pickProjMore(i) {
+  const p = PROJ_REST[i];
+  closeProjMore();
+  if (p) setProj(p);
+}
+document.addEventListener("click", e => { if (!e.target.closest("#projMore")) closeProjMore(); });
+window.addEventListener("resize", () => closeProjMore());
 function syncProjStrip() {
   const el = $("#projStrip"), wrap = $("#projWrap");
   const max = el.scrollWidth - el.clientWidth;
@@ -1097,7 +1185,7 @@ function scrollProjStrip(dir) {
 }
 function initProjStrip() {
   const el = $("#projStrip");
-  el.addEventListener("scroll", syncProjStrip, { passive: true });
+  el.addEventListener("scroll", () => { syncProjStrip(); placeProjMore(); }, { passive: true });
   // 普通鼠标只有竖向滚轮：悬停在项目栏上时转成横向滑动
   el.addEventListener("wheel", e => {
     if (el.scrollWidth <= el.clientWidth || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;

@@ -91,6 +91,72 @@ class TestServerIntegration(unittest.TestCase):
         self.assertFalse(any(p["name"] == "TempTestProj" for p in deleted["projects"]))
         self.assertTrue(os.path.isdir(self.demo_repo))
 
+    def test_jira_key_and_aliases_editable_after_repo_linked(self):
+        srv = self.srv_mod
+        code, _ = _http_json(f"{self.base}/api/projects", "POST", {
+            "name": "EditKeyProj",
+            "jira": "EKP",
+            "aliases": ["editkey"],
+            "repos": [{"path": self.demo_repo, "type": "code", "label": "主工程"}],
+        })
+        self.assertEqual(code, 200)
+        try:
+            # 只改 Jira Key 和别名，不带 repos：已关联的仓库原样保留
+            srv._jira_wake.clear()
+            code, updated = _http_json(f"{self.base}/api/projects/EditKeyProj", "PUT", {
+                "jira": "EKP2",
+                "aliases": ["editkey", "改名后的别名"],
+            })
+            self.assertEqual(code, 200)
+            proj = next(p for p in updated["projects"] if p["name"] == "EditKeyProj")
+            self.assertEqual(proj["jira"], "EKP2")
+            self.assertEqual(proj["aliases"], ["editkey", "改名后的别名"])
+            self.assertEqual(len(proj["repos"]), 1)
+            self.assertEqual(srv.project_of("EKP2-12 崩溃"), "EditKeyProj")
+            self.assertEqual(srv.project_of("改名后的别名 出包了"), "EditKeyProj")
+            self.assertEqual(srv.project_of("EKP-12 崩溃"), "")
+            self.assertTrue(srv._jira_wake.is_set(), "改了 Jira Key 应立即唤醒 Jira 刷新")
+
+            # 只动仓库设置不影响工单归属，不该白白触发一轮 Jira 查询
+            srv._jira_wake.clear()
+            code, _ = _http_json(f"{self.base}/api/projects/EditKeyProj", "PUT", {
+                "repos": [{"path": self.demo_repo, "type": "art", "label": "主工程"}],
+            })
+            self.assertEqual(code, 200)
+            self.assertFalse(srv._jira_wake.is_set())
+
+            # Jira Key 和别名都可以清空
+            code, cleared = _http_json(f"{self.base}/api/projects/EditKeyProj", "PUT", {"jira": "", "aliases": []})
+            self.assertEqual(code, 200)
+            proj = next(p for p in cleared["projects"] if p["name"] == "EditKeyProj")
+            self.assertEqual((proj["jira"], proj["aliases"]), ("", []))
+            self.assertEqual(srv.project_of("EKP2-12 崩溃"), "")
+        finally:
+            _http_json(f"{self.base}/api/projects/EditKeyProj", "DELETE")
+
+    def test_jira_keys_revalidated_when_configured_keys_change(self):
+        from unittest import mock
+        srv = self.srv_mod
+        calls = []
+
+        def fake_valid():
+            calls.append(1)
+            return [p["jira"] for p in srv.CFG["projects"] if p.get("jira")]
+
+        saved = list(srv.CFG["projects"])
+        try:
+            with mock.patch.object(srv, "jira_valid_keys", fake_valid), \
+                    mock.patch.dict(srv._jira_keys, {"of": None, "ok": []}):
+                srv.CFG["projects"] = [{"name": "A", "jira": "AAA", "aliases": []}]
+                self.assertEqual(srv.jira_keys(), ["AAA"])
+                self.assertEqual(srv.jira_keys(), ["AAA"])
+                self.assertEqual(len(calls), 1, "key 没变时沿用上次的校验结果")
+                srv.CFG["projects"][0]["jira"] = "BBB"
+                self.assertEqual(srv.jira_keys(), ["BBB"])
+                self.assertEqual(len(calls), 2, "改了 Jira Key 要重新校验，不能一直用启动时的旧 key")
+        finally:
+            srv.CFG["projects"] = saved
+
     def test_discover_scan_and_apply_respects_ignored(self):
         code, scanned = _http_json(f"{self.base}/api/projects/discover/scan", "POST", {
             "roots": [self.scan_root],
