@@ -465,14 +465,13 @@ def send_digest_to_self(text, title="工作台摘要"):
     """优先用 dws 给自己发一条 Markdown 卡片/消息；失败则弹桌面通知。"""
     try:
         # 复用 dws aicard preview 或单聊消息
-        p = subprocess.run(["dws", "contact", "user", "get-self"], capture_output=True, text=True, timeout=12)
+        p = platform_compat.run_dws(["contact", "user", "get-self"], timeout=12)
         js = json.loads(p.stdout or "{}")
         m = js["result"][0]["orgEmployeeModel"]
         uid = str(m.get("userId") or "")
         if uid:
             payload = {"title": title, "text": text}
-            p2 = subprocess.run(["dws", "chat", "message", "send", "--user-id", uid, "--content", text],
-                                capture_output=True, text=True, timeout=20)
+            p2 = platform_compat.run_dws(["chat", "message", "send", "--user-id", uid, "--content", text], timeout=20)
             if p2.returncode == 0:
                 return True, "已发送到你的钉钉单聊"
     except Exception:
@@ -485,8 +484,7 @@ def send_digest_to_self(text, title="工作台摘要"):
 def sync_minutes():
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
     try:
-        p = subprocess.run(["dws", "minutes", "list", "--limit", "8", "-f", "json"],
-                           capture_output=True, text=True, timeout=20)
+        p = platform_compat.run_dws(["minutes", "list", "--limit", "8", "-f", "json"], timeout=20)
         if p.returncode != 0:
             msg = (p.stderr or p.stdout or "暂未开启或命令不支持").strip()[:120]
             with lock:

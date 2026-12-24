@@ -127,21 +127,21 @@ def download_item(item, timeout=45):
         ext = os.path.splitext(item.get("label") or "")[1].lower()
         if not re.match(r"^\.[a-z0-9]{1,8}$", ext):
             ext = ".bin"
-        cmd = ["dws", "drive", "download", item_id, "-o", tmp_path]
+        cmd = ["drive", "download", item_id, "-o", tmp_path]
     else:
         ext = ".png"
-        cmd = ["dws", "chat", "message", "download-media", item_id, "-o", tmp_path]
+        cmd = ["chat", "message", "download-media", item_id, "-o", tmp_path]
 
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        p = platform_compat.run_dws(cmd, timeout=timeout)
         if p.returncode != 0 or not os.path.exists(tmp_path) or os.path.getsize(tmp_path) == 0:
             # 某些版本 dws 使用 --media-id / --output 参数，做一次兼容尝试
             if source == "mediaId":
-                p = subprocess.run(["dws", "chat", "message", "download-media", "--media-id", item_id, "--output", tmp_path],
-                                   capture_output=True, text=True, timeout=timeout)
+                p = platform_compat.run_dws(["chat", "message", "download-media", "--media-id", item_id, "--output", tmp_path],
+                                            timeout=timeout)
             elif source == "fileId":
-                p = subprocess.run(["dws", "drive", "download", "--file-id", item_id, "--output", tmp_path],
-                                   capture_output=True, text=True, timeout=timeout)
+                p = platform_compat.run_dws(["drive", "download", "--file-id", item_id, "--output", tmp_path],
+                                            timeout=timeout)
         if p.returncode != 0 or not os.path.exists(tmp_path) or os.path.getsize(tmp_path) == 0:
             if os.path.exists(tmp_path):
                 os.remove(tmp_path)
@@ -177,12 +177,12 @@ def _download_resource(item, key, timeout):
     --output 只接受工作目录内相对路径，所以在缓存目录里下到临时子目录再挪出来。返回 (ok, path_or_err)；err 为空串表示命令不可用。"""
     sub = os.path.join(CACHE_DIR, key + ".dl")
     shutil.rmtree(sub, ignore_errors=True) if os.path.isdir(sub) else (os.path.exists(sub) and os.remove(sub))
-    cmd = ["dws", "chat", "+messages-resource-download", "--resource-id", item["id"], "--message-id", item["message_id"],
+    cmd = ["chat", "+messages-resource-download", "--resource-id", item["id"], "--message-id", item["message_id"],
            "--output", key + ".dl", "-f", "json"]
     if item.get("conversation_id"):
         cmd += ["--open-conversation-id", item["conversation_id"]]
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=CACHE_DIR)
+        p = platform_compat.run_dws(cmd, timeout=timeout, cwd=CACHE_DIR)
     except (OSError, subprocess.TimeoutExpired) as ex:
         shutil.rmtree(sub, ignore_errors=True)
         return False, str(ex)[:160]

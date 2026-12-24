@@ -10,7 +10,6 @@
 """
 import json
 import os
-import subprocess
 import tempfile
 import threading
 import time
@@ -65,7 +64,7 @@ def save_state(st):
 
 
 def dws(args, timeout=120):
-    p = subprocess.run(["dws"] + args + ["-f", "json"], capture_output=True, text=True, timeout=timeout)
+    p = platform_compat.run_dws(args + ["-f", "json"], timeout=timeout)
     try:
         js = json.loads(p.stdout)
     except ValueError:
@@ -273,7 +272,7 @@ def do_publish(cfg, st, cycle_id):
             args = ["doc", "+create", "--name", name, "--content", "@" + os.path.basename(path), "--yes"]
             if cfg.get("doc_folder"):
                 args += ["--folder", cfg["doc_folder"]]
-            p = subprocess.run(["dws"] + args + ["-f", "json"], capture_output=True, text=True, timeout=180, cwd=HERE)
+            p = platform_compat.run_dws(args + ["-f", "json"], timeout=180, cwd=HERE)
             try:
                 js = json.loads(p.stdout)
             except ValueError:

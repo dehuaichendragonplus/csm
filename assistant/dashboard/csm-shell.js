@@ -371,7 +371,17 @@
     }
   }
 
-  async function renderSetup(bd) {
+  // 重新跑一次 dws auth status 并写回身份缓存；返回要提示的问题，空串表示正常
+  async function redetectIdentity() {
+    try {
+      const r = await api('/api/identity', { method: 'POST', body: { refresh: true } });
+      return (r.profile && r.profile.dws_error) || '';
+    } catch (e) {
+      return `刷新身份失败：${(e && e.message) || e}`;
+    }
+  }
+
+  async function renderSetup(bd, dwsNote = '') {
     const st = await refreshEnv();
     const hostSt = hostState || (bridge ? await bridge.getStatus().catch(() => null) : null);
     if (hostSt) hostState = hostSt;
@@ -455,6 +465,7 @@
 
     const logEl = bd.querySelector('#csm-dws-log');
     const appendLog = txt => { logEl.style.display = 'block'; logEl.textContent += txt; logEl.scrollTop = logEl.scrollHeight; };
+    if (dwsNote) appendLog(`${dwsNote}\n`);
     clearDwsLogSub();
     if (bridge && bridge.onDwsLoginOutput) dwsLogUnsub = bridge.onDwsLoginOutput(d => appendLog(d.text || ''));
     const isoBtn = bd.querySelector('#csm-switch-isolated');
@@ -462,7 +473,14 @@
       isoBtn.onclick = async () => { isoBtn.disabled = true; await bridge.openIsolated(); };
     }
 
-    bd.querySelector('#csm-env-recheck').onclick = async () => { clearDwsLogSub(); await renderSetup(bd); };
+    const recheckBtn = bd.querySelector('#csm-env-recheck');
+    recheckBtn.onclick = async () => {
+      recheckBtn.disabled = true;
+      recheckBtn.textContent = '刷新中…';
+      const err = await redetectIdentity();
+      clearDwsLogSub();
+      await renderSetup(bd, err && `⚠️ ${err}`);
+    };
     const instBtn = bd.querySelector('#csm-dws-install');
     if (instBtn) {
       instBtn.onclick = async () => {
@@ -498,7 +516,7 @@
       deviceBtn.disabled = false;
       if (r.ok) {
         appendLog('\n✅ 授权成功，正在刷新身份…\n');
-        await api('/api/identity', { method: 'POST', body: { refresh: true } }).catch(() => {});
+        const err = await redetectIdentity();
         if (bridge.startMonitor) bridge.startMonitor();
         clearDwsLogSub();
         await renderSetup(bd, err && `⚠️ 授权已完成，但状态没刷新出来：${err}`);

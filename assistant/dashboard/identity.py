@@ -110,8 +110,8 @@ def detect_dws_identity(dws_bin: str | None = None) -> dict:
     try:
         p = platform_compat.run_utf8([exe, "auth", "status"], timeout=10)
         return parse_dws_auth_status(p.stdout or "")
-    except Exception:
-        return parse_dws_auth_status("")
+    except Exception as ex:
+        return {**parse_dws_auth_status(""), "error": f"执行 dws auth status 失败：{ex}"[:200]}
 
 
 def _git_config_get(git_bin: str, args: list[str], cwd: str | None = None) -> str:
@@ -184,8 +184,9 @@ def refresh_profile(
     current = load_profile(path)
     dws = detect_dws_identity()
     git = detect_git_identity(repo_dirs)
-    current["dws_authenticated"] = bool(dws.get("authenticated"))
-    current["dws_refresh_expires_at"] = dws.get("refresh_expires_at") or ""
+    if not dws.get("error"):      # dws 没跑起来 / 超时不等于未登录，保留上次状态
+        current["dws_authenticated"] = bool(dws.get("authenticated"))
+        current["dws_refresh_expires_at"] = dws.get("refresh_expires_at") or ""
     if dws.get("user_name"):
         current["user_name"] = dws["user_name"]
     if dws.get("user_id"):
@@ -206,7 +207,8 @@ def refresh_profile(
             current["jira_username"] = jira["name"]
             current["jira_display_name"] = jira["display_name"]
             current["jira_email"] = jira["email"]
-    return save_profile(path, current)
+    # dws_error 只随本次结果返回给界面，不落盘
+    return {**save_profile(path, current), "dws_error": dws.get("error") or ""}
 
 
 def my_names(profile: dict) -> list[str]:

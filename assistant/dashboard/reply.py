@@ -12,12 +12,13 @@ import json
 import subprocess
 
 import agent
+import platform_compat
 
 _sender_cache = {}  # message_id -> (senderId, sender)
 
 
 def _dws(args, timeout=60):
-    p = subprocess.run(["dws"] + args + ["-f", "json"], capture_output=True, text=True, timeout=timeout)
+    p = platform_compat.run_dws(args + ["-f", "json"], timeout=timeout)
     try:
         js = json.loads(p.stdout or "{}")
     except ValueError:

@@ -267,8 +267,8 @@ def backfill_builds():
     cache = load_json(BUILD_CACHE, {})
     if cache.get("at") and time.time() - cache["at"] < 600 and all(b.get("path") for b in cache.get("builds", [])):
         return cache.get("builds", [])
-    code, out, err = run(["dws", "chat", "+chat-list", "--types", "group", "--page-all", "--page-size", "100",
-                          "--page-limit", "50", "-f", "json"], timeout=180)
+    out = platform_compat.run_dws(["chat", "+chat-list", "--types", "group", "--page-all", "--page-size", "100",
+                                   "--page-limit", "50", "-f", "json"], timeout=180).stdout
     groups = []
     try:
         groups = [c for c in json.loads(out).get("chats", []) if is_build_chat(c.get("name"))]
@@ -276,8 +276,8 @@ def backfill_builds():
         pass
     builds = []
     for g in groups:
-        code, out, err = run(["dws", "chat", "+chat-messages", "--group", g["openConversationId"], "--limit", "30",
-                              "--no-reactions", "-f", "json"], timeout=60)
+        out = platform_compat.run_dws(["chat", "+chat-messages", "--group", g["openConversationId"], "--limit", "30",
+                                       "--no-reactions", "-f", "json"], timeout=60).stdout
         try:
             msgs = json.loads(out).get("messages", [])
         except Exception:
@@ -899,8 +899,7 @@ def group_todos(todos):
 
 
 def dws_json(args, timeout=60):
-    code, out, err = run(["dws"] + args + ["-f", "json"], timeout)
-    js = json.loads(out)
+    js = json.loads(platform_compat.run_dws(args + ["-f", "json"], timeout=timeout).stdout)
     return js.get("data", js)
 
 
@@ -1604,7 +1603,7 @@ def send_nudge(it, text, key):
     if it.get("kind") != "all-direct" and odid:
         args += ["--at-open-dingtalk-ids", odid]      # dws 自动补齐 @ 占位符
     try:
-        p = subprocess.run(["dws", *args], capture_output=True, text=True, timeout=90)
+        p = platform_compat.run_dws(args, timeout=90)
     except subprocess.TimeoutExpired:
         return False, "unknown", "超时"
     out = (p.stdout or "") + (p.stderr or "")

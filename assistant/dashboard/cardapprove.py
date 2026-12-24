@@ -30,7 +30,7 @@ _lock = threading.Lock()
 
 def dws(args, timeout=60, stdin=None):
     try:
-        p = subprocess.run(["dws", *args], capture_output=True, text=True, timeout=timeout, input=stdin)
+        p = platform_compat.run_dws(args, timeout=timeout, input=stdin)
     except subprocess.TimeoutExpired:
         return False, {"error": "超时"}
     try:
@@ -492,8 +492,9 @@ def listener():
     while True:
         state["listener"] = "连接中"
         try:
-            p = subprocess.Popen(["dws", "event", "consume", "user_card_action_triggered", "--flatten", "-f", "ndjson"],
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            p = subprocess.Popen(platform_compat.dws_cmd(["event", "consume", "user_card_action_triggered", "--flatten", "-f", "ndjson"]),
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             threading.Thread(target=_watch_err, args=(p,), daemon=True).start()
             for line in p.stdout:
                 line = line.strip()

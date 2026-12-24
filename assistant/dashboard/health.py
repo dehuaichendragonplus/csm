@@ -113,7 +113,7 @@ def cleanup_caches(dry_run=False):
 
 def _check_dws_auth():
     try:
-        p = subprocess.run(["dws", "auth", "status"], capture_output=True, text=True, timeout=12)
+        p = platform_compat.run_dws(["auth", "status"], timeout=12)
         out = (p.stdout or "") + (p.stderr or "")
         if p.returncode != 0:
             return {"key": "dws_auth", "name": "钉钉 dws 登录态", "level": "error", "detail": out.strip()[:120] or "未登录或已失效"}

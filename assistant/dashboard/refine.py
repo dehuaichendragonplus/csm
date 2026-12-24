@@ -574,9 +574,8 @@ def notify_update(e, v):
 
 
 def _whoami():
-    import subprocess
     try:
-        p = subprocess.run(["dws", "auth", "status", "-f", "json"], capture_output=True, text=True, timeout=60)
+        p = platform_compat.run_dws(["auth", "status", "-f", "json"], timeout=60)
         return json.loads(p.stdout).get("user_name", "")
     except Exception:
         return ""

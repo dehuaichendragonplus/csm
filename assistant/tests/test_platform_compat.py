@@ -5,6 +5,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "dashboard")))
 
@@ -33,6 +34,19 @@ class TestPlatformCompat(unittest.TestCase):
                     os.environ.pop("PATHEXT", None)
                 else:
                     os.environ["PATHEXT"] = old_pathext
+
+    def test_find_executable_skips_npm_sh_shim_on_windows(self):
+        """npm 全局安装会同时生成 dws（sh 脚本）/ dws.cmd / dws.ps1，Windows 只能执行 .cmd"""
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("dws", "dws.cmd", "dws.ps1"):
+                with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
+                    f.write("")
+            with mock.patch.dict(os.environ, {"PATH": tmp, "PATHEXT": ".COM;.EXE;.BAT;.CMD"}):
+                for name in ("dws", "dws.cmd"):
+                    found = platform_compat.find_executable(name, extra_dirs=[], windows_override=True)
+                    self.assertEqual(found, os.path.join(tmp, "dws.cmd"))
+                os.remove(os.path.join(tmp, "dws.cmd"))
+                self.assertIsNone(platform_compat.find_executable("dws", extra_dirs=[], windows_override=True))
 
     def test_run_utf8_decodes_chinese(self):
         p = platform_compat.run_utf8([sys.executable, "-c", "print('钉钉私人助手-中文输出')"])
@@ -95,6 +109,50 @@ class TestPlatformCompat(unittest.TestCase):
         self.assertEqual(wrapped[1:4], ["/d", "/s", "/c"])
         self.assertEqual(wrapped[4], "C:\\npm\\dws.CMD")
         self.assertEqual(platform_compat.wrap_cmd_for_windows(["dws", "auth"], windows_override=False), ["dws", "auth"])
+
+    def test_wrap_cmd_for_windows_keeps_quotes_when_path_has_space(self):
+        """cmd /s /c 会剥掉首尾引号，用户名带空格时路径会断开；前面加 call 就不会被剥"""
+        exe = "C:\\Users\\Zhang San\\npm\\dws.cmd"
+        wrapped = platform_compat.wrap_cmd_for_windows([exe, "auth", "status"], windows_override=True)
+        self.assertEqual(wrapped[1:], ["/d", "/s", "/c", "call", exe, "auth", "status"])
+
+    def _npm_dir(self, tmp, native):
+        open(os.path.join(tmp, "dws.cmd"), "w").close()
+        exe = os.path.join(tmp, "node_modules", "dingtalk-workspace-cli", "vendor", "dws.exe")
+        if native:
+            os.makedirs(os.path.dirname(exe))
+            open(exe, "w").close()
+        return exe
+
+    def test_dws_cmd_runs_native_exe_behind_npm_shim(self):
+        """直接跑包里的 dws.exe，不经 cmd.exe：多行正文、引号、& 原样传递"""
+        text = '第一行\n第二行 "引号" & 100%'
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {"PATH": tmp, "PATHEXT": ".EXE;.CMD"}):
+            exe = self._npm_dir(tmp, native=True)
+            self.assertEqual(platform_compat.dws_cmd(["chat", "--content", text], windows_override=True),
+                             [exe, "chat", "--content", text])
+
+    def test_dws_cmd_refuses_unsafe_args_through_cmd_exe(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {"PATH": tmp, "PATHEXT": ".EXE;.CMD"}):
+            self._npm_dir(tmp, native=False)
+            self.assertIn("/c", platform_compat.dws_cmd(["auth", "status"], windows_override=True))
+            for bad in ("a\nb", "a & calc", 'say "hi"', "%PATH%"):
+                with self.assertRaises(OSError):
+                    platform_compat.dws_cmd(["chat", "--content", bad], windows_override=True)
+
+    def test_run_utf8_passes_input(self):
+        p = platform_compat.run_utf8([sys.executable, "-c", "import sys; print(sys.stdin.read())"], input="中文输入")
+        self.assertIn("中文输入", p.stdout)
+
+    def test_no_bare_dws_subprocess(self):
+        """Windows 上 subprocess 直接跑 "dws" 会找不到程序，必须走 run_dws / dws_cmd"""
+        root = os.path.dirname(platform_compat.__file__)
+        for name in sorted(os.listdir(root)):
+            if name.endswith(".py") and name != "platform_compat.py":
+                with open(os.path.join(root, name), encoding="utf-8") as f:
+                    self.assertNotRegex(f.read(), r"""(run|Popen)\(\s*\[\s*["']dws["']""", name)
 
     def test_is_process_alive_for_self_and_invalid_pid(self):
         self.assertTrue(platform_compat.is_process_alive(os.getpid()))

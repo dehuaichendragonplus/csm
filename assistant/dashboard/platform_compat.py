@@ -45,6 +45,17 @@ def _default_extra_dirs() -> list[str]:
     ]
 
 
+def _native_behind_npm_shim(path: str) -> str:
+    """npm 装的 dws.cmd 只是 node 转发脚本，真正的程序是包里的 dws.exe。能找到就直接用它：
+    经 cmd.exe 转发时，参数里的换行会截断命令，引号和 & | % 会被当成命令解析。"""
+    folder, base = os.path.split(path)
+    if base.lower() == "dws.cmd":
+        exe = os.path.join(folder, "node_modules", "dingtalk-workspace-cli", "vendor", "dws.exe")
+        if os.path.isfile(exe):
+            return exe
+    return path
+
+
 def find_executable(name: str, extra_dirs: list[str] | None = None, windows_override: bool | None = None) -> str | None:
     """跨平台查找 CLI 可执行文件，兼容 Windows PATHEXT (.cmd/.bat/.exe)。"""
     if not name:
@@ -58,10 +69,11 @@ def find_executable(name: str, extra_dirs: list[str] | None = None, windows_over
 
     if use_win:
         pathext = [e for e in (os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(";") if e]
-        candidates = [name]
-        lower_name = name.lower()
-        if not any(lower_name.endswith(ext.lower()) for ext in pathext):
-            candidates.extend(name + ext for ext in pathext)
+        # 没带扩展名时只认 PATHEXT：npm 会同时放一个无扩展名的 sh 脚本（dws）和 dws.cmd，前者 Windows 执行不了
+        if any(name.lower().endswith(ext.lower()) for ext in pathext):
+            candidates = [name]
+        else:
+            candidates = [name + ext for ext in pathext]
         for directory in search_dirs:
             if not os.path.isdir(directory):
                 continue
@@ -74,7 +86,7 @@ def find_executable(name: str, extra_dirs: list[str] | None = None, windows_over
                 if matched:
                     full = os.path.join(directory, matched)
                     if os.path.isfile(full):
-                        return full
+                        return _native_behind_npm_shim(full)
         return None
 
     joined = os.pathsep.join(search_dirs)
@@ -100,7 +112,9 @@ def wrap_cmd_for_windows(cmd: list[str], windows_override: bool | None = None) -
         return list(cmd)
     exe = str(cmd[0])
     if exe.lower().endswith((".cmd", ".bat")):
-        return [os.environ.get("ComSpec") or "cmd.exe", "/d", "/s", "/c", exe] + list(cmd[1:])
+        # 路径带空格会被加引号，而 /s 会剥掉命令行首尾的引号；前面垫一个 call，开头就不是引号了
+        prefix = ["call"] if " " in exe else []
+        return [os.environ.get("ComSpec") or "cmd.exe", "/d", "/s", "/c"] + prefix + [exe] + list(cmd[1:])
     return list(cmd)
 
 
@@ -142,7 +156,7 @@ def is_process_alive(pid: int) -> bool:
 
 
 def run_utf8(cmd: list[str], cwd: str | None = None, timeout: int = 30, env: dict | None = None,
-             base_env: dict | None = None) -> subprocess.CompletedProcess:
+             base_env: dict | None = None, input: str | None = None) -> subprocess.CompletedProcess:
     """统一 UTF-8 解码与超时处理的子进程调用（兼容 Windows .cmd/.bat 与隐藏控制台窗口）。
     env：叠加变量；base_env：整个基底环境（传过滤后的环境时用它，见 build_utf8_env）。"""
     actual_cmd = wrap_cmd_for_windows(cmd)
@@ -155,11 +169,32 @@ def run_utf8(cmd: list[str], cwd: str | None = None, timeout: int = 30, env: dic
         "env": build_utf8_env(env, base=base_env),
         "stdin": subprocess.DEVNULL,     # 不继承父进程 stdin：claude -p 会把管道里的内容拼进提示词
     }
+    if input is not None:
+        del kwargs["stdin"]
+        kwargs["input"] = input
     if cwd:
         kwargs["cwd"] = cwd
     if is_windows():
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     return subprocess.run(actual_cmd, **kwargs)
+
+
+def dws_cmd(args: list[str], windows_override: bool | None = None) -> list[str]:
+    """拼出本机可直接执行的 dws 命令行。找不到 dws 时抛 FileNotFoundError。"""
+    exe = find_executable("dws", windows_override=windows_override)
+    if not exe:
+        raise FileNotFoundError("未找到 dws，请先在「设置 › 账号授权」安装")
+    cmd = [exe] + [str(a) for a in args]
+    wrapped = wrap_cmd_for_windows(cmd, windows_override=windows_override)
+    if len(wrapped) != len(cmd) and any(re.search(r'["%&|<>^!\r\n]', a) for a in cmd[1:]):
+        raise OSError("当前 dws 只能经 cmd.exe 转发，无法安全传递换行或特殊字符；请用 npm i -g dingtalk-workspace-cli 重装")
+    return wrapped
+
+
+def run_dws(args: list[str], timeout: int = 60, cwd: str | None = None,
+            input: str | None = None) -> subprocess.CompletedProcess:
+    """执行 dws 的统一入口。不要直接 subprocess.run(["dws", ...])：Windows 上找不到 npm 装的 dws。"""
+    return run_utf8(dws_cmd(args), cwd=cwd, timeout=timeout, input=input)
 
 
 def popen_kwargs_new_group() -> dict:

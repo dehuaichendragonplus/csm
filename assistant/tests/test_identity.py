@@ -34,6 +34,25 @@ class TestIdentity(unittest.TestCase):
         self.assertFalse(bad["authenticated"])
         self.assertEqual(bad["user_name"], "")
 
+    def test_refresh_profile_reports_dws_error_and_keeps_last_state(self):
+        """dws 跑不起来 / 超时不等于未登录：保留上次状态并带回原因"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "profile.json")
+            identity.save_profile(path, {"dws_authenticated": True, "user_name": "张三"})
+            git = mock.patch("identity.detect_git_identity", return_value={})
+            exe = mock.patch("identity.platform_compat.find_executable", return_value="dws")
+            with git, exe, mock.patch("identity.platform_compat.run_utf8", side_effect=OSError("不是有效的 Win32 应用程序")):
+                prof = identity.refresh_profile(path)
+            self.assertTrue(prof["dws_authenticated"])
+            self.assertIn("Win32", prof["dws_error"])
+            self.assertNotIn("dws_error", identity.load_profile(path))
+
+            out = subprocess.CompletedProcess([], 0, '{"authenticated": false}', "")
+            with git, exe, mock.patch("identity.platform_compat.run_utf8", return_value=out):
+                prof = identity.refresh_profile(path)
+            self.assertFalse(prof["dws_authenticated"])
+            self.assertEqual(prof["dws_error"], "")
+
     def test_detect_git_identity_falls_back_to_local_repo(self):
         with tempfile.TemporaryDirectory() as repo:
             subprocess.run(["git", "init", repo], check=True, capture_output=True)
