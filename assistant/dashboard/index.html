@@ -1009,7 +1009,8 @@ document.addEventListener("keydown", e => {
     openPalette();
   }
   if (e.key === "Escape") {
-    if (!$("#projMore").hidden) closeProjMore(true);
+    if ($("#moreMenu").matches(":popover-open")) closeMore();      // 弹窗里开着「⋯」菜单时，先只收菜单
+    else if (!$("#projMore").hidden) closeProjMore(true);
     else closeModal();
   }
 });
@@ -1334,6 +1335,20 @@ const detailMain = (o, inner) => `<div class="row-main open-detail" role="button
     onclick="openPromiseDetail('${esc(o.id)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openPromiseDetail('${esc(o.id)}')}">${inner}
     ${o.excerpt ? `<div class="row-quote">「${esc(o.excerpt)}」</div>` : ''}</div>`;
 const detailBtn = o => `<button class="btn sm" onclick="openPromiseDetail('${esc(o.id)}')">详情</button>`;
+// 承诺 / 等待事项的「⋯」菜单：列表、待你处理、详情弹窗共用一套，操作和叫法保持一致
+const promMore = (o, inModal = false) => {
+  const id = esc(o.id), act = (cls, js, label, tip) =>
+    `<button class="btn sm ${cls}" title="${tip}" onclick="${inModal ? 'closeModal();' : ''}${js}">${label}</button>`;
+  const items = o.dir === "in"
+    ? [o.mid && act("primary", `openNudge('${id}')`, "催一下", "引用原消息催办，发出前可以改内容"),
+       act("ok", `promAct('${id}','done')`, "已收到", "对方已经给了，移到已闭环记录"),
+       act("", `promAct('${id}','drop')`, "不用等了", "不再跟踪这件事")]
+    : [act("ok", `promAct('${id}','done')`, "已完成", "移到已闭环记录"),
+       act("", `promAct('${id}','snooze',60)`, "推迟 1 小时", "截止时间往后推 1 小时"),
+       o.project && act("primary", `promAi('${id}')`, "交给 AI", "派给 Claude 自主执行"),
+       act("", `promAct('${id}','drop')`, "不跟了", "不再跟踪这件事")];
+  return `<button class="btn ${inModal ? '' : 'sm '}more" data-more="${inModal ? 'modal:' : ''}${id}" title="更多操作" aria-label="${esc(o.what)} 更多操作" aria-haspopup="menu" aria-expanded="false" onclick="openMore(this)">⋯</button><template>${items.filter(Boolean).join("")}</template>`;
+};
 
 function renderOverview() {
   const dec = buildDecideItems();
@@ -1417,9 +1432,7 @@ function renderOverview() {
           <div class="row-title"><span class="tag ${m < 0 ? 'red' : 'amber'}">${m < 0 ? `承诺逾期 ${-m}m` : `${m}m 后到期`}</span><span>${esc(o.what)}</span></div>
           <div class="row-desc">对 ${esc(o.to)} · ${esc(o.chat || '')}</div>`)}<div class="row-acts">
           ${detailBtn(o)}
-          <button class="btn sm ok" onclick="promAct('${o.id}','done')">已完成</button>
-          <button class="btn sm" onclick="promAct('${o.id}','snooze',60)">+1h</button>
-          <button class="btn sm" onclick="promAct('${o.id}','drop')">不跟了</button>
+          ${promMore(o)}
         </div></div>`;
       }
       if (it.type === "wait") {
@@ -1428,8 +1441,7 @@ function renderOverview() {
           <div class="row-title"><span class="tag red">等待超时</span><span>${esc(o.what)}</span></div>
           <div class="row-desc">等 ${esc(o.to)} · 原定 ${shortTime(o.due)}</div>`)}<div class="row-acts">
           ${detailBtn(o)}
-          <button class="btn sm primary" onclick="openNudge('${o.id}')">催一下</button>
-          <button class="btn sm ok" onclick="promAct('${o.id}','done')">已收到</button>
+          ${promMore(o)}
         </div></div>`;
       }
       return `<div class="row"><div class="row-main">
@@ -1565,9 +1577,7 @@ function renderOverview() {
         <div class="row-title">${esc(p.what)}</div>
         <div class="row-meta"><span>对 ${esc(p.to)}</span><span class="mono">截止 ${shortTime(p.due)}</span></div>`)}<div class="row-acts">
         ${detailBtn(p)}
-        <button class="btn sm ok" onclick="promAct('${p.id}','done')">完成</button>
-        <button class="btn sm" onclick="promAct('${p.id}','snooze',60)">+1h</button>
-        ${p.project ? `<button class="btn sm ghost" onclick="promAi('${p.id}')">AI</button>` : ''}
+        ${promMore(p)}
       </div></div>`).join("");
 
   // Promises closed fold
@@ -1587,8 +1597,7 @@ function renderOverview() {
         <div class="row-title">${esc(w.what)}</div>
         <div class="row-meta"><span>等 ${esc(w.to)}</span><span class="mono">期望 ${shortTime(w.due)}</span></div>`)}<div class="row-acts">
         ${detailBtn(w)}
-        <button class="btn sm" onclick="openNudge('${w.id}')">催办</button>
-        <button class="btn sm ok" onclick="promAct('${w.id}','done')">收到</button>
+        ${promMore(w)}
       </div></div>`).join("");
   const wClosed = ((D.waits || {}).closed || []).filter(w => !w.project || (isMyProj(w.project) && matchProj(w.project)));
   $("#waitClosedFold").hidden = !wClosed.length;
@@ -2416,10 +2425,8 @@ async function openPromiseDetail(id) {
     ${it.evidence ? `<div class="field"><label>闭环依据</label><div style="font-size:12.5px;line-height:1.6">${esc(it.evidence)}</div></div>` : ''}
     <div class="field"><label>${it.mid ? '原消息与前后对话' : '来源'}</label>${talk ? `<div class="talk">${talk}</div>` : r.source_text ? `<div class="talk-msg current"><div class="row-meta">记录时写的描述</div><div class="talk-body">${esc(r.source_text)}</div></div>` : '<div class="empty">这条是手动记的，没有对应的钉钉消息</div>'}</div>
     ${nudges ? `<div class="field"><label>催办记录（${it.nudges.length}）</label><div class="talk">${nudges}</div></div>` : ''}`;
-  const act = (cls, js, label) => `<button class="btn ${cls}" onclick="closeModal();${js}">${label}</button>`;
-  const foot = !open ? `<button class="btn primary" onclick="closeModal()">关闭</button>`
-    : isIn ? `${act('', `promAct('${esc(it.id)}','drop')`, '不用等了')}${it.mid ? act('primary', `openNudge('${esc(it.id)}')`, '催一下') : ''}${act('ok', `promAct('${esc(it.id)}','done')`, '已收到')}`
-      : `${act('', `promAct('${esc(it.id)}','drop')`, '不跟了')}${act('', `promAct('${esc(it.id)}','snooze',60)`, '+1h')}${it.project && it.mid ? act('', `promAi('${esc(it.id)}')`, '交给 AI') : ''}${act('ok', `promAct('${esc(it.id)}','done')`, '已完成')}`;
+  const foot = open ? `${promMore(it, true)}<button class="btn" onclick="closeModal()">关闭</button>`
+    : `<button class="btn primary" onclick="closeModal()">关闭</button>`;
   replaceModal(`${isIn ? '等待' : '承诺'}详情 · ${it.to}`, body, foot, "wide");
 }
 
