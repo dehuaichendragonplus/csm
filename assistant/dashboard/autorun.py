@@ -480,11 +480,14 @@ def repo_holder(repo, except_tid=None):
         if o.get("id") == except_tid or not (o.get("inplace") and o.get("holds_repo")) or not same_path(o.get("repo"), repo):
             continue
         if o.get("status") in ENDED and cur_branch(repo) != o.get("branch"):
+            safe = keep_unmerged(o)[0] if o.get("cleanup_pending") else True      # 收尾还没做过：先把没合并的提交存好
             with lock:
                 o["holds_repo"] = False
                 o.pop("cleanup_error", None)
+                o.pop("cleanup_pending", None)
                 save()
-            git(["branch", "-D", o["branch"]], repo)
+            if safe:
+                git(["branch", "-D", o["branch"]], repo)
             continue
         return o
     return None
@@ -514,6 +517,8 @@ def repo_wait_reason(t):
     repo = t["repo"]
     o = repo_holder(repo, t.get("id"))
     if o:
+        if o.get("cleanup_pending"):
+            return f"等主仓库空闲：任务「{o['title'][:30]}」已关闭，有桌面会话正在用这份仓库，等它空闲后自动切回 {o.get('base_branch')}"
         if o.get("status") in ENDED:
             return (f"等主仓库空闲：任务「{o['title'][:30]}」已结束，但主仓库还停在它的分支 {o['branch']} 上"
                     f"（{(o.get('cleanup_error') or '没能切回')[:120]}），手动切回后自动开工")
@@ -2855,6 +2860,7 @@ def auto_pick_loop(build_req_ctx, build_jira_ctx):
             track_updates(groups)
             if (data.get("jira") or {}).get("mine") is not None:
                 check_reassigned()
+            finish_pending_cleanup()
             groups = {k: v for k, v in groups.items() if not any(r.get("handled") for r in v)
                       and HOOKS["req_assigned"](v)}      # 只处理明确指派给我的需求
             if st["auto_req"]:
@@ -3110,24 +3116,40 @@ def _repo_session_busy(repo):
     return False
 
 
+def _cleanup_must_wait(t):
+    """现在收尾会不会打断别人：任务自己的会话还在忙，或主仓库停在任务分支上、有别的会话正在里面干活"""
+    return _desktop_session(t)[0] == "busy" or \
+        (is_inplace(t) and cur_branch(t["repo"]) == t.get("branch") and _repo_session_busy(t["repo"]))
+
+
+def finish_pending_cleanup():
+    """已关闭、但当时有会话在用仓库而没收尾的任务：会话空闲了就补做（切回基线分支、删任务分支）"""
+    for t in list(S["tasks"].values()):
+        if not t.get("cleanup_pending") or t["status"] not in ENDED or _cleanup_must_wait(t):
+            continue
+        safe, kept = keep_unmerged(t)
+        note = "；".join(x for x in (kept, cleanup_worktree(t) if safe else "") if isinstance(x, str) and x)
+        with lock:
+            t.pop("cleanup_pending", None)
+            save()
+        ledger(t["id"], "late_cleanup", not t.get("cleanup_error"), note or "会话已空闲，收尾完成")
+
+
 def close_resolved(t, status):
-    """工单已在别处（桌面端、别的 AI、同事）解决：任务不用再做也不用再审，直接关掉。
-    会话还在忙、或关掉会切走别人正在用的主仓库分支时先不动，返回 False 等下次再查。"""
-    if t["status"] != "running":
-        if _desktop_session(t)[0] == "busy":
-            return False
-        if is_inplace(t) and cur_branch(t["repo"]) == t.get("branch") and _repo_session_busy(t["repo"]):
-            return False
+    """工单已在别处（桌面端、别的 AI、同事）解决：任务不用再做也不用再审，立刻关掉。
+    收尾会打断正在用这份仓库的会话时，只关任务，收尾等会话空闲后由 finish_pending_cleanup 补做。"""
     prev = STATUS_CN.get(t["status"], t["status"])
     with lock:
         t["error"] = f"{t['ref']} 在 Jira 上已是「{status}」，自动关闭（原状态：{prev}）"
         t["resolved_elsewhere"] = status
+        wait = t["status"] != "running" and _cleanup_must_wait(t)
+        if wait:
+            t.update(status="cancelled", closed=now(), cleanup_pending=True)
         save()
-    _, msg = cancel(t["id"], keep=True)
+    msg = "有会话正在用这份仓库，等它空闲后再收尾" if wait else cancel(t["id"], keep=True)[1]
     ledger(t["id"], "jira_resolved", True, f"{t['error']}；{msg}")
     if t.get("kept_branch") or t.get("cleanup_error"):
         agent.notify("Claude - 工单已解决，任务已关闭", t["title"][:40], msg[:160], None)
-    return True
 
 
 def jira_reassigned_to(key):
@@ -3166,8 +3188,7 @@ def check_reassigned():
         _reassign_checked[t["id"]] = time.time()
         done = jira_done_status(t["ref"])
         if done:
-            if not close_resolved(t, done):
-                _reassign_checked.pop(t["id"], None)      # 等会话空闲，下一轮就再看
+            close_resolved(t, done)
             continue
         if t["status"] == "error" or t.get("applied") or t.get("reassigned_to"):
             continue

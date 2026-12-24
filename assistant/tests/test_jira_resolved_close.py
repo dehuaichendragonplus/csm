@@ -81,15 +81,31 @@ class TestCloseResolved(Base):
         self.assertIn("New", read(repo, "new.cs"))
         self.assertEqual(g(["stash", "list"], repo), "")
 
-    def test_waits_while_any_session_works_in_repo(self):
-        repo, t = self.reviewed("r4")
+    def test_card_closes_at_once_but_branch_waits_for_session(self):
+        """有会话正在主仓库里干活：任务立刻关掉不再挂着，分支等会话空闲后才切走"""
+        repo, t = self.reviewed("r4", status="error")
         with self.session(repo, "busy"):
             self.check()
-        self.assertEqual(t["status"], "review")
-        self.assertEqual(g(["branch", "--show-current"], repo), "claude/auto-r4")
+            autorun.finish_pending_cleanup()
+            self.assertEqual(t["status"], "cancelled")
+            self.assertEqual(g(["branch", "--show-current"], repo), "claude/auto-r4")
+            other = self.task("next", repo)
+            self.assertIn("自动切回 main", autorun.repo_wait_reason(other))
         with self.session(repo, "idle"):
+            autorun.finish_pending_cleanup()
+        self.assertEqual(g(["branch", "--show-current"], repo), "main")
+        self.assertTrue(autorun.branch_exists(repo, "claude/keep-r4"))
+        self.assertNotIn("cleanup_pending", t)
+        self.assertEqual(autorun.repo_wait_reason(other), "")
+
+    def test_manual_switch_before_cleanup_keeps_commit(self):
+        repo, t = self.reviewed("r5")
+        with self.session(repo, "busy"):
             self.check()
-        self.assertEqual(t["status"], "cancelled")
+            g(["checkout", "main"], repo)
+            self.assertIsNone(autorun.repo_holder(repo))
+        self.assertTrue(autorun.branch_exists(repo, "claude/keep-r5"))
+        self.assertFalse(autorun.branch_exists(repo, "claude/auto-r5"))
 
     def test_open_issue_or_failed_query_left_alone(self):
         for st in ("处理中", None):
