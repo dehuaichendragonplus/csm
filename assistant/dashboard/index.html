@@ -252,6 +252,8 @@ a:hover { text-decoration: underline; }
 }
 .row:last-child { border-bottom: none; }
 .row:hover { background: var(--surface-hover); }
+.row.due-amber { box-shadow: inset 3px 0 0 var(--amber); background: linear-gradient(90deg, var(--amber-bg) 0%, transparent 65%); }
+.row.due-red { box-shadow: inset 3px 0 0 var(--red); background: linear-gradient(90deg, var(--red-bg) 0%, transparent 65%); }
 .row-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 4px; }
 .row-title { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 13px; font-weight: 550; line-height: 1.4; }
 .row-desc { font-size: 12px; color: var(--ink-2); line-height: 1.48; word-break: break-word; }
@@ -1250,6 +1252,16 @@ function dueMin(dueStr) {
   const d = new Date(dueStr.replace(" ", "T"));
   return (d.getTime() - Date.now()) / 60000;
 }
+// 承诺 / 等待列表的到期警告：4 小时内到期标黄，已过期标红
+const DUE_SOON_MIN = 4 * 60;
+function dueWarn(dueStr) {
+  const m = dueMin(dueStr);
+  if (!(m <= DUE_SOON_MIN)) return { row: "", tag: "" };
+  const a = Math.abs(Math.round(m));
+  const span = a >= 1440 ? `${Math.floor(a / 1440)} 天` : a >= 60 ? `${Math.floor(a / 60)} 小时` : `${a} 分钟`;
+  const [cls, text] = m < 0 ? ["red", `已超时 ${span}`] : ["amber", `⚠ ${span}后到期`];
+  return { row: ` due-${cls}`, tag: `<span class="tag ${cls}">${text}</span>` };
+}
 
 function renderBadges() {
   const dec = buildDecideItems().length;
@@ -1578,12 +1590,12 @@ function renderOverview() {
   $("#promCount").textContent = proms.length;
   $("#promList").innerHTML = !proms.length
     ? `<div class="empty">无其他未闭环承诺</div>`
-    : proms.map(p => `<div class="row">${detailMain(p, `
+    : proms.map(p => { const warn = dueWarn(p.due); return `<div class="row${warn.row}">${detailMain(p, `
         <div class="row-title">${esc(p.what)}</div>
-        <div class="row-meta"><span>对 ${esc(p.to)}</span><span class="mono">截止 ${shortTime(p.due)}</span></div>`)}<div class="row-acts">
+        <div class="row-meta"><span>对 ${esc(p.to)}</span><span class="mono">截止 ${shortTime(p.due)}</span>${warn.tag}</div>`)}<div class="row-acts">
         ${detailBtn(p)}
         ${promMore(p)}
-      </div></div>`).join("");
+      </div></div>`; }).join("");
 
   // Promises closed fold
   const pClosed = ((D.promises || {}).closed || []).filter(p => !p.project || (isMyProj(p.project) && matchProj(p.project)));
@@ -1598,12 +1610,12 @@ function renderOverview() {
   $("#waitCount").textContent = waits.length;
   $("#waitList").innerHTML = !waits.length
     ? `<div class="empty">无其他等待事项</div>`
-    : waits.map(w => `<div class="row">${detailMain(w, `
+    : waits.map(w => { const warn = dueWarn(w.due); return `<div class="row${warn.row}">${detailMain(w, `
         <div class="row-title">${esc(w.what)}</div>
-        <div class="row-meta"><span>等 ${esc(w.to)}</span><span class="mono">期望 ${shortTime(w.due)}</span></div>`)}<div class="row-acts">
+        <div class="row-meta"><span>等 ${esc(w.to)}</span><span class="mono">期望 ${shortTime(w.due)}</span>${warn.tag}</div>`)}<div class="row-acts">
         ${detailBtn(w)}
         ${promMore(w)}
-      </div></div>`).join("");
+      </div></div>`; }).join("");
   const wClosed = ((D.waits || {}).closed || []).filter(w => !w.project || (isMyProj(w.project) && matchProj(w.project)));
   $("#waitClosedFold").hidden = !wClosed.length;
   $("#waitClosedSum").textContent = `已闭环记录（${wClosed.length}）`;
