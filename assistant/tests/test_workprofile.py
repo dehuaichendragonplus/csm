@@ -88,7 +88,7 @@ class TestProfile(unittest.TestCase):
 
     def test_render(self):
         txt = workprofile.render({
-            "me": ["陈德怀"], "inferred_profile": "偏代码开发", "my_projects": ["MergeX11"],
+            "me": ["陈德怀"], "role": "程序", "inferred_profile": "偏代码开发", "my_projects": ["MergeX11"],
             "memory": "- 角色：客户端程序\n- MergeX11｜长期主力",
             "repos": [{"name": "RoomMatch2", "project": "RoomMatch2", "total": 120, "first": "2025-06-01",
                        "my_last": "2026-12-19", "months": 14, "topics": ["ios_check"], "long_subjects": [],

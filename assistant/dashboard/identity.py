@@ -11,6 +11,7 @@ import os
 import urllib.error
 import urllib.request
 
+import jobtitle
 import platform_compat
 
 
@@ -20,6 +21,8 @@ def _empty_profile() -> dict:
         "user_id": "",
         "corp_id": "",
         "corp_name": "",
+        "title": "",
+        "dept_name": "",
         "git_name": "",
         "git_email": "",
         "jira_username": "",
@@ -165,6 +168,13 @@ def detect_jira_identity(jira_base: str, token: str, timeout: int = 10) -> dict:
         return {"ok": False, "name": "", "display_name": "", "email": "", "error": f"连接 Jira 失败：{type(ex).__name__}"}
 
 
+def refresh_job(path: str) -> dict:
+    """从钉钉通讯录更新本人职位与部门；查询失败时保留原值"""
+    job = jobtitle.detect_self()
+    current = load_profile(path)
+    return save_profile(path, {**current, **job}) if job else current
+
+
 def refresh_profile(
     path: str,
     jira_base: str = "",
@@ -184,6 +194,8 @@ def refresh_profile(
         current["corp_id"] = dws["corp_id"]
     if dws.get("corp_name"):
         current["corp_name"] = dws["corp_name"]
+    if current["dws_authenticated"]:
+        current.update(jobtitle.detect_self() or {})
     if git.get("git_name"):
         current["git_name"] = git["git_name"]
     if git.get("git_email"):

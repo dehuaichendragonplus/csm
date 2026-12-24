@@ -1310,7 +1310,7 @@ class Handler(BaseHTTPRequestHandler):
         if path_only == "/api/identity":
             prof = identity.load_profile(PROFILE)
             if body.get("clear") == "dws":
-                for k in ("user_name", "user_id", "corp_id", "corp_name", "dws_refresh_expires_at"):
+                for k in ("user_name", "user_id", "corp_id", "corp_name", "title", "dept_name", "dws_refresh_expires_at"):
                     prof[k] = ""
                 prof["dws_authenticated"] = False
             elif body.get("clear") == "jira":
@@ -1860,7 +1860,7 @@ def workprofile_payload():
             "generated_at": datetime.fromtimestamp(snap["at"]).strftime("%Y-%m-%d %H:%M") if snap.get("at") else "",
             "building": _wp_job["building"], "error": _wp_job["error"], "ai_status": refine.snapshot()[1],
             "distilled_at": datetime.fromtimestamp(mc["at"]).strftime("%Y-%m-%d %H:%M") if mc.get("at") else "",
-            "distill_reason": mc.get("reason") or ""}
+            "distill_reason": mc.get("reason") or "", "persona": refine.workprofile.persona.payload()}
 
 
 def _build_workprofile(deep=True):

@@ -93,8 +93,15 @@ def ui_reskin(e):
     text = MEDIA_NOISE_RE.sub(" ", base.match_text(e.get("content") or ""))
     if not (design_file(e) or UI_RE.search(text)):
         return ""
+    if my_role() not in ("", "程序"):   # 按效果图换界面是程序的活，策划/美术等工种不套用这条规则
+        return ""
     p = PROJECT_OF(e.get("chat") or "", e.get("content") or "")
     return p if p and p in (PROJECTS() or []) else ""
+
+
+def my_role():
+    prof = workprofile.identity.load_profile(workprofile.PROFILE_FILE)
+    return workprofile.jobtitle.my_role(prof, workprofile.load_user().get("notes") or "")
 
 
 def _ts(e):
@@ -419,7 +426,7 @@ def build_prompt(batch, context, open_reqs=None, profile=None):
 {profile if profile is not None else profile_text()}
 
 判定：
-- 先看消息属于哪个项目、要哪个工种做，再对照画像；「模块线索」显示这块代码主要是谁写的，「相似先例」是{me}确认过的同类判定，两者优先参考。在{me}负责的项目里、属于{me}工种的判 true，不论是否 @{me}（含机器人播报、玩家反馈）；策划/美术的事、点名别人做的、画像外的项目判 false；拿不准判 false 并给低 confidence。
+- 先看消息属于哪个项目、要哪个工种做，再对照画像；「模块线索」显示这块代码主要是谁写的，「相似先例」是{me}确认过的同类判定，两者优先参考。在{me}负责的项目里、属于{me}工种的判 true，不论是否 @{me}（含机器人播报、玩家反馈）；其他工种的事、点名别人做的、画像外的项目判 false；拿不准判 false 并给低 confidence。
 - 是需求：要{me}做某事、改某处、出包/提审、修 bug、给东西、确认方案、评估工时，或决策直接落到{me}的工作上。
 - 不是需求：闲聊、纯通知、别人之间的对话、{me}自己发的、无需动作的信息同步、测试通过类反馈、无上下文的纯图片、泛泛提醒、只是抄送{me}。
 - 结合上文理解指代；同一件事的后续消息（含对「已有待处理需求」的补充、追问、范围调整）用 merge_into 指向最早那条 id。

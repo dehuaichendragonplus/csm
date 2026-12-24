@@ -162,6 +162,11 @@
       .csm-rule-tag.do { background: rgba(16,185,129,.14); color: #34d399; }
       .csm-rule-tag.dont { background: rgba(245,158,11,.14); color: #fbbf24; }
       .csm-rule-tag.role { background: rgba(56,189,248,.14); color: #7dd3fc; }
+      .csm-pf-row { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 10px; align-items: start; padding: 7px 0; border-bottom: 1px solid var(--border, rgba(255,255,255,.07)); }
+      .csm-pf-row:last-child { border-bottom: 0; }
+      .csm-pf-ev { margin-top: 3px; font-size: 11.5px; color: var(--ink-2, #9aa5b5); }
+      .csm-pf-ev summary { cursor: pointer; }
+      .csm-pf-ev div { margin-top: 3px; padding-left: 8px; border-left: 2px solid rgba(148,163,184,.3); overflow-wrap: anywhere; }
       .csm-person-list { display: flex; flex-wrap: wrap; gap: 8px; }
       .csm-person-card { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 5px 9px; border-radius: 8px; background: rgba(255,255,255,.035); border: 1px solid var(--border, rgba(255,255,255,.08)); font-size: 12px; }
       .csm-person-role { font-size: 11px; color: var(--ink-2, #9aa5b5); }
@@ -496,7 +501,7 @@
         await api('/api/identity', { method: 'POST', body: { refresh: true } }).catch(() => {});
         if (bridge.startMonitor) bridge.startMonitor();
         clearDwsLogSub();
-        await renderSetup(bd);
+        await renderSetup(bd, err && `⚠️ 授权已完成，但状态没刷新出来：${err}`);
         return;
       }
       appendLog(`\n❌ 授权未完成：${r.error || r.output || ''}\n`);
@@ -1006,10 +1011,28 @@
   }
 
   // 把画像文本拆成「项目分工 / 职责与边界 / 数据概览 / 相关人物」四个清晰区块，便于阅读；解析不了的行原样保留
-  function renderWpStructured(text) {
+  // 详细画像：每条结论都附依据原文，方便本人核对
+  function renderPersona(p) {
+    if (!p || !p.stats) return { mine: '', people: '' };
+    const s = p.stats;
+    const ev = x => `<details class="csm-pf-ev"><summary>依据 ${x.n} 条</summary>${(x.quotes || []).map(q => `<div>${esc(q)}</div>`).join('')}</details>`;
+    const row = (tag, cls, html, x) => `<div class="csm-pf-row"><span class="csm-rule-tag ${cls}">${esc(tag)}</span><div>${html}${ev(x)}</div></div>`;
+    const sec = (title, rows) => rows.length ? `<div class="csm-wp-sec"><div class="csm-wp-sec-hd">${title}</div>${rows.join('')}</div>` : '';
+    const mine = sec('工作内容', (p.work || []).map(w => row(w.share, w.share === '主要' ? 'do' : '', `<strong>${esc(w.name)}</strong> <span class="csm-muted">${esc(w.detail)}</span>`, w)))
+      + sec('工作性质', (p.nature || []).map(x => row('性质', 'role', esc(x.text), x)))
+      + sec('做事方式', (p.style || []).map(x => row('习惯', '', esc(x.text) + (x.single ? ' <span class="csm-muted">（只在一个会话里见到）</span>' : ''), x)))
+      + `<div class="csm-muted" style="margin-top:6px">依据：你的 ${s.mine || 0} 条消息${s.from ? `（${esc(s.from)} 至 ${esc(s.to)}）` : ''}、${s.commits || 0} 次提交、${s.reqs || 0} 条已确认需求；分析于 ${esc(p.at)}（${esc(p.reason)}）。${p.few ? '聊天样本还少，做事方式仅供参考。' : ''}</div>`;
+    const people = (p.people || []).map(x => `<div class="csm-pf-row" style="grid-template-columns:minmax(0,1fr)"><div><strong>${esc(x.name)}</strong> <span class="csm-person-role">${esc(x.title || '职位未登记')}</span> ${(x.projects || []).map(j => `<span class="csm-person-proj">${esc(j)}</span>`).join(' ')}
+      ${x.asks ? `<div style="margin-top:3px">常找我：${esc(x.asks)}</div>` : ''}${x.gives ? `<div style="margin-top:3px">我常找 TA：${esc(x.gives)}</div>` : ''}${x.how ? `<div class="csm-muted">对接：${esc(x.how)}</div>` : ''}${ev(x)}</div></div>`).join('');
+    return { mine, people };
+  }
+
+  function renderWpStructured(text, persona) {
     const LV = { '主力': 'main', '参与': 'part', '偶尔': '' };
     const dutyOrder = ['工种', '常规', '不做'];
     const statKeys = ['近2年提交', '本机有仓库但无我提交', '本机有仓库但无提交', '已确认需求数', '常给我派活'];
+    const pf = renderPersona(persona);
+    const inPersona = new Set(((persona && persona.people) || []).map(p => p.name));
     const projRows = [], rules = [], duties = [], stats = [], people = [], other = [], raw = [];
     String(text || '').split('\n').forEach(line => {
       const t = line.trim();
@@ -1018,7 +1041,7 @@
       if (!m) { raw.push(t); return; }
       const k = m[1].trim(), v = m[2].trim();
       if (k in LV) {
-        if (v.includes('|')) { const [n, ...rest] = v.split('|'); projRows.push({ k, name: n.trim(), desc: rest.join('|').trim() }); }
+        if (/[|｜]/.test(v)) { const [n, ...rest] = v.split(/[|｜]/); projRows.push({ k, name: n.trim(), desc: rest.join('｜').trim() }); }
         else v.split(/[、,，]/).map(x => x.trim()).filter(Boolean).forEach(n => projRows.push({ k, name: n, desc: '' }));
       } else if (k === '分工原则') {
         const sm = v.match(/^(主动接|不接)[：:]\s*(.+)$/);
@@ -1026,8 +1049,11 @@
         else rules.push({ tag: '原则', cls: '', text: v });
       } else if (dutyOrder.includes(k)) {
         duties.push({ k, v });
+      } else if (k === '工作内容' && pf.mine) {
+        return;  // 下方「工作内容」有带依据的详细版
       } else if (k === '人物') {
         const parts = v.split(/[|｜]/).map(s => s.trim()).filter(Boolean);
+        if (inPersona.has(parts[0])) return;
         if (parts.length >= 2) {
           people.push({ name: parts[0], role: parts[1], projs: parts.slice(2).join('、').split(/[、,，]/).map(s => s.trim()).filter(Boolean) });
         } else {
@@ -1044,6 +1070,8 @@
     if (projRows.length) {
       parts.push(`<div class="csm-wp-sec"><div class="csm-wp-sec-hd">项目分工</div><div>${projRows.map(r => `<div class="csm-proj"><span class="csm-lv ${LV[r.k]}">${esc(r.k)}</span><strong>${esc(r.name)}</strong><span class="csm-muted">${esc(r.desc)}</span></div>`).join('')}</div></div>`);
     }
+
+    if (pf.mine) parts.push(pf.mine);
 
     const dutyRows = [];
     duties.sort((a, b) => dutyOrder.indexOf(a.k) - dutyOrder.indexOf(b.k));
@@ -1079,8 +1107,8 @@
       parts.push(`<div class="csm-wp-sec"><div class="csm-wp-sec-hd">数据概览</div><div class="csm-kv wide">${kvRows.map(x => `<div class="k">${esc(x.k)}</div><div>${formatStatVal(x.k, x.v)}</div>`).join('')}</div></div>`);
     }
 
-    if (people.length) {
-      parts.push(`<div class="csm-wp-sec"><div class="csm-wp-sec-hd">相关人物</div><div class="csm-person-list">${people.map(p => `<div class="csm-person-card"><strong>${esc(p.name)}</strong>${p.role ? `<span class="csm-person-role">${esc(p.role)}</span>` : ''}${p.projs.map(pr => `<span class="csm-person-proj">${esc(pr)}</span>`).join('')}</div>`).join('')}</div></div>`);
+    if (people.length || pf.people) {
+      parts.push(`<div class="csm-wp-sec"><div class="csm-wp-sec-hd">相关人物</div>${pf.people}<div class="csm-person-list" style="margin-top:8px">${people.map(p => `<div class="csm-person-card"><strong>${esc(p.name)}</strong>${p.role ? `<span class="csm-person-role">${esc(p.role)}</span>` : ''}${p.projs.map(pr => `<span class="csm-person-proj">${esc(pr)}</span>`).join('')}</div>`).join('')}</div></div>`);
     }
 
     if (raw.length) {
@@ -1107,13 +1135,13 @@
         </div>
         <div class="csm-muted" style="margin-top:6px" id="csm-wp-meta">${st.building ? '正在读取记忆与仓库并由 AI 提炼，约 1 分钟…' : (st.generated_at ? '生成于 ' + esc(st.generated_at) : '')}${st.confirmed_at ? ' · 确认于 ' + esc(st.confirmed_at) : ''}${st.distilled_at ? ` · 职责由 AI 提炼于 ${esc(st.distilled_at)}${st.distill_reason ? '（' + esc(st.distill_reason) + '）' : ''}` : ''}</div>
         ${!claudeOk ? '<div class="csm-auth-bar" style="margin:10px 0 0">⚠️ 需要先安装并登录 Claude（claude CLI）才能生成画像。</div>' : ''}
-        ${hasText ? `<div style="margin-top:12px">${renderWpStructured(st.text)}</div>` : ''}
+        ${hasText ? `<div style="margin-top:12px">${renderWpStructured(st.text, st.persona)}</div>` : ''}
         ${st.error ? `<div class="csm-muted" style="color:#f87171;margin-top:6px">${esc(st.error)}</div>` : ''}
         <details class="csm-fold" style="margin-top:10px"><summary>这份画像是怎么来的</summary>
-          <div class="csm-muted" style="margin-top:4px">AI 读取本机 Claude 记忆与各仓库的长期提交，提炼出你负责的项目、工种和分工，用来判断钉钉消息该不该你处理。提交统计和你的纠正随时在本地更新；职责只在出现新项目或记忆积累较多时（至少间隔 3 天）才由 AI 重新提炼，以节省 token。个人项目不会纳入；所有数据只在本机读取，提炼时交给你本人的 Claude 账号处理。</div>
+          <div class="csm-muted" style="margin-top:4px">工种以钉钉通讯录的职位 / 部门为准，AI 再读取本机 Claude 记忆与各仓库的长期提交，提炼出你负责的项目和分工；并结合你自己发的消息、已确认的需求和同事找你时说的话，分析工作内容、工作性质、做事方式。每条结论都附依据，依据不足的不显示；助手代你发的话不计入。画像用来判断钉钉消息该不该你处理。提交统计和你的纠正随时在本地更新；职责只在出现新项目或记忆积累较多时（至少间隔 3 天）才由 AI 重新提炼，以节省 token。个人项目不会纳入；所有数据只在本机读取，提炼时交给你本人的 Claude 账号处理。</div>
         </details>
         <details class="csm-fold" ${st.notes ? 'open' : ''}><summary>补充或纠正（最高优先）</summary>
-          <div class="csm-muted" style="margin:2px 0 6px">一行一条，例如：MergeTM2 也归我负责；JigsawPuzzle1 已不归我</div>
+          <div class="csm-muted" style="margin:2px 0 6px">一行一条，例如：我是系统策划（工种识别错时写这一行）；MergeTM2 也归我负责；JigsawPuzzle1 已不归我</div>
           <textarea class="csm-textarea" id="csm-wp-notes" style="min-height:64px">${esc(st.notes || '')}</textarea>
         </details>
         <div class="csm-wp-footer">
@@ -1293,7 +1321,7 @@
             <div class="k">Git 用户名</div><div>${esc(p.git_name || '未检测到')}</div>
             <div class="k">Git 邮箱</div><div>${esc(p.git_email || '-')}</div>
             <div class="k">Jira 显示名</div><div>${esc(p.jira_display_name || '未配置')}</div>
-            <div class="k">工作画像</div><div><span class="csm-badge ro">${esc(p.inferred_profile || '待项目探索后生成')}</span></div>
+            <div class="k">职位 / 部门</div><div>${esc([p.title, p.dept_name].filter(Boolean).join(' / ') || '未获取到，可点「重新识别」')}</div>
           </div>
         </div>
         <div class="csm-card">
@@ -1363,7 +1391,7 @@
           <div class="csm-row">
             <div>
               <strong>探索完成：共 ${groups.length} 个项目组</strong>
-              <span class="csm-badge ro" style="margin-left:6px">工作画像建议：${esc(res.inferred_profile || '综合')}</span>
+              <span class="csm-badge ro" style="margin-left:6px">本机仓库类型：${esc(res.inferred_profile || '综合')}</span>
               <span class="csm-badge" style="margin-left:4px">${res.used_ai ? '已用 AI 归类' : '启发式规则'}</span>
             </div>
             <button class="csm-btn primary" id="csm-disc-apply">确认导入所选</button>

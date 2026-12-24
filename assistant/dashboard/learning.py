@@ -151,13 +151,14 @@ def merged_labels(implicit, overrides):
 def people_stats(events, labels, verdicts, me, top=8):
     """每个发送者：消息数、判给我的数、我回复 TA 的数"""
     me = set(me or [])
-    st = defaultdict(lambda: {"n": 0, "mine": 0, "replied": 0, "projects": Counter(), "samples": []})
+    st = defaultdict(lambda: {"n": 0, "mine": 0, "replied": 0, "projects": Counter(), "samples": [], "odid": ""})
     for e in events:
         s = e.get("sender") or ""
         if not s or s in me or e.get("kind") == "all-direct":
             continue
         d = st[s]
         d["n"] += 1
+        d["odid"] = e.get("sender_odid") or d["odid"]
         mid = e.get("message_id")
         lab = labels.get(mid)
         v = verdicts.get(mid) or {}
@@ -171,7 +172,7 @@ def people_stats(events, labels, verdicts, me, top=8):
     for e in events:
         if e.get("sender") in me and e.get("quoted_sender") in st:
             st[e["quoted_sender"]]["replied"] += 1
-    rows = [{"name": k, "n": v["n"], "mine": v["mine"], "replied": v["replied"],
+    rows = [{"name": k, "n": v["n"], "mine": v["mine"], "replied": v["replied"], "odid": v["odid"],
              "chats": [c for c, _ in v["projects"].most_common(2)], "samples": v["samples"]}
             for k, v in st.items() if v["n"] >= 3]
     rows.sort(key=lambda r: (r["mine"] + r["replied"], r["n"]), reverse=True)
@@ -189,9 +190,10 @@ def people_line(rows):
     return "；".join(parts)
 
 
-def people_source(rows, limit=15):
-    """给画像提炼用的人物材料：AI 据此归纳每人的角色"""
-    return "\n".join(f'{r["name"]}｜常在 {"、".join(r["chats"])}｜{r["n"]} 条，判给我 {r["mine"]}，我回复 {r["replied"]}｜例：'
+def people_source(rows, limit=15, titles=None):
+    """给画像提炼用的人物材料：角色以钉钉职位为准，没有职位的才由 AI 归纳"""
+    titles = titles or {}
+    return "\n".join(f'{r["name"]}｜{"钉钉职位 " + titles[r["name"]] + "｜" if titles.get(r["name"]) else ""}常在 {"、".join(r["chats"])}｜{r["n"]} 条，判给我 {r["mine"]}，我回复 {r["replied"]}｜例：'
                      + " / ".join(r["samples"]) for r in rows[:limit])
 
 

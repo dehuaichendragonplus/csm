@@ -95,11 +95,13 @@ class TestIdentity(unittest.TestCase):
             p = os.path.join(tmp, "profile.json")
             identity.save_profile(p, {"aliases": ["老张", "San"], "inferred_profile": "偏资源"})
             with mock.patch("identity.detect_dws_identity", return_value={"authenticated": True, "user_name": "张三", "user_id": "u1", "corp_id": "c1", "corp_name": "Co"}), \
+                 mock.patch("identity.jobtitle.detect_self", return_value={"title": "系统策划", "dept_name": "策划"}), \
                  mock.patch("identity.detect_git_identity", return_value={"git_name": "zhangsan", "git_email": "zs@example.com"}), \
                  mock.patch("identity.detect_jira_identity", return_value={"ok": True, "name": "zhang.san", "display_name": "张三(Jira)", "email": "zs@example.com"}):
                 prof = identity.refresh_profile(p, jira_base="https://jira.example.com", jira_token="SUPER_SECRET_TOKEN")
             self.assertEqual(prof["aliases"], ["老张", "San"])
             self.assertEqual(prof["user_name"], "张三")
+            self.assertEqual((prof["title"], prof["dept_name"]), ("系统策划", "策划"))
             self.assertEqual(prof["git_name"], "zhangsan")
             self.assertEqual(prof["jira_display_name"], "张三(Jira)")
             raw = open(p, encoding="utf-8").read()
