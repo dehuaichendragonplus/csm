@@ -1567,7 +1567,7 @@ function renderBadges() {
   ov.textContent = dec + reqs + jiraMine;
   ov.className = "nav-badge" + (dec ? " red" : "");
 
-  const activeTasks = ((D.auto || {}).tasks || []).filter(t => isMyProj(t.project) && ["diagnosing", "queued", "running", "desktop", "review", "applying"].includes(t.status)).length;
+  const activeTasks = ((D.auto || {}).tasks || []).filter(t => isMyProj(t.project) && ["diagnosing", "queued", "running", "desktop", "review", "applying"].includes(t.status)).length + deskRows().length;
   const en = $("#nb-engine");
   en.textContent = activeTasks;
   en.className = "nav-badge" + (activeTasks ? " amber" : "");
@@ -1602,6 +1602,11 @@ function buildReqTaskMap() {
 const DESK_CLS = { opened: "", working: "accent", confirm: "amber" };
 function deskOf(source, refs) {
   return ((D.desk || {}).items || []).find(i => i.source === source && [i.ref, ...(i.ids || [])].some(x => refs.includes(x)));
+}
+// AI 任务队列里要单独列出的桌面处理：已经有对应自主任务在队列里的不重复列
+function deskRows() {
+  const tasks = ((D.auto || {}).tasks || []).filter(t => t.status !== "awaiting" && TASK_ACTIVE.includes(t.status));
+  return ((D.desk || {}).items || []).filter(d => isMyProj(d.project) && !tasks.some(t => t.source === d.source && [d.ref, ...(d.ids || [])].includes(t.ref)));
 }
 function deskTag(d) {
   return d ? `<span class="tag ${DESK_CLS[d.status]}" title="在桌面版 Claude 里处理">${d.status === "working" ? '<span class="req-pulse"></span>' : ''}${esc(d.label)}</span>` : "";
@@ -2002,7 +2007,7 @@ function renderEngine() {
   $("#engineBudget").textContent = `今日 $${Number(auto.today_cost || 0).toFixed(2)} / $${Number(st.daily_budget || 20).toFixed(2)} · Token ${fmtTok(tt.total || 0)}`;
 
   // Waiting settle
-  const ws = (auto.waiting || []).filter(w => isMyProj(w.project) && matchProj(w.project || ""));
+  const ws = (auto.waiting || []).filter(w => isMyProj(w.project) && matchProj(w.project || "") && !deskOf("req", [w.root]));      // 桌面端在处理的列在下面的任务队列里
   $("#waitSettlePanel").hidden = !ws.length;
   $("#waitSettleCount").textContent = ws.length;
   $("#waitSettleList").innerHTML = ws.map(w => `<div class="row"><div class="row-main">
@@ -2018,12 +2023,25 @@ function renderEngine() {
   const isAct = t => ["diagnosing", "queued", "running", "desktop", "review", "applying", "error"].includes(t.status);
   const act = tasks.filter(isAct);
   const done = tasks.filter(t => !isAct(t));
-  $("#taskActiveCount").textContent = act.length;
-  $("#taskActiveList").innerHTML = !act.length
+  const desks = deskRows().filter(d => matchProj(d.project || ""));
+  $("#taskActiveCount").textContent = act.length + desks.length;
+  $("#taskActiveList").innerHTML = !act.length && !desks.length
     ? `<div class="empty">当前没有进行中或待审的自主任务</div>`
-    : act.map(renderTaskRow).join("");
+    : desks.map(renderDeskRow).join("") + act.map(renderTaskRow).join("");
   $("#taskDoneSummary").textContent = `最近结束的任务（${done.length}）`;
   $("#taskDoneList").innerHTML = done.slice(0, 20).map(renderTaskRow).join("");
+}
+
+function renderDeskRow(d) {
+  const say = { opened: "草稿已在桌面版 Claude 里打开，还没点发送", working: "正在桌面版 Claude 里处理", confirm: "桌面端会话已经停下来了，处理完了吗？" }[d.status];
+  return `<div class="row"><div class="row-main" style="cursor:pointer" onclick="openDesk('${d.id}')" title="点击查看桌面进度">
+    <div class="row-title">${deskTag(d)}<span class="tag">${esc(SRC_MAP[d.source] || d.source)}</span>${d.project ? `<span class="tag accent">${esc(d.project)}</span>` : ''}<span>${esc(d.title)}</span></div>
+    <div class="row-desc">${say}</div>
+    <div class="row-meta mono"><span>${d.started ? `开始 ${esc(shortTime(d.started))}` : `打开 ${esc(shortTime(d.opened))}`}</span></div>
+  </div><div class="row-acts">
+    ${d.status === "confirm" ? `<button class="btn sm primary" onclick="deskFinish('${d.id}',true)">处理完了</button>` : ''}
+    <button class="btn sm" onclick="openDesk('${d.id}')">桌面进度</button>
+  </div></div>`;
 }
 
 function renderTaskRow(t) {
@@ -2729,6 +2747,17 @@ function previewMediaEl(el) {
   previewMedia(d.id, d.source, d.label, { message_id: d.mid, conversation_id: d.conv });
 }
 
+// 在钉钉客户端里打开会话并定位到某条消息
+async function openInDingtalk(btn) {
+  btn.disabled = true;
+  try {
+    const r = await post("/api/msg/open", { id: btn.dataset.mid });
+    toast(r.msg || (r.ok ? "已在钉钉中打开" : "打不开钉钉"));
+  } catch (e) { toast("打开失败：" + e.message); }
+  btn.disabled = false;
+}
+const dingtalkBtn = mid => /^msg/.test(mid || "") ? `<button class="btn" data-mid="${esc(mid)}" onclick="openInDingtalk(this)" title="在钉钉中定位到这条消息">在钉钉中查看</button>` : "";
+
 // 原消息 + 前后对话（承诺 / 等待事项和钉钉消息的详情共用）
 function talkHtml(r, conv, lead = 2) {
   const attHtml = m => (m.attachments || []).map(a => {
@@ -2747,17 +2776,6 @@ function talkHtml(r, conv, lead = 2) {
       ${m.quoted ? `<div class="talk-quoted">${esc(m.quoted)}</div>` : ''}
       ${m.content ? `<div class="talk-body">${esc(m.content)}</div>` : ''}${attHtml(m)}</div>`;
   });
-// 在钉钉客户端里打开会话并定位到某条消息
-async function openInDingtalk(btn) {
-  btn.disabled = true;
-  try {
-    const r = await post("/api/msg/open", { id: btn.dataset.mid });
-    toast(r.msg || (r.ok ? "已在钉钉中打开" : "打不开钉钉"));
-  } catch (e) { toast("打开失败：" + e.message); }
-  btn.disabled = false;
-}
-const dingtalkBtn = mid => /^msg/.test(mid || "") ? `<button class="btn" data-mid="${esc(mid)}" onclick="openInDingtalk(this)" title="在钉钉中定位到这条消息">在钉钉中查看</button>` : "";
-
   // 原消息要一打开就看得到：前文只露最近几条，更早的折叠
   const early = Math.max(0, msgs.findIndex(m => m.current) - lead);
   return (early ? `<details><summary class="row-meta" style="cursor:pointer;display:list-item;margin-left:16px">更早的对话（${early} 条）</summary><div class="talk" style="margin-top:6px">${rows.slice(0, early).join("")}</div></details>` : "") + rows.slice(early).join("")

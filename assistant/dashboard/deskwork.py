@@ -4,7 +4,7 @@
   opened（待发送）→ working（桌面处理中，Jira 同时流转到处理中）→ confirm（会话空闲，待你确认）→ closed
 confirm 之后又接着聊会回到 working；工单已不在我名下 / 需求已标记处理，会话空闲后自动结束，不用再确认。
 只看会话状态，不调用 AI，没有额外花费。
-同一张单排队中的自主任务先让位；working 期间同项目的自主任务也等着，免得两边同时改一份主仓库。
+同一张单排队中的自主任务先让位，等待定稿的需求也暂停研判和派活；working 期间同项目的自主任务也等着，免得两边同时改一份主仓库。
 """
 import glob
 import json
@@ -65,6 +65,12 @@ def _shown(i):
 def find(source, ref):
     """这条需求 / 工单正在跟踪的桌面处理"""
     return next((i for i in S["items"].values() if i["source"] == source and i["ref"] == ref and _shown(i)), None)
+
+
+def covers(source, refs):
+    """这些消息 / 工单里有没有正在桌面端处理的（需求合并后主消息可能变，所以对全部消息 id）"""
+    refs = set(refs)
+    return any(i["source"] == source and _shown(i) and refs & {i["ref"], *(i.get("ids") or [])} for i in list(S["items"].values()))
 
 
 def begin(did, source, ref, title, project, repo, ids=None):
@@ -219,4 +225,5 @@ def init(**hooks):
     HOOKS.update(hooks)
     load()
     autorun.HOOKS["desk_hold"] = hold_reason
+    autorun.HOOKS["desk_covers"] = covers
     threading.Thread(target=loop, daemon=True).start()

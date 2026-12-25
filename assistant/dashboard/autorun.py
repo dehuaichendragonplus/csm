@@ -3046,6 +3046,8 @@ def check_waiting(groups, builder):
                 S["waiting"].pop(k, None)
                 save()
             continue
+        if HOOKS.get("desk_covers") and HOOKS["desk_covers"]("req", [k] + [r["message_id"] for r in items]):
+            continue       # 我正在桌面端处理：不研判、不派活、不算过期；处理完会随需求一起移除，不跟踪了则恢复
         if (minutes_since(w["first_seen"]) or 0) > 48 * 60:
             with lock:
                 w["state"] = "expired"

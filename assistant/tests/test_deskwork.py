@@ -171,6 +171,43 @@ class TestQueue(DeskBase):
         self.assertEqual(autorun.wait_reason(t), "")
 
 
+class TestWaiting(DeskBase):
+    """等待定稿的需求被我拿到桌面端处理后：不再花钱研判，也不能再派一个重复的任务"""
+    def rounds(self, ids=("w1",)):
+        items = [{"message_id": m, "when": "2026-12-20 10:00:00", "ai": {"title": "x"}, "chat": "群"} for m in ids]
+        hooks = {"req_discussion": lambda it: ([], "2026-12-20 10:00:00"), "transcript_text": lambda m: "", "root": "/tmp",
+                 "desk_covers": deskwork.covers}
+        with mock.patch.dict(autorun.HOOKS, hooks), mock.patch.object(autorun, "save"), \
+                mock.patch.object(autorun, "dispatch_waiting") as disp, \
+                mock.patch.object(autorun.agent, "call_claude", return_value=(True, '{"ready": true}', None, 0)) as ai:
+            autorun.check_waiting({"w1": items}, lambda k, i: None)
+        return ai.call_count, disp.call_count
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.dict(autorun.S["waiting"], {"w1": {"root": "w1", "project": "P", "chat": "群", "title": "x", "state": "settling",
+                                                          "first_seen": time.strftime("%Y-%m-%d %H:%M:%S")}}, clear=True)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_paused_while_on_desktop_and_resumed_when_untracked(self):
+        i = self.begin_desk("req", "w1", ids=["w1"])
+        for status in ("opened", "working", "confirm"):
+            i["status"] = status
+            self.assertEqual(self.rounds(), (0, 0), status)
+        autorun.S["waiting"]["w1"]["first_seen"] = "2026-12-01 10:00:00"
+        self.assertEqual(self.rounds(), (0, 0))
+        self.assertIn("w1", autorun.S["waiting"], "处理期间不算过期")
+        autorun.S["waiting"]["w1"]["first_seen"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        deskwork.finish(i["id"], done=False)
+        self.assertEqual(self.rounds(), (1, 1))
+
+    def test_matches_after_requirements_are_merged(self):
+        self.begin_desk("req", "w0", ids=["w0", "w2"])
+        self.assertEqual(self.rounds(("w1", "w2")), (0, 0))
+        self.assertEqual(self.rounds(("w1", "w3")), (1, 1))
+
+
 class TestButton(DeskBase):
     def setUp(self):
         super().setUp()
