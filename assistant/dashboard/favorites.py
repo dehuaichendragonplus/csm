@@ -880,6 +880,11 @@ def find_event(mid):
     return next((e for e in read_events(days=60) if e.get("message_id") == mid), None)
 
 
+def open_message(conv, mid):
+    """在钉钉客户端里打开会话并定位到这条消息；会话和消息 id 必须是后端自己查到的"""
+    return (True, "已在钉钉中打开") if agent.open_desktop(chat_url(conv, mid)) else (False, "打不开钉钉，请确认已安装客户端")
+
+
 def open_chat(fid, mid=""):
     """只接受收藏 id 和该会话里的消息 id，链接由后端拼，不接受外部传入的地址"""
     it = get(fid)
@@ -889,7 +894,7 @@ def open_chat(fid, mid=""):
     mid = mid or it["source"]["message_ids"][0]
     if mid not in it["source"]["message_ids"] and (find_event(mid) or {}).get("conversation_id") != conv:
         return False, "找不到这条消息"
-    return (True, "已在钉钉中打开") if agent.open_desktop(chat_url(conv, mid)) else (False, "打不开钉钉，请确认已安装客户端")
+    return open_message(conv, mid)
 
 
 def add_message(mid):

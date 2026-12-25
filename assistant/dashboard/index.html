@@ -328,7 +328,8 @@ a:hover { text-decoration: underline; }
 .talk-msg.current { border-color: var(--accent-bd); background: var(--accent-bg); }
 .talk-body { font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; margin-top: 2px; }
 .talk-quoted { font-size: 11.5px; color: var(--ink-3); border-left: 2px solid var(--border-strong); padding-left: 8px; margin-top: 4px; white-space: pre-wrap; word-break: break-word; }
-.talk-fav { margin-left: auto; border: none; background: transparent; color: var(--ink-3); font-size: 11px; cursor: pointer; padding: 0 4px; border-radius: 5px; opacity: 0; transition: opacity .12s; }
+.talk-acts { margin-left: auto; display: inline-flex; gap: 2px; }
+.talk-fav { border: none; background: transparent; color: var(--ink-3); font-size: 11px; cursor: pointer; padding: 0 4px; border-radius: 5px; opacity: 0; transition: opacity .12s; }
 .talk-msg:hover .talk-fav, .talk-fav:focus-visible { opacity: 1; }
 .talk-fav:hover { color: var(--accent); background: var(--accent-bg); }
 @media (hover: none) { .talk-fav { opacity: 1; } }
@@ -2742,10 +2743,21 @@ function talkHtml(r, conv, lead = 2) {
   const rows = msgs.map((m, i) => {
     const gap = r.omitted && i > 0 && msgs[i - 1].current ? `<div class="empty-slim">……中间省略 ${r.omitted} 条……</div>` : "";
     return `${gap}<div class="talk-msg ${m.current ? 'current' : ''}">
-      <div class="row-meta"><span style="color:var(--ink-2);font-weight:600">${esc(m.sender || '未知')}</span><span class="mono">${shortTime(m.when)}</span>${m.current ? '<span class="tag accent">原消息</span>' : ''}${/^msg/.test(m.message_id || '') ? `<button class="talk-fav" data-mid="${esc(m.message_id)}" onclick="favAddMessage(this)" title="把这条消息加入收藏">☆ 加入收藏</button>` : ''}</div>
+      <div class="row-meta"><span style="color:var(--ink-2);font-weight:600">${esc(m.sender || '未知')}</span><span class="mono">${shortTime(m.when)}</span>${m.current ? '<span class="tag accent">原消息</span>' : ''}${/^msg/.test(m.message_id || '') ? `<span class="talk-acts"><button class="talk-fav" data-mid="${esc(m.message_id)}" onclick="openInDingtalk(this)" title="在钉钉中定位到这条消息">↗ 定位</button><button class="talk-fav" data-mid="${esc(m.message_id)}" onclick="favAddMessage(this)" title="把这条消息加入收藏">☆ 加入收藏</button></span>` : ''}</div>
       ${m.quoted ? `<div class="talk-quoted">${esc(m.quoted)}</div>` : ''}
       ${m.content ? `<div class="talk-body">${esc(m.content)}</div>` : ''}${attHtml(m)}</div>`;
   });
+// 在钉钉客户端里打开会话并定位到某条消息
+async function openInDingtalk(btn) {
+  btn.disabled = true;
+  try {
+    const r = await post("/api/msg/open", { id: btn.dataset.mid });
+    toast(r.msg || (r.ok ? "已在钉钉中打开" : "打不开钉钉"));
+  } catch (e) { toast("打开失败：" + e.message); }
+  btn.disabled = false;
+}
+const dingtalkBtn = mid => /^msg/.test(mid || "") ? `<button class="btn" data-mid="${esc(mid)}" onclick="openInDingtalk(this)" title="在钉钉中定位到这条消息">在钉钉中查看</button>` : "";
+
   // 原消息要一打开就看得到：前文只露最近几条，更早的折叠
   const early = Math.max(0, msgs.findIndex(m => m.current) - lead);
   return (early ? `<details><summary class="row-meta" style="cursor:pointer;display:list-item;margin-left:16px">更早的对话（${early} 条）</summary><div class="talk" style="margin-top:6px">${rows.slice(0, early).join("")}</div></details>` : "") + rows.slice(early).join("")
@@ -2779,8 +2791,8 @@ async function openReqDetail(id) {
     ${line("待办", (ai.todo || []).map(x => `· ${esc(x)}`).join("<br>"))}
     <div class="field"><label>原消息与前后对话</label><div class="talk">${talkHtml(r, it.conversation_id, 5)}</div></div>`;
   const act = (cls, val, label) => `<button class="btn ${cls}" onclick="closeModal();overrideReq('${esc(it.message_id)}',${val})">${label}</button>`;
-  const foot = it.override == null && !it.handled && (it.ask || !it.show) ? (it.ask ? act('', false, '不是') : '') + act('ok', true, '是我的')
-    : `<button class="btn primary" onclick="closeModal()">关闭</button>`;
+  const foot = dingtalkBtn(it.message_id) + (it.override == null && !it.handled && (it.ask || !it.show) ? (it.ask ? act('', false, '不是') : '') + act('ok', true, '是我的')
+    : `<button class="btn primary" onclick="closeModal()">关闭</button>`);
   replaceModal(`消息详情 · ${it.sender}`, body, foot, "wide");
 }
 // 待确认开工的任务：先看清原消息和要做什么，再决定开不开工
@@ -2807,7 +2819,7 @@ async function openStartDetail(tid) {
     ${ai.due ? line("期望时间", esc(ai.due)) : ''}
     ${talk ? `<div class="field"><label>原消息与前后对话</label><div class="talk">${talkHtml(r, it.conversation_id)}</div></div>` : ''}
     ${it.context ? `<details class="fold" ${talk ? '' : 'open'}><summary>开工后交给 Claude 的完整说明</summary><div style="font-size:12px;white-space:pre-wrap;word-break:break-word;line-height:1.6;margin-top:6px;color:var(--ink-2)">${esc(it.context)}</div></details>` : ''}`;
-  const foot = (it.source === "jira" ? `<button class="btn" onclick="openJiraDetail('${esc(it.ref)}', true)">工单详情</button>` : '')
+  const foot = dingtalkBtn(((r.messages || []).find(m => m.current) || {}).message_id) + (it.source === "jira" ? `<button class="btn" onclick="openJiraDetail('${esc(it.ref)}', true)">工单详情</button>` : '')
     + (it.status === "awaiting" ? `<button class="btn" onclick="startDecision('${esc(it.id)}', false, true)">不做</button><button class="btn" title="我已经自己处理完了：不再开工，需求移到「已处理」" onclick="startHandled('${esc(it.id)}', this, true)">已处理</button><button class="btn primary" onclick="startDecision('${esc(it.id)}', true, true)">确认开工</button>`
       : `<button class="btn primary" onclick="closeModal()">关闭</button>`);
   replaceModal(it.title, body, foot, "wide");

@@ -39,6 +39,22 @@ class TestReqDetail(unittest.TestCase):
         self.assertEqual(res["messages"][0]["attachments"][0]["id"], "@abc-1")
         self.assertFalse(server.req_detail("nope")[0])
 
+    def test_open_in_dingtalk(self):
+        """需求按自己的会话定位，前后对话按消息记录里的会话定位，查不到就不打开"""
+        self.req()
+        events = {"m1": {"conversation_id": CONV}}
+        with mock.patch.object(server.favorites, "find_event", side_effect=events.get), \
+                mock.patch.object(server.favorites.agent, "open_desktop", return_value=True) as op:
+            self.assertTrue(server.open_message("m2")[0])
+            self.assertTrue(server.open_message("m1")[0])
+            self.assertEqual([c.args[0] for c in op.call_args_list],
+                             [f"dingtalk://dingtalkclient/page/conversation?openConversationId=cidA%2Fb%2Bc%3D&openMsgId={m}" for m in ("m2", "m1")])
+            for bad in ("nope", ""):
+                self.assertFalse(server.open_message(bad)[0])
+            self.assertEqual(op.call_count, 2)
+            op.return_value = False
+            self.assertIn("打不开钉钉", server.open_message("m2")[1])
+
 
 del _P
 if __name__ == "__main__":

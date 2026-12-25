@@ -1647,6 +1647,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/req_handle":
             ok, msg = set_req_handle(str(body.get("id") or ""), body.get("value"))
             return self.send(200 if ok else 400, json.dumps({"ok": ok, "msg": msg}, ensure_ascii=False))
+        if self.path == "/api/msg/open":
+            ok, msg = open_message(str(body.get("id") or ""))
+            return self.send(200 if ok else 400, json.dumps({"ok": ok, "msg": msg}, ensure_ascii=False))
         if self.path == "/api/req_verify":
             ok, msg = start_verify(body.get("ids") or [])
             return self.send(200 if ok else 400, json.dumps({"ok": ok, "msg": msg}, ensure_ascii=False))
@@ -1850,6 +1853,17 @@ def favorite_detail(fid, before=8, after=12):
     for m in rows:           # 文档卡片的正文是一长串带参数的链接，整理成能读的
         m["content"] = re.sub(r"\[图片\]\s*", "", favorites.plain(m["content"], 5000)).strip()
     return True, {"ok": True, "item": it, "messages": rows, "omitted": 0, "later": max(0, len(post) - after)}
+
+
+def open_message(mid):
+    """在钉钉里定位到一条消息：前端只给消息 id，会话由后端从需求或消息记录里查，不接受外部传入的地址"""
+    with lock:
+        r = next((x for x in data.get("requirements") or [] if x.get("message_id") == mid), None) if mid else None
+        conv = (r or {}).get("conversation_id")
+    conv = conv or ((favorites.find_event(mid) or {}).get("conversation_id") if mid else None)
+    if not conv:
+        return False, "找不到这条消息，可能已超出保留时间"
+    return favorites.open_message(conv, mid)
 
 
 def req_detail(mid, before=12, after=20):
