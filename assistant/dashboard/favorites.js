@@ -84,8 +84,8 @@
   function actsHtml(i) {
     const b = (cls, op, label, title = "") => `<button class="btn sm ${cls}" data-op="${op}" data-id="${i.id}"${title ? ` title="${title}"` : ""}>${label}</button>`;
     if (asking === i.id) return `<span class="row-meta">为什么不要？</span>` + Object.entries(F.reasons).map(([k, v]) => `<button class="btn sm" data-op="remove" data-reason="${k}" data-id="${i.id}">${esc(v)}</button>`).join("") + b("ghost", "ask-cancel", "取消");
-    if (i.status === "pending") return b("ok", "accept", "收藏") + b("", "ask", "不要");
-    if (i.status === "archived") return b("", "restore", "恢复") + b("ghost", "ask", "移除");
+    if (i.status === "pending") return b("", "detail", "详情") + b("ok", "accept", "收藏") + b("", "ask", "不要");
+    if (i.status === "archived") return b("", "detail", "详情") + b("", "restore", "恢复") + b("ghost", "ask", "移除");
     return b("", "detail", "详情") + b("ghost", "archive", "归档") + b("ghost", "ask", "移除");
   }
 
@@ -119,7 +119,7 @@
   const rejHtml = r => `<div class="row"><div class="row-main">
       <div class="row-title">${esc(r.title)}</div><div class="row-desc">${esc(r.why)}</div>
       <div class="row-meta"><span>${esc(r.sender || "")} · ${esc(r.chat || "")}</span><span class="mono">${shortTime(r.when)}</span></div></div>
-      <div class="row-acts">${r.can ? `<button class="btn sm" data-op="restore" data-id="${r.id}">还是要收藏</button>` : ""}</div></div>`;
+      <div class="row-acts">${r.can ? `<button class="btn sm" data-op="detail" data-id="${r.id}">详情</button><button class="btn sm" data-op="restore" data-id="${r.id}">还是要收藏</button>` : ""}</div></div>`;
 
   function emptyText() {
     if (query || type) return "没有符合条件的收藏";
@@ -204,11 +204,17 @@
       ${line("为什么收藏", [RELATION[i.origin === "ai" ? i.relation : ""], i.evidence && `依据「${esc(i.evidence)}」`, i.reuse && `用途：${esc(i.reuse)}`].filter(Boolean).join("；"))}
       ${i.versions.length ? line("历史版本", i.versions.slice().reverse().map(v => `<div class="row-meta">${shortTime(v.when)}</div>${linksHtml({ links: v.links, files: v.files })}`).join("")) : ""}
       ${src.conversation_id ? `<div class="field"><label>来源消息与前后对话</label><div class="talk">${talkHtml(r, src.conversation_id, 3)}</div></div>` : ""}`;
-    const canMark = bridge() && i.links.length && !i.bookmarked;
+    const dropped = i.status === "removed" || i.status === "rejected";      // 没收藏的只能看和捞回，不能编辑
+    const pending = i.status === "pending";
+    const canMark = !dropped && bridge() && i.links.length && !i.bookmarked;
     const foot = `${src.conversation_id ? `<button class="btn" id="favGo">在钉钉中查看</button><button class="btn" id="favCopy" title="钉钉里定位不到时，用这段文字搜索">复制原文片段</button>` : ""}
       ${canMark ? `<button class="btn" id="favMark" title="加到 CSM 的收藏文档">转入收藏文档</button>` : ""}
-      <button class="btn" id="favRemind">提醒我</button><button class="btn primary" id="favSave">保存</button>`;
+      ${dropped ? `<button class="btn primary" id="favTake">还是要收藏</button>`
+        : `<button class="btn" id="favRemind">提醒我</button><button class="btn ${pending ? "" : "primary"}" id="favSave">保存</button>${pending ? `<button class="btn primary" id="favTake">收藏</button>` : ""}`}`;
     replaceModal("收藏详情", body, foot, "wide");
+    if (dropped) ["#favT", "#favS", "#favP", "#favD"].forEach(sel => { $(sel).disabled = true; });
+    const form = () => ({ title: $("#favT").value, summary: $("#favS").value, project: $("#favP").value, due: $("#favD").value });
+    const before = JSON.stringify(form());
     const on = (sel, fn) => { const el = $(sel); if (el) el.onclick = fn; };
     on("#favGo", () => act({ op: "open", id }));
     on("#favCopy", async () => {
@@ -218,7 +224,11 @@
     on("#favMark", () => mark(i));
     on("#favRemind", () => remind(i));
     on("#favSave", async () => {
-      if (await act({ op: "edit", id, title: $("#favT").value, summary: $("#favS").value, project: $("#favP").value, due: $("#favD").value })) closeModal();
+      if (await act({ op: "edit", id, ...form() })) closeModal();
+    });
+    on("#favTake", async () => {
+      if (!dropped && JSON.stringify(form()) !== before && !await act({ op: "edit", id, ...form() }, true)) return;      // 改过标题归类的先存下来
+      if (await act({ op: dropped ? "restore" : "accept", id })) closeModal();
     });
   }
 
