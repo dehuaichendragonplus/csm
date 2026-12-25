@@ -422,22 +422,25 @@
     const dropped = i.status === "removed" || i.status === "rejected";      // 没收藏的只能看和捞回，不能编辑
     const pending = i.status === "pending";
     const canMark = !dropped && bridge() && i.links.length && !i.bookmarked;
-    const foot = `${src.conversation_id ? `<button class="btn" id="favGo">在钉钉中查看</button><button class="btn" id="favCopy" title="钉钉里定位不到时，用这段文字搜索">复制原文片段</button>` : ""}
-      ${canMark ? `<button class="btn" id="favMark" title="加到 CSM 的收藏文档">转入收藏文档</button>` : ""}
+    const item = (op, label, tip) => `<button class="btn sm" title="${tip}" onclick="favDetailOp('${op}')">${label}</button>`;
+    const foot = `${src.conversation_id ? `<button class="btn" id="favGo" title="在钉钉中定位到这条消息">在钉钉中查看</button>` : ""}
+      ${moreIf("modal:fav:" + id, i.title, [
+        src.conversation_id && item("copy", "复制原文片段", "钉钉里定位不到时，用这段文字搜索"),
+        canMark && item("mark", "转入收藏文档", "加到 CSM 的收藏文档"),
+        !dropped && item("remind", "提醒我", "到时间提醒我看这条")], "")}
       ${dropped ? `<button class="btn primary" id="favTake">还是要收藏</button>`
-        : `<button class="btn" id="favRemind">提醒我</button><button class="btn ${pending ? "" : "primary"}" id="favSave">保存</button>${pending ? `<button class="btn primary" id="favTake">收藏</button>` : ""}`}`;
+        : `<button class="btn ${pending ? "" : "primary"}" id="favSave">保存</button>${pending ? `<button class="btn primary" id="favTake">收藏</button>` : ""}`}`;
     replaceModal("收藏详情", body, foot, "wide");
     if (dropped) ["#favT", "#favS", "#favP", "#favD"].forEach(sel => { $(sel).disabled = true; });
     const form = () => ({ title: $("#favT").value, summary: $("#favS").value, project: $("#favP").value, due: $("#favD").value });
     const before = JSON.stringify(form());
     const on = (sel, fn) => { const el = $(sel); if (el) el.onclick = fn; };
     on("#favGo", () => act({ op: "open", id }));
-    on("#favCopy", async () => {
+    const copy = async () => {
       const text = (i.evidence || i.snapshot).split("\n")[0].slice(0, 40);
       try { await navigator.clipboard.writeText(text); toast("已复制，可在钉钉里搜索"); } catch (_) { toast("复制失败，请手动选中：" + text); }
-    });
-    on("#favMark", () => mark(i));
-    on("#favRemind", () => remind(i));
+    };
+    window.favDetailOp = op => ({ copy, mark: () => mark(i), remind: () => remind(i) })[op]();
     on("#favSave", async () => {
       if (await act({ op: "edit", id, ...form() })) closeModal();
     });
@@ -460,13 +463,11 @@
   }
 
   async function mark(i) {
-    const btn = $("#favMark");
-    btn.disabled = true;
     const r = await bridge().addBookmark({ project: i.project, description: i.summary, links: i.links.map(l => ({ title: l.title || i.title, url: l.url })) })
       .catch(e => ({ ok: false, error: e.message }));
-    if (!r.ok) { btn.disabled = false; return toast("转入失败：" + (r.error || "未知错误")); }
+    if (!r.ok) return toast("转入失败：" + (r.error || "未知错误"));
     await act({ op: "bookmarked", id: i.id }, true);
-    btn.textContent = "已转入";
+    i.bookmarked = true;
     toast(r.added ? `已转入 CSM 收藏文档（${r.scope}）` : "CSM 收藏文档里已经有了");
   }
 
