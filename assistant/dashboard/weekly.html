@@ -445,7 +445,7 @@ button { font: inherit; color: inherit; }
       <span class="sub">成都三部 · 按项目合并 · 本周一键写入钉钉文档</span>
     </div>
     <div class="top-right">
-      <a class="pill-btn back-link" href="/">← 返回私人助手</a>
+      <a class="pill-btn back-link" id="wk-back-link" href="/">← 返回私人助手</a>
       <button class="pill-btn" id="theme-btn" type="button">浅色</button>
     </div>
   </header>
@@ -682,6 +682,11 @@ setInterval(() => {
   if (busy || Date.now() % 60000 < 5000) wkLoad();
 }, 5000);
 wkLoad();
+// 在主窗口的叠加弹窗（iframe）里打开时，隐藏「返回私人助手」并防止在 iframe 内跳转回首页造成套娃
+if (window.self !== window.top) {
+  const backLink = document.getElementById("wk-back-link");
+  if (backLink) backLink.style.display = "none";
+}
 </script>
 </body>
 </html>

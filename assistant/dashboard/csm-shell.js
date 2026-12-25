@@ -1704,8 +1704,13 @@
       });
     }
     const frame = ov.querySelector('#csm-weekly-frame');
-    if (frame && (!frame.getAttribute('src') || frame.getAttribute('src') === 'about:blank')) {
-      frame.src = '/weekly';
+    if (frame) {
+      let curPath = '';
+      try { curPath = frame.contentWindow && frame.contentWindow.location ? frame.contentWindow.location.pathname : ''; } catch (_) { curPath = ''; }
+      const attrSrc = frame.getAttribute('src') || '';
+      if (!attrSrc || attrSrc === 'about:blank' || (curPath !== '/weekly' && curPath !== '/weekly.html')) {
+        frame.src = '/weekly';
+      }
     }
     ov.classList.remove('hidden');
   }
