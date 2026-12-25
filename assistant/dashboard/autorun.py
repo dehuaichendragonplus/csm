@@ -194,6 +194,8 @@ def load():
     S.setdefault("waiting", {})
     S.setdefault("auth_log", [])
     for t in S["tasks"].values():
+        if isinstance(t.get("final"), dict):
+            normalize_final(t["final"])         # 旧版本存下来的结论可能类型不对
         if t.get("status") in ("running", "applying"):
             t["status"], t["error"] = "error", "后台重启，执行被中断（worktree 保留，可打回让它继续）"
         elif t.get("status") == "diagnosing":
@@ -1133,6 +1135,24 @@ def claude_cmd(t, prompt, resume=None, claude_json=None):
 FORMAT_HINT = "Claude 没有按约定格式给出结论（缺少 ```json 结论块，或结论块不是合法 JSON），请人工核对改动后再决定是否通过"
 
 
+def normalize_final(v):
+    """把结论各字段归一成约定的类型：Claude 偶尔会把数组字段写成一整段话（或反过来），
+    原样存下来会让审批弹窗渲染时抛错、钉钉卡片一个字一行。没给的字段不补。"""
+    def text(x):
+        return x if isinstance(x, str) else json.dumps(x, ensure_ascii=False)
+
+    for k in ("changes", "verify", "questions"):
+        if k in v:
+            raw = v[k]
+            items = raw if isinstance(raw, list) else raw.splitlines() if isinstance(raw, str) else [raw]
+            v[k] = [s for s in (text(x).strip() for x in items if x is not None) if s]
+    for k in ("summary", "reply_draft", "jira_comment"):
+        if k in v and not isinstance(v[k], str):
+            raw = v[k]
+            v[k] = "\n".join(text(x) for x in raw) if isinstance(raw, list) else "" if raw is None else text(raw)
+    return v
+
+
 def parse_final(text):
     """取最后一个 ```json 结论块。取不到 / 解析不了时不能当成「做完了」——
     否则半成品会被当成 done 走 L1 自动合并，这里一律判为 need_info 等人工确认。"""
@@ -1144,7 +1164,7 @@ def parse_final(text):
         try:
             v = json.loads(m.group(1))
             if isinstance(v, dict):
-                return v
+                return normalize_final(v)
         except ValueError:
             pass
     lines = text.strip().splitlines()

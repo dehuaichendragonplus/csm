@@ -1,5 +1,6 @@
 """审查出的 9 个高危问题的回归测试：
 重做基线、钩子拦提交、纯诊断任务通过、误判改派、结论缺失、子进程凭证、Jenkins 地址、仓库校验项、周报记录归属"""
+import json
 import os
 import stat
 import subprocess
@@ -204,6 +205,25 @@ class TestParseFinal(unittest.TestCase):
     def test_valid_conclusion_is_kept(self):
         v = autorun.parse_final('说明\n```json\n{"status": "done", "summary": "修好了"}\n```')
         self.assertEqual(v, {"status": "done", "summary": "修好了"})
+
+    def test_wrong_field_types_are_normalized(self):
+        # Claude 偶尔把「需要验证」写成一整段话：不归一的话审批弹窗打不开、钉钉卡片会一个字一行
+        v = autorun.parse_final('```json\n{"status": "need_info", "summary": ["改了 A", "改了 B"], "verify": "编译过了\\n\\n真机没验证",'
+                                ' "changes": [1, {"file": "a.cs"}, "", null], "questions": null}\n```')
+        self.assertEqual(v["verify"], ["编译过了", "真机没验证"])
+        self.assertEqual(v["summary"], "改了 A\n改了 B")
+        self.assertEqual(v["changes"], ["1", '{"file": "a.cs"}'])
+        self.assertEqual(v["questions"], [])
+
+    def test_saved_task_with_wrong_types_is_repaired_on_load(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "autorun.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"settings": {}, "tasks": {"t1": {"id": "t1", "status": "review", "final": {"verify": "真机没验证"}},
+                                                     "t2": {"id": "t2", "status": "review", "final": None}}}, f)
+            with mock.patch.object(autorun, "STATE_FILE", path), mock.patch.object(autorun, "S", {}), mock.patch.object(autorun, "save"):
+                autorun.load()
+                self.assertEqual(autorun.S["tasks"]["t1"]["final"]["verify"], ["真机没验证"])
 
 
 class Captured(Exception):

@@ -2853,7 +2853,11 @@ async function openPromiseDetail(id) {
   replaceModal(`${isIn ? '等待' : '承诺'}详情 · ${it.to}`, body, foot, "wide");
 }
 
-async function openApprove(tid) {
+// 渲染出错时要说出来，不能让按钮看起来点了没反应
+function openApprove(tid) {
+  return renderApprove(tid).catch(e => { console.error(e); toast("打开任务详情失败：" + e.message, 6000); });
+}
+async function renderApprove(tid) {
   const t = ((D.auto || {}).tasks || []).find(x => x.id === tid);
   if (!t) return;
   if (t.status === "awaiting") return openStartDetail(tid);      // 还没开工，没有执行结果可看
@@ -2883,7 +2887,7 @@ async function openApprove(tid) {
   const tm = x => { x = String(x || ""); return /^\d{4}-/.test(x) ? x.slice(5, 16) : x.slice(0, 11); };
   const FS = { done: ["做完了", "green"], need_info: ["需要确认", "amber"], cannot: ["处理不了", "red"], env: ["环境问题", "amber"] };
   const [fLbl, fCls] = FS[f.status] || ["", ""];
-  const list = (title, arr, color) => (arr && arr.length) ? `<div class="field"><label${color ? ` style="color:${color}"` : ''}>${title}</label><ul style="margin:0;padding-left:18px;font-size:12.5px;line-height:1.7">${arr.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>` : "";
+  const list = (title, val, color) => { const arr = Array.isArray(val) ? val : val ? [val] : []; return arr.length ? `<div class="field"><label${color ? ` style="color:${color}"` : ''}>${title}</label><ul style="margin:0;padding-left:18px;font-size:12.5px;line-height:1.7">${arr.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""; };
   const stripJson = txt => String(txt || "").replace(/```json[\s\S]*?```\s*$/, "").trim();
   const takeoverBtn = (t.session_id
     ? `<button class="btn" title="在桌面版 Claude 的 Code 标签页打开这个会话接着做。续接期间任务转为「桌面处理中」，做完后自动核对改动、重写结论，再回到待审核并重发钉钉审批卡片" onclick="takeoverTask('${tid}')">${t.status === 'desktop' ? '打开桌面端会话' : '桌面端续接'}</button>` : '');
