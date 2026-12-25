@@ -740,7 +740,9 @@ details.fold[open] > summary::before { content: "▾"; }
 .modal-hd { padding: 13px 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; }
 .modal-hd h3 { margin: 0; font-size: 14px; font-weight: 650; }
 .modal-bd { padding: 14px 16px; overflow: auto; flex: 1; display: flex; flex-direction: column; gap: 12px; }
-.modal-ft { padding: 11px 16px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 8px; background: var(--surface-2); }
+.modal-ft { padding: 11px 16px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; background: var(--surface-2); }
+.ft-links { display: flex; gap: 8px; margin-right: auto; }
+.ft-links:empty { display: none; }
 
 /* Form fields */
 .field { display: flex; flex-direction: column; gap: 5px; }
@@ -1621,7 +1623,7 @@ function openDesk(id) {
   replaceModal(d.title, `<div class="row-title"><span class="tag ${DESK_CLS[d.status]}">${esc(d.label)}</span>${d.project ? `<span class="tag">${esc(d.project)}</span>` : ''}</div>
     <div style="font-size:13px;line-height:1.7;margin-top:10px">${say}</div>
     <div class="row-meta mono" style="margin-top:8px"><span>打开 ${esc(shortTime(d.opened))}</span>${d.started ? `<span>开始 ${esc(shortTime(d.started))}</span>` : ''}${d.finished ? `<span>停下 ${esc(shortTime(d.finished))}</span>` : ''}</div>`,
-    detailFoot(srcLink(d.source, d.ref), d.id, d.title, [
+    detailFoot(srcLink(d.source, d.ref), [
       `<button class="btn sm" onclick='closeModal();${again}'>另开一个会话</button>`,
       `<button class="btn sm" title="不再跟踪这个会话，需求恢复原状" onclick="deskFinish('${d.id}',false)">不跟踪了</button>`],
       `<button class="btn primary" onclick="deskFinish('${d.id}',true)">处理完了</button>`));
@@ -1717,7 +1719,7 @@ function reqActs(g, reqTask, inModal = false) {
 
 function jiraActs(j, task, inModal = false) {
   const mine = ((D.jira || {}).mine || []).some(m => m.key === j.key);
-  const live = liveTask(task), desk = deskOf("jira", [j.key]), key = esc(j.key), more = (inModal ? "modal:" : "") + j.key;
+  const live = liveTask(task), desk = deskOf("jira", [j.key]), key = esc(j.key), more = j.key;
   const main = actBtn(inModal, !inModal), item = actBtn(inModal, true);
   const onDesk = desk && !(live && TASK_BUSY.includes(live.status));
   const first = onDesk ? deskMain(main, desk) : live ? taskMain(main, live)
@@ -1725,14 +1727,17 @@ function jiraActs(j, task, inModal = false) {
   const menu = [
     onDesk && deskDone(item, desk),
     !desk && !(live && TASK_ACTIVE.includes(live.status)) && item("", `handleJira("${key}")`, "桌面处理", "在桌面版 Claude 里新建会话，预填这张工单的上下文，自己动手处理；发送后这里会显示进度"),
-    mine && jiraInProgress(j) && `<button class="btn sm ok" title="直接把 Jira 状态流转为「已解决」" onclick="resolveJira('${key}', moreBtn('${esc(more)}'), ${inModal})">已解决</button>`];
+    mine && jiraInProgress(j) && `<button class="btn sm ok" title="直接把 Jira 状态流转为「已解决」" onclick="resolveJira('${key}', ${inModal ? "this" : `moreBtn('${esc(more)}')`}, ${inModal})">已解决</button>`];
   return { task, live, desk, main: first, menu, more };
 }
-// 详情弹窗的底部统一为：来源链接 · 「⋯」 · 下一步；没有下一步时放「关闭」
+// 详情弹窗的底部：来源链接靠左，操作全部摆出来（不收进「⋯」），越该先做的越靠右；acts 按优先级从高到低给
 const closeBtn = `<button class="btn primary" onclick="closeModal()">关闭</button>`;
 const jiraLink = key => `<button class="btn" onclick="openJiraDetail('${esc(key)}', true)">工单详情</button>`;
 const srcLink = (source, ref) => source === "req" ? dingtalkBtn(ref) : source === "jira" ? jiraLink(ref) : "";
-const detailFoot = (links, key, name, menu, main) => `${links}${moreIf("modal:" + key, name, menu, "")}${main || closeBtn}`;
+const detailFoot = (links, acts, main) => {
+  const btns = acts.filter(Boolean).reverse().map(h => h.replace('class="btn sm', 'class="btn'));
+  return `<div class="ft-links">${links}</div>${btns.join("")}${main || (btns.length ? "" : closeBtn)}`;
+};
 const closeAll = () => { while ($("#modalRoot .modal")) closeModal(); };
 const pendingReopen = (source, ref) => ((D.reopens || {}).items || []).find(x => x.state === "pending" && x.source === source && [x.ref, x.key].includes(ref));
 const reopenMain = o => `<button class="btn primary" onclick="closeModal();reopenAct('${esc(o.id)}', true)">续做</button>`;
@@ -2865,7 +2870,7 @@ async function openReqDetail(id) {
         it.handled && `<button class="btn sm" title="放回待处理需求" onclick="closeAll();markHandled(['${mid}'],false)">恢复</button>`] }
     : { main: it.ask ? claim : "", menu: [it.ask ? `<button class="btn sm" title="移到已否决" onclick="closeModal();overrideReq('${mid}',false)">不是我的</button>`
         : claim.replace('class="btn ok"', 'class="btn sm ok"')] };
-  const foot = detailFoot(dingtalkBtn(it.message_id), "req:" + it.message_id, ai.title || "这条需求", acts.menu, acts.main);
+  const foot = detailFoot(dingtalkBtn(it.message_id), acts.menu, acts.main);
   replaceModal(`消息详情 · ${it.sender}`, body, foot, "wide");
 }
 // 待确认开工的任务：先看清原消息和要做什么，再决定开不开工
@@ -2893,7 +2898,7 @@ async function openStartDetail(tid) {
     ${talk ? `<div class="field"><label>原消息与前后对话</label><div class="talk">${talkHtml(r, it.conversation_id)}</div></div>` : ''}
     ${it.context ? `<details class="fold" ${talk ? '' : 'open'}><summary>开工后交给 Claude 的完整说明</summary><div style="font-size:12px;white-space:pre-wrap;word-break:break-word;line-height:1.6;margin-top:6px;color:var(--ink-2)">${esc(it.context)}</div></details>` : ''}`;
   const awaiting = it.status === "awaiting", cur = (r.messages || []).find(m => m.current) || {};
-  const foot = detailFoot(it.source === "jira" ? jiraLink(it.ref) : dingtalkBtn(cur.message_id), "start:" + it.id, it.title, awaiting ? [
+  const foot = detailFoot(it.source === "jira" ? jiraLink(it.ref) : dingtalkBtn(cur.message_id), awaiting ? [
     `<button class="btn sm" title="我已经自己处理完了：不再开工，需求移到「已处理」" onclick="startHandled('${esc(it.id)}', this, true)">已处理</button>`,
     `<button class="btn sm" onclick="startDecision('${esc(it.id)}', false, true)">不做</button>`] : [],
     awaiting ? `<button class="btn primary" onclick="startDecision('${esc(it.id)}', true, true)">确认开工</button>` : "");
@@ -2936,7 +2941,7 @@ async function openPromiseDetail(id) {
     <div class="field"><label>${it.mid ? '原消息与前后对话' : '来源'}</label>${talk ? `<div class="talk">${talk}</div>` : r.source_text ? `<div class="talk-msg current"><div class="row-meta">记录时写的描述</div><div class="talk-body">${esc(r.source_text)}</div></div>` : '<div class="empty">这条是手动记的，没有对应的钉钉消息</div>'}</div>
     ${nudges ? `<div class="field"><label>催办记录（${it.nudges.length}）</label><div class="talk">${nudges}</div></div>` : ''}`;
   const acts = open && promActs(it, true);
-  const foot = detailFoot(it.mid ? dingtalkBtn(it.mid) : "", it.id, it.what, open ? acts.items
+  const foot = detailFoot(it.mid ? dingtalkBtn(it.mid) : "", open ? acts.items
     : [`<button class="btn sm" title="放回未闭环，继续跟踪" onclick="closeModal();promAct('${esc(it.id)}','reopen')">重新打开</button>`], open ? acts.main : "");
   replaceModal(`${isIn ? '等待' : '承诺'}详情 · ${it.to}`, body, foot, "wide");
 }
@@ -3012,7 +3017,7 @@ async function renderApprove(tid) {
     <div class="field"><label>Diff 改动</label><pre class="code">${esc(typeof diff === 'string' ? diff : JSON.stringify(diff))}</pre></div>
     ${rounds ? `<div class="field"><label>Claude 执行过程（每一轮的完整输出）</label>${rounds}</div>` : ''}
     ${timeline ? `<details class="field"><summary style="cursor:pointer;font-size:12px">执行时间线（${(t.log || []).length} 条）</summary><div style="margin-top:6px">${timeline}</div></details>` : ''}
-  `, detailFoot(srcLink(t.source, t.ref), "task:" + tid, t.title, [
+  `, detailFoot(srcLink(t.source, t.ref), [
     t.status !== 'desktop' && takeoverBtn,
     ['done', 'rejected', 'error'].includes(t.status) && `<button class="btn sm" title="结果有问题时，带上新信息让它在原会话里重做；已合并的内容会在其基础上修正" onclick="redoTask('${tid}')">打回重做</button>`,
     ['running', 'queued'].includes(t.status) && `<button class="btn sm danger" onclick="closeModal();cancelTask('${tid}')">停止</button>`,
@@ -3602,8 +3607,8 @@ async function openJiraDetail(key, fromPool) {
     ${attHtml}
     ${cmtHtml}`;
   const ro = pendingReopen("jira", j.key);
-  const foot = `${backBtn}${detailFoot(`<a class="btn" href="${esc(j.url)}" target="_blank">在 Jira 打开 ↗</a>`, j.key, j.key,
-    [ro && reopenSkip(ro), ...jActs.menu], ro ? reopenMain(ro) : jActs.main)}`;
+  const foot = detailFoot(`${backBtn}<a class="btn" href="${esc(j.url)}" target="_blank">在 Jira 打开 ↗</a>`,
+    [ro && reopenSkip(ro), ...jActs.menu], ro ? reopenMain(ro) : jActs.main);
   replaceModal(`${esc(j.key)} · Jira 详情`, body, foot, "wide");
 }
 

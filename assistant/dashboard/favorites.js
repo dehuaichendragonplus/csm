@@ -422,14 +422,13 @@
     const dropped = i.status === "removed" || i.status === "rejected";      // 没收藏的只能看和捞回，不能编辑
     const pending = i.status === "pending";
     const canMark = !dropped && bridge() && i.links.length && !i.bookmarked;
-    const item = (op, label, tip) => `<button class="btn sm" title="${tip}" onclick="favDetailOp('${op}')">${label}</button>`;
-    const foot = `${src.conversation_id ? `<button class="btn" id="favGo" title="在钉钉中定位到这条消息">在钉钉中查看</button>` : ""}
-      ${moreIf("modal:fav:" + id, i.title, [
-        src.conversation_id && item("copy", "复制原文片段", "钉钉里定位不到时，用这段文字搜索"),
-        canMark && item("mark", "转入收藏文档", "加到 CSM 的收藏文档"),
-        !dropped && item("remind", "提醒我", "到时间提醒我看这条")], "")}
-      ${dropped ? `<button class="btn primary" id="favTake">还是要收藏</button>`
-        : `<button class="btn ${pending ? "" : "primary"}" id="favSave">保存</button>${pending ? `<button class="btn primary" id="favTake">收藏</button>` : ""}`}`;
+    const item = (op, label, tip) => `<button class="btn" title="${tip}" onclick="favDetailOp('${op}')">${label}</button>`;
+    const foot = detailFoot(src.conversation_id ? `<button class="btn" id="favGo" title="在钉钉中定位到这条消息">在钉钉中查看</button>` : "", [
+      !dropped && item("remind", "提醒我", "到时间提醒我看这条"),
+      canMark && item("mark", "转入收藏文档", "加到 CSM 的收藏文档"),
+      src.conversation_id && item("copy", "复制原文片段", "钉钉里定位不到时，用这段文字搜索")],
+      dropped ? `<button class="btn primary" id="favTake">还是要收藏</button>`
+        : `<button class="btn ${pending ? "" : "primary"}" id="favSave">保存</button>${pending ? `<button class="btn primary" id="favTake">收藏</button>` : ""}`);
     replaceModal("收藏详情", body, foot, "wide");
     if (dropped) ["#favT", "#favS", "#favP", "#favD"].forEach(sel => { $(sel).disabled = true; });
     const form = () => ({ title: $("#favT").value, summary: $("#favS").value, project: $("#favP").value, due: $("#favD").value });
