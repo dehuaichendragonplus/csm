@@ -36,6 +36,7 @@ import deskwork
 import promises
 import reopen
 import feeds
+import buildver
 import media
 import releasecheck
 import health
@@ -1249,7 +1250,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/api/feeds"):
             mp = my_projects()
             pl = feeds.payload(allowed_projects=mp)
-            pl["pipeline"] = feeds.build_pipeline_summary(data.get("build_groups") or [], pl["uploads"], allowed_projects=mp)
+            pl["pipeline"] = feeds.build_pipeline_summary(data.get("build_groups") or [], pl["uploads"], allowed_projects=mp, versions=buildver)
             return self.send(200, json.dumps(pl, ensure_ascii=False))
         if self.path.startswith("/api/media"):
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -1362,7 +1363,7 @@ class Handler(BaseHTTPRequestHandler):
                 payload["my_projects"] = mp
                 payload["replies"] = load_json(STATE, {}).get("replies", {})
                 fpl = feeds.payload(allowed_projects=mp)
-                fpl["pipeline"] = feeds.build_pipeline_summary(payload["build_groups"], fpl["uploads"], allowed_projects=mp)
+                fpl["pipeline"] = feeds.build_pipeline_summary(payload["build_groups"], fpl["uploads"], allowed_projects=mp, versions=buildver)
                 payload["feeds"] = fpl
                 payload["health"] = health.payload()
                 epl = extras.payload()
@@ -2663,6 +2664,7 @@ def main():
     threading.Thread(target=feeds.loop, args=(project_of, agent.notify, my_projects), daemon=True).start()
     threading.Thread(target=health.loop, args=(monitor_alive, cardapprove.state, CFG["jira_base"], jira_token, CFG.get("repo_roots") or [], agent.notify), daemon=True).start()
     threading.Thread(target=extras.loop, args=(feeds.payload, lambda: data.get("build_groups") or [], build_digest_text, agent.notify), daemon=True).start()
+    buildver.init(repo_path_of)
     autorun.init(snapshot=snapshot, auth_repos=auth_repos, repo_path_of=repo_path_of, me_name=me_name, jira_token=jira_token,
                  jira_base=CFG["jira_base"], reply_send=auto_reply_send, root=ROOT,
                  build_req_ctx=req_ctx, build_jira_ctx=jira_ctx, req_discussion=req_discussion,

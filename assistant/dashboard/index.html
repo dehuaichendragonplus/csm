@@ -265,6 +265,7 @@ a:hover { text-decoration: underline; }
 .plat-line + .plat-line { margin-top: 5px; }
 .plat-name { min-width: 46px; font-size: 11.5px; color: var(--ink-2); }
 .plat-line .mono { font-size: 11px; color: var(--ink-3); white-space: nowrap; }
+.plat-line .mono.ver { min-width: 74px; color: var(--ink); }
 .plat-line .var { display: inline-block; max-width: 92px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
 #relTabBody { overflow-x: auto; }
 @media (max-width: 1280px) { .plat-line .clock { display: none; } .plat-line .var { max-width: 56px; } }
@@ -2115,14 +2116,16 @@ function renderReleaseTab() {
     const B = { success: ["成功", "green"], failure: ["失败", "red"], running: ["构建中", "amber"], unstable: ["不稳定", "amber"], aborted: ["已中止", ""] };
     const U = { uploaded: ["已上传", "green"], failed: ["上传失败", "red"], running: ["上传中", "amber"], aborted: ["已中止", ""], info: ["有通知", ""] };
     const none = '<span style="color:var(--ink-3)">—</span>';
-    const line = (label, [txt, cls], meta, title) => `<div class="plat-line" title="${esc(title)}"><span class="plat-name">${esc(label)}</span><span class="tag ${cls}">${esc(txt)}</span><span class="mono">${meta}</span></div>`;
+    const verTxt = v => `${v.version}${v.code ? ` (${v.code})` : ''}`;
+    const verTip = v => v ? `版本 ${v.version}${v.code ? `，build code ${v.code}` : ''}${v.from ? `（按上传前最近一次成功的 Release 包 ${v.from} 推断）` : ''}` : '没查到版本号';
+    const line = (label, [txt, cls], ver, meta, title) => `<div class="plat-line" title="${esc(`${title}\n${verTip(ver)}`)}"><span class="plat-name">${esc(label)}</span><span class="tag ${cls}">${esc(txt)}</span><span class="mono ver">${ver ? esc(verTxt(ver)) : '—'}</span><span class="mono">${meta}</span></div>`;
     const when = t => { const [d, c] = shortTime(t).split(" "); return `${esc(d || "")}${c ? `<span class="clock"> ${esc(c)}</span>` : ''}`; };      // 窄窗口只显示日期，完整时间在悬停提示里
     box.innerHTML = `<table class="tbl"><thead><tr>
       <th>项目</th><th>最近构建</th><th>商店上传</th><th>状态 / 建议</th><th>操作</th>
     </tr></thead><tbody>${rows.map(r => {
-      const builds = r.builds.map(b => line(b.platform || "其他", b.stale ? ["没等到结果", ""] : B[b.status] || [b.status, ""],
+      const builds = r.builds.map(b => line(b.platform || "其他", b.stale ? ["没等到结果", ""] : B[b.status] || [b.status, ""], b.version,
         `<span class="var">${esc(b.platform ? b.variant : b.job)}</span>${b.number ? ` #${esc(b.number)}` : ''} ${when(b.time)}`, `${b.job} · ${shortTime(b.time)}`)).join("");
-      const ups = r.uploads.map(u => line(u.platform || "未知平台", u.collision ? ["撞号", "red"] : U[u.status] || [u.status, ""], when(u.time), `${u.summary} · ${shortTime(u.time)}`)).join("");
+      const ups = r.uploads.map(u => line(u.platform || "未知平台", u.collision ? ["撞号", "red"] : U[u.status] || [u.status, ""], u.version, when(u.time), `${u.summary} · ${shortTime(u.time)}`)).join("");
       const uniq = a => [...new Set(a)];
       const badges = [
         ...uniq(r.uploads.filter(u => u.collision).map(u => `${u.platform || ''} 撞号阻断`)).map(x => [x, "red"]),
