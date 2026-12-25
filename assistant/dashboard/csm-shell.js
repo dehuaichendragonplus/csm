@@ -770,6 +770,9 @@
       </label>`).join('');
     const log = (auto.auth_log || []).slice().reverse();
     const st = auto.settings || {};
+    const today = auto.today;
+    const quietRows = [{ name: '工作日', mode: 'quiet_work', start: 'quiet_start', end: 'quiet_end' },
+      { name: '节假日', mode: 'quiet_rest', start: 'quiet_rest_start', end: 'quiet_rest_end' }];
     const opts = (names, keys, cur) => keys.map(k => `<option value="${esc(k)}" ${k === cur ? 'selected' : ''}>${esc(names[k])}</option>`).join('');
     const line = (name, select, kind, key) => `<div class="csm-authz-line"><div class="csm-authz-name">${esc(name)}</div>${select}<div class="csm-authz-eff" data-eff="${kind}:${esc(key)}"></div></div>`;
     const actLine = a => line(a.name, `<select class="csm-select csm-az-lv" data-act="${esc(a.key)}" aria-label="${esc(a.name)}">${opts(view.level_names, a.choices, a.level)}</select>`, 'act', a.key);
@@ -782,13 +785,20 @@
       </div>
       <div class="csm-card">
         <div class="csm-row"><strong>免打扰时段</strong><label class="csm-muted"><input type="checkbox" id="csm-qt-on" ${st.quiet_on ? 'checked' : ''}> 启用</label></div>
-        <div class="csm-muted" style="margin-top:4px">时段内不往你的钉钉单聊发审批卡片（待审核、确认开工），结束后自动补发还没处理的。期间仍可在这台电脑的面板上审批，桌面通知、承诺提醒和日报不受影响。</div>
-        <div class="csm-row" style="margin-top:10px;justify-content:flex-start">
-          <input class="csm-input" type="time" id="csm-qt-start" value="${esc(st.quiet_start || '22:00')}" aria-label="免打扰开始时间">
-          <span class="csm-muted">到</span>
-          <input class="csm-input" type="time" id="csm-qt-end" value="${esc(st.quiet_end || '09:00')}" aria-label="免打扰结束时间">
-          <span class="csm-muted" id="csm-qt-hint"></span>
-        </div>
+        <div class="csm-muted" style="margin-top:4px">免打扰期间不往你的钉钉单聊发审批卡片（待审核、确认开工），结束后自动补发还没处理的。期间仍可在这台电脑的面板上审批，桌面通知、承诺提醒和日报不受影响。</div>
+        <div class="csm-authz-list" style="margin-top:6px">${quietRows.map(q => `<div class="csm-authz-line csm-qt-row" data-mode-key="${q.mode}" data-start-key="${q.start}" data-end-key="${q.end}" data-name="${q.name}">
+          <div class="csm-authz-name">${q.name}</div>
+          <select class="csm-select csm-qt-mode" aria-label="${q.name}免打扰方式">${opts({ window: '按时段', all: '全天免打扰', off: '不免打扰' }, ['window', 'all', 'off'], st[q.mode] || 'window')}</select>
+          <div class="csm-row" style="justify-content:flex-start">
+            <span class="csm-qt-times" style="display:inline-flex;align-items:center;gap:8px">
+              <input class="csm-input csm-qt-start" type="time" value="${esc(st[q.start] || '22:00')}" aria-label="${q.name}免打扰开始时间">
+              <span class="csm-muted">到</span>
+              <input class="csm-input csm-qt-end" type="time" value="${esc(st[q.end] || '09:00')}" aria-label="${q.name}免打扰结束时间">
+            </span>
+            <span class="csm-muted csm-qt-hint"></span>
+          </div>
+        </div>`).join('')}</div>
+        <div class="csm-muted" style="margin-top:6px">节假日指周末和法定假日，调休上班日算工作日；零点后按新一天的类型算。${today ? `今天 ${esc(today.label)}，按${today.work ? '工作日' : '节假日'}。${today.known ? '' : `还没有 ${esc(today.year)} 年的法定假日安排，目前只按周末判断。`}` : ''}</div>
       </div>
       ${gate(1, '接单与开工', '引擎可以自己接哪些活、哪些项目，接到后要不要等你点「确认开工」。你手动派的活不受这里限制，派活就等于同意开工。', `
         <div class="csm-authz-list">${view.cats.map(c => line(c.name, `<select class="csm-select csm-az-cat" data-cat="${esc(c.key)}" data-sw="${esc(c.switch)}" aria-label="${esc(c.name)}">${opts(view.mode_names, ['off', 'confirm', 'auto'], c.mode)}</select>`, 'cat', c.key)).join('')}</div>
@@ -814,19 +824,27 @@
         <button class="csm-btn primary" id="csm-az-save">保存任务授权</button>
       </div>`;
     const qOn = bd.querySelector('#csm-qt-on');
-    const qStart = bd.querySelector('#csm-qt-start');
-    const qEnd = bd.querySelector('#csm-qt-end');
-    const quietError = () => !qOn.checked ? '' : !qStart.value || !qEnd.value ? '请填写免打扰的开始和结束时间'
-      : qStart.value === qEnd.value ? '免打扰的开始和结束时间不能相同' : '';
-    const paintQuiet = () => {
-      qStart.disabled = qEnd.disabled = !qOn.checked;
-      bd.querySelector('#csm-qt-hint').textContent = quietError() || (qOn.checked && qStart.value > qEnd.value ? '到第二天结束' : '');
-    };
+    const qRows = Array.from(bd.querySelectorAll('.csm-qt-row')).map(el => ({
+      ...el.dataset, mode: el.querySelector('.csm-qt-mode'), start: el.querySelector('.csm-qt-start'), end: el.querySelector('.csm-qt-end'),
+      times: el.querySelector('.csm-qt-times'), hint: el.querySelector('.csm-qt-hint')
+    }));
+    const rowError = r => !qOn.checked || r.mode.value !== 'window' ? '' : !r.start.value || !r.end.value ? '请填写开始和结束时间'
+      : r.start.value === r.end.value ? '开始和结束时间不能相同' : '';
+    const quietError = () => { const r = qRows.find(rowError); return r ? `${r.name}免打扰：${rowError(r)}` : ''; };
+    const paintQuiet = () => qRows.forEach(r => {
+      r.mode.disabled = r.start.disabled = r.end.disabled = !qOn.checked;
+      r.times.style.display = r.mode.value === 'window' ? 'inline-flex' : 'none';
+      r.hint.textContent = rowError(r) || (r.mode.value === 'all' ? '当天不发，等到非免打扰时间再补发' : r.mode.value === 'off' ? '随时发送'
+        : r.start.value > r.end.value ? `当天 ${r.end.value} 前和 ${r.start.value} 后` : '');
+    });
     paintQuiet();
     const collect = () => {
       const patch = { levels: {}, start_confirm: {}, quiet_on: qOn.checked };
-      if (qStart.value) patch.quiet_start = qStart.value;
-      if (qEnd.value) patch.quiet_end = qEnd.value;
+      qRows.forEach(r => {
+        patch[r.modeKey] = r.mode.value;
+        if (r.start.value) patch[r.startKey] = r.start.value;
+        if (r.end.value) patch[r.endKey] = r.end.value;
+      });
       if (allProjs.length) patch.projects = Array.from(bd.querySelectorAll('.csm-st-proj:checked')).map(el => el.value);
       bd.querySelectorAll('.csm-az-cat').forEach(el => {
         patch[el.dataset.sw] = el.value !== 'off';
@@ -858,7 +876,7 @@
       } catch (err) { if (mine === seq) msg.textContent = `有改动还没保存（实际效果没算出来：${err.message}）`; }
     };
     bd.querySelectorAll('.csm-az-cat,.csm-az-lv,.csm-st-proj').forEach(el => { el.onchange = preview; });
-    [qOn, qStart, qEnd].forEach(el => { el.onchange = () => { paintQuiet(); msg.textContent = '有改动还没保存。'; }; });
+    [qOn, ...qRows.flatMap(r => [r.mode, r.start, r.end])].forEach(el => { el.onchange = () => { paintQuiet(); msg.textContent = '有改动还没保存。'; }; });
     const setAll = on => { bd.querySelectorAll('.csm-st-proj').forEach(el => { el.checked = on; }); preview(); };
     bd.querySelector('#csm-az-all').onclick = () => setAll(true);
     bd.querySelector('#csm-az-none').onclick = () => setAll(false);

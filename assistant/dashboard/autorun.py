@@ -38,6 +38,7 @@ import rules
 import compilecheck
 import platform_compat
 import repo_policy
+import workday
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = platform_compat.default_data_dir()
@@ -63,8 +64,12 @@ DEFAULT_SETTINGS = {
     "res_settle_min": 10,
     "card_approve": True,       # 进入待审时往我的钉钉单聊发审批卡片，手机上点通过 / 打回 / 放弃
     "quiet_on": False,          # 免打扰：时段内不往钉钉单聊发审批卡片（待审核、确认开工），时段结束后自动补发
-    "quiet_start": "22:00",     # 开始晚于结束表示跨到第二天
+    "quiet_work": "window",     # 工作日：window 按时段 / all 全天 / off 不免打扰
+    "quiet_start": "22:00",     # 开始晚于结束 = 当天结束时间之前和开始时间之后
     "quiet_end": "09:00",
+    "quiet_rest": "window",     # 节假日（周末和法定假日，调休上班日算工作日），取值同上
+    "quiet_rest_start": "22:00",
+    "quiet_rest_end": "09:00",
     "inplace": True,            # 需求 / Jira / 手动任务直接在项目主仓库开任务分支修改、验证（关掉则退回独立 worktree）
     "compile_check": True,      # 改完先编译（Roslyn 重编改动的程序集），失败自动让 Claude 修
     "compile_fix_rounds": 2,    # 编译失败时最多自动修几轮       # 美术库这么多分钟没有新提交，才认为这一波推完了
@@ -317,6 +322,7 @@ def payload():
         waiting = sorted(S["waiting"].values(), key=lambda w: w.get("first_seen", ""), reverse=True)
         return {"settings": S["settings"], "tasks": json.loads(json.dumps(tasks)), "waiting": json.loads(json.dumps(waiting)), "today_cost": round(today_cost(), 3),
                 "today_tokens": today_tokens(), "ledger_today": led[-80:], "action_names": ACTION_NAMES,
+                "today": workday.describe(datetime.now().date()),
                 "authz": describe_authz(), "auth_log": json.loads(json.dumps(S.get("auth_log", [])[-60:])),
                 "ai_purposes": [{"key": k, "name": n, "builtin": b or "", "model": agent.model_for(k)} for k, n, b in agent.AI_PURPOSES],
                 "ai_model_hints": agent.MODEL_HINTS}
@@ -354,12 +360,19 @@ def _merge_authz(st, patch):
 
 
 def in_quiet(at=None):
-    """现在是否在免打扰时段：含开始、不含结束；开始晚于结束表示跨夜；两者相同视为没有设置"""
+    """现在是否免打扰：只看当天算工作日还是节假日，用对应那套设置（周五深夜按工作日，过了零点按周六）。
+    时段含开始、不含结束；开始晚于结束表示跨夜；两者相同视为没有设置"""
+    at = at or datetime.now()
     st = S["settings"]
     if not st.get("quiet_on"):
         return False
-    a, b = st.get("quiet_start") or "", st.get("quiet_end") or ""
-    cur = (at or datetime.now()).strftime("%H:%M")
+    work = workday.is_workday(at.date())
+    mode = st.get("quiet_work" if work else "quiet_rest") or "window"
+    if mode != "window":
+        return mode == "all"
+    pre = "quiet_" if work else "quiet_rest_"
+    a, b = st.get(pre + "start") or "", st.get(pre + "end") or ""
+    cur = at.strftime("%H:%M")
     return a <= cur < b if a <= b else cur >= a or cur < b
 
 
@@ -376,7 +389,10 @@ def update_settings(patch):
                 st[k] = max(0, min(5, int(v)))
             elif k in ("ready_check", "follow_updates", "build_only_mine", "compile_check", "card_approve", "inplace", "quiet_on"):
                 st[k] = bool(v)
-            elif k in ("quiet_start", "quiet_end"):
+            elif k in ("quiet_work", "quiet_rest"):
+                if v in ("window", "all", "off"):
+                    st[k] = v
+            elif k in ("quiet_start", "quiet_end", "quiet_rest_start", "quiet_rest_end"):
                 if re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(v)):
                     st[k] = str(v)
             elif k == "res_settle_min":
