@@ -1,4 +1,5 @@
 """核心流程（追加消息、等待队列、审批卡片、启动恢复、成本与时间、待审竞态）的回归测试"""
+import contextlib
 import json
 import os
 import subprocess
@@ -245,6 +246,68 @@ class TestCardSendRetry(CardBase):
             self.ok = True
             cardapprove.sync_once()
         self.assertTrue(t["start_card"]["biz"])
+
+
+class TestQuietHours(CardBase):
+    def at(self, hm, **st):
+        """把当前时间固定在 hm，并套上免打扰设置（默认 22:00 到次日 09:00）"""
+        st = {"card_approve": True, "quiet_on": True, "quiet_start": "22:00", "quiet_end": "09:00", **st}
+        real, stack = autorun.in_quiet, contextlib.ExitStack()
+        when = datetime.strptime("2026-12-25 " + hm, "%Y-%m-%d %H:%M")
+        for p in (mock.patch.dict(autorun.S["settings"], st), mock.patch.object(autorun, "watch_worktree"),
+                  mock.patch.object(autorun, "in_quiet", side_effect=lambda: real(when))):
+            stack.enter_context(p)
+        return stack
+
+    def test_window(self):
+        def q(hm, **kw):
+            with self.at(hm, **kw):
+                return autorun.in_quiet()
+        self.assertEqual([q(h) for h in ("21:59", "22:00", "00:00", "08:59", "09:00")], [False, True, True, True, False])
+        noon = {"quiet_start": "12:00", "quiet_end": "14:00"}
+        self.assertEqual([q(h, **noon) for h in ("11:59", "12:00", "13:59", "14:00")], [False, True, True, False])
+        self.assertFalse(q("23:00", quiet_on=False))
+        self.assertFalse(q("22:00", quiet_end="22:00"))
+
+    def test_review_card_waits_until_window_ends(self):
+        t = self.task("q1")
+        with self.at("23:00"):
+            cardapprove.sync_once()
+        self.assertEqual(self.sent, [])
+        with self.at("09:00"):
+            cardapprove.sync_once()
+            cardapprove.sync_once()
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(t["card"]["biz"])
+
+    def test_start_card_waits_until_window_ends(self):
+        for on in (True, False):         # 开工确认卡片不受 card_approve 控制，补发也一样
+            t = self.task("q2", status="awaiting", created="12-22 10:00:00")
+            self.sent.clear()
+            with self.at("23:00", card_approve=on):
+                cardapprove.send_start_card(t)
+                cardapprove.sync_once()
+            self.assertEqual(self.sent, [])
+            with self.at("09:00", card_approve=on):
+                cardapprove.sync_once()
+                cardapprove.sync_once()
+            self.assertEqual(len(self.sent), 1)
+            self.assertTrue(t["start_card"]["biz"])
+
+    def test_handled_on_panel_is_not_sent_afterwards(self):
+        t = self.task("q3", status="awaiting", created="12-22 10:00:00")
+        with self.at("23:00"):
+            cardapprove.send_start_card(t)
+        t["status"] = "queued"
+        with self.at("09:00"):
+            cardapprove.sync_once()
+        self.assertEqual(self.sent, [])
+
+    def test_settings_reject_bad_time(self):
+        with mock.patch.dict(autorun.S["settings"]):
+            autorun.update_settings({"quiet_on": True, "quiet_start": "23:30", "quiet_end": "25:00"})
+            st = autorun.S["settings"]
+            self.assertEqual((st["quiet_on"], st["quiet_start"], st["quiet_end"]), (True, "23:30", "09:00"))
 
 
 class TestRestartRecovery(unittest.TestCase):

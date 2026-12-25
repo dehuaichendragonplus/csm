@@ -269,6 +269,12 @@ def send_promise(it, head, sub):
 
 def send_start_card(t):
     """开工确认卡片：自动派的活（授权为「需确认」）先问你，点「确认开工」才执行"""
+    if autorun.in_quiet():
+        with autorun.lock:
+            t["start_card"] = {**(t.get("start_card") or {}), "held": True}      # 没有 biz：时段结束后由 sync_once 补发
+            autorun.save()
+        autorun.ledger(t["id"], "start_card", True, "免打扰时段，开工确认卡片等时段结束后再发")
+        return
     nonce = uuid.uuid4().hex[:10]
     sid = "start-" + t["id"]
     ev = lambda op: {"event": {"name": op, "context": {"stid": t["id"], "nonce": nonce, "op": op, "text": {"path": "/form/text"}}}}
@@ -541,6 +547,7 @@ def note_desktop(t):
 
 def sync_once():
     """巡检一遍：跟踪桌面端续接，待审任务没有本轮卡片的补发，开工确认卡片没发出去的重发。
+    免打扰时段内两种卡片都不发，时段结束后的下一次巡检自动补上（期间已在面板处理掉的不会再发）。
     每个任务各自兜错，一个出问题不挡住别的。"""
     for t in list(autorun.S["tasks"].values()):
         if t["status"] in ("review", "error", "desktop"):
@@ -548,15 +555,17 @@ def sync_once():
                 autorun.watch_worktree(t)       # 任务状态靠它推进，关掉钉钉审批卡片时也要跑
             except Exception as ex:
                 autorun.ledger(t["id"], "wt_watch", False, repr(ex)[:200])
-    if not autorun.S["settings"].get("card_approve", True):
-        return
+    approve_on, quiet = autorun.S["settings"].get("card_approve", True), autorun.in_quiet()
     for t in list(autorun.S["tasks"].values()):
-        try:
-            note_desktop(t)
-        except Exception as ex:
-            autorun.ledger(t["id"], "card_note", False, repr(ex)[:200])
+        if approve_on:
+            try:
+                note_desktop(t)         # 只改已经发出的卡片，不产生新消息，免打扰时也照常
+            except Exception as ex:
+                autorun.ledger(t["id"], "card_note", False, repr(ex)[:200])
+        if quiet:
+            continue
         c = t.get("card") or {}
-        if t["status"] == "review" and c.get("round") != round_key(t) and _due(c):
+        if approve_on and t["status"] == "review" and c.get("round") != round_key(t) and _due(c):
             try:
                 send(t)
             except Exception as ex:      # 卡片内容拼不出来（比如 Claude 给的字段类型不对）：退避，别每 15 秒报一次

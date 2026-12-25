@@ -62,6 +62,9 @@ DEFAULT_SETTINGS = {
     "start_confirm": {"req": True, "jira": True, "build": True, "res": True, "reopen": True},   # 自动派的活开工前要我在钉钉确认        # QA 打回（Jira 重开 / 已完成需求群里说没改好）自动续做（仍受项目白名单限制）
     "res_settle_min": 10,
     "card_approve": True,       # 进入待审时往我的钉钉单聊发审批卡片，手机上点通过 / 打回 / 放弃
+    "quiet_on": False,          # 免打扰：时段内不往钉钉单聊发审批卡片（待审核、确认开工），时段结束后自动补发
+    "quiet_start": "22:00",     # 开始晚于结束表示跨到第二天
+    "quiet_end": "09:00",
     "inplace": True,            # 需求 / Jira / 手动任务直接在项目主仓库开任务分支修改、验证（关掉则退回独立 worktree）
     "compile_check": True,      # 改完先编译（Roslyn 重编改动的程序集），失败自动让 Claude 修
     "compile_fix_rounds": 2,    # 编译失败时最多自动修几轮       # 美术库这么多分钟没有新提交，才认为这一波推完了
@@ -124,7 +127,8 @@ def _ask_start(tid):
     time.sleep(0.5)
     t = S["tasks"].get(tid)
     ledger(tid, "await_confirm", True, f"{CATS.get(cat_of(t), cat_of(t))}：等你在钉钉确认开工")
-    agent.notify("Claude - 等你确认开工", t["title"][:40], f"{CATS.get(cat_of(t), '')} · {t.get('project') or ''}，钉钉里点「确认开工」后才执行",
+    where = "免打扰时段，钉钉卡片稍后补发；急的话在面板里确认开工" if in_quiet() else "钉钉里点「确认开工」后才执行"
+    agent.notify("Claude - 等你确认开工", t["title"][:40], f"{CATS.get(cat_of(t), '')} · {t.get('project') or ''}，{where}",
                  f"Claude 请确认：{t.get('project') or ''}有一个{CATS.get(cat_of(t), '自主任务')}等你确认开工")
     if HOOKS.get("send_start_card"):
         HOOKS["send_start_card"](t)
@@ -349,6 +353,16 @@ def _merge_authz(st, patch):
         st["projects"] = list(dict.fromkeys(str(x).strip() for x in (patch["projects"] or []) if str(x).strip()))
 
 
+def in_quiet(at=None):
+    """现在是否在免打扰时段：含开始、不含结束；开始晚于结束表示跨夜；两者相同视为没有设置"""
+    st = S["settings"]
+    if not st.get("quiet_on"):
+        return False
+    a, b = st.get("quiet_start") or "", st.get("quiet_end") or ""
+    cur = (at or datetime.now()).strftime("%H:%M")
+    return a <= cur < b if a <= b else cur >= a or cur < b
+
+
 def update_settings(patch):
     with lock:
         st = S["settings"]
@@ -360,8 +374,11 @@ def update_settings(patch):
         for k, v in patch.items():
             if k == "compile_fix_rounds":
                 st[k] = max(0, min(5, int(v)))
-            elif k in ("ready_check", "follow_updates", "build_only_mine", "compile_check", "card_approve", "inplace"):
+            elif k in ("ready_check", "follow_updates", "build_only_mine", "compile_check", "card_approve", "inplace", "quiet_on"):
                 st[k] = bool(v)
+            elif k in ("quiet_start", "quiet_end"):
+                if re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(v)):
+                    st[k] = str(v)
             elif k == "res_settle_min":
                 st[k] = max(0, min(240, int(v)))
             elif k == "settle_min":

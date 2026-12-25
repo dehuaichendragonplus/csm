@@ -110,6 +110,8 @@
       .csm-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
       .csm-repo-line { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 8px; border-radius: 6px; background: rgba(255,255,255,.03); margin-top: 6px; min-width: 0; }
       .csm-authz-list { display: flex; flex-direction: column; margin-top: 6px; }
+      .csm-input[type="time"] { color-scheme: dark; }
+      [data-theme="light"] .csm-input[type="time"] { color-scheme: light; }
       .csm-authz-line { display: grid; grid-template-columns: minmax(120px, 1.1fr) 160px minmax(0, 2fr); gap: 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--border, rgba(255,255,255,.08)); font-size: 12px; }
       .csm-authz-line:first-child { border-top: none; }
       .csm-authz-name { color: var(--ink, #eef2f6); }
@@ -767,6 +769,7 @@
         <span>${esc(p)}</span>
       </label>`).join('');
     const log = (auto.auth_log || []).slice().reverse();
+    const st = auto.settings || {};
     const opts = (names, keys, cur) => keys.map(k => `<option value="${esc(k)}" ${k === cur ? 'selected' : ''}>${esc(names[k])}</option>`).join('');
     const line = (name, select, kind, key) => `<div class="csm-authz-line"><div class="csm-authz-name">${esc(name)}</div>${select}<div class="csm-authz-eff" data-eff="${kind}:${esc(key)}"></div></div>`;
     const actLine = a => line(a.name, `<select class="csm-select csm-az-lv" data-act="${esc(a.key)}" aria-label="${esc(a.name)}">${opts(view.level_names, a.choices, a.level)}</select>`, 'act', a.key);
@@ -776,6 +779,16 @@
         <strong>授权人：${esc(view.owner)}（只有你本人）</strong>
         <div class="csm-muted" style="margin-top:4px">批准只能从两个地方给出：发到你钉钉单聊的卡片（只认你本人点击），和这台电脑上的面板。下面的设置所有项目共用。</div>
         ${view.paused ? '<div class="csm-auth-bar" style="margin:8px 0 0"><span>自主执行现在是暂停状态，恢复前不会接单，也不会开工。</span></div>' : ''}
+      </div>
+      <div class="csm-card">
+        <div class="csm-row"><strong>免打扰时段</strong><label class="csm-muted"><input type="checkbox" id="csm-qt-on" ${st.quiet_on ? 'checked' : ''}> 启用</label></div>
+        <div class="csm-muted" style="margin-top:4px">时段内不往你的钉钉单聊发审批卡片（待审核、确认开工），结束后自动补发还没处理的。期间仍可在这台电脑的面板上审批，桌面通知、承诺提醒和日报不受影响。</div>
+        <div class="csm-row" style="margin-top:10px;justify-content:flex-start">
+          <input class="csm-input" type="time" id="csm-qt-start" value="${esc(st.quiet_start || '22:00')}" aria-label="免打扰开始时间">
+          <span class="csm-muted">到</span>
+          <input class="csm-input" type="time" id="csm-qt-end" value="${esc(st.quiet_end || '09:00')}" aria-label="免打扰结束时间">
+          <span class="csm-muted" id="csm-qt-hint"></span>
+        </div>
       </div>
       ${gate(1, '接单与开工', '引擎可以自己接哪些活、哪些项目，接到后要不要等你点「确认开工」。你手动派的活不受这里限制，派活就等于同意开工。', `
         <div class="csm-authz-list">${view.cats.map(c => line(c.name, `<select class="csm-select csm-az-cat" data-cat="${esc(c.key)}" data-sw="${esc(c.switch)}" aria-label="${esc(c.name)}">${opts(view.mode_names, ['off', 'confirm', 'auto'], c.mode)}</select>`, 'cat', c.key)).join('')}</div>
@@ -800,8 +813,20 @@
         <span class="csm-muted" id="csm-az-msg" style="margin-right:auto">以任务执行那一刻的设置为准。</span>
         <button class="csm-btn primary" id="csm-az-save">保存任务授权</button>
       </div>`;
+    const qOn = bd.querySelector('#csm-qt-on');
+    const qStart = bd.querySelector('#csm-qt-start');
+    const qEnd = bd.querySelector('#csm-qt-end');
+    const quietError = () => !qOn.checked ? '' : !qStart.value || !qEnd.value ? '请填写免打扰的开始和结束时间'
+      : qStart.value === qEnd.value ? '免打扰的开始和结束时间不能相同' : '';
+    const paintQuiet = () => {
+      qStart.disabled = qEnd.disabled = !qOn.checked;
+      bd.querySelector('#csm-qt-hint').textContent = quietError() || (qOn.checked && qStart.value > qEnd.value ? '到第二天结束' : '');
+    };
+    paintQuiet();
     const collect = () => {
-      const patch = { levels: {}, start_confirm: {} };
+      const patch = { levels: {}, start_confirm: {}, quiet_on: qOn.checked };
+      if (qStart.value) patch.quiet_start = qStart.value;
+      if (qEnd.value) patch.quiet_end = qEnd.value;
       if (allProjs.length) patch.projects = Array.from(bd.querySelectorAll('.csm-st-proj:checked')).map(el => el.value);
       bd.querySelectorAll('.csm-az-cat').forEach(el => {
         patch[el.dataset.sw] = el.value !== 'off';
@@ -833,11 +858,13 @@
       } catch (err) { if (mine === seq) msg.textContent = `有改动还没保存（实际效果没算出来：${err.message}）`; }
     };
     bd.querySelectorAll('.csm-az-cat,.csm-az-lv,.csm-st-proj').forEach(el => { el.onchange = preview; });
+    [qOn, qStart, qEnd].forEach(el => { el.onchange = () => { paintQuiet(); msg.textContent = '有改动还没保存。'; }; });
     const setAll = on => { bd.querySelectorAll('.csm-st-proj').forEach(el => { el.checked = on; }); preview(); };
     bd.querySelector('#csm-az-all').onclick = () => setAll(true);
     bd.querySelector('#csm-az-none').onclick = () => setAll(false);
     bd.querySelector('#csm-az-save').onclick = async () => {
       const btn = bd.querySelector('#csm-az-save');
+      if (quietError()) { msg.textContent = `❌ ${quietError()}`; return; }
       btn.disabled = true;
       seq++;
       msg.textContent = '正在保存…';
