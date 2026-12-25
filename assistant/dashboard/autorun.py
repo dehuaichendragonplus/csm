@@ -2583,6 +2583,45 @@ def merge_task_branch(repo, branch, message):
     return True, f"文档冲突已自动两边保留：{'、'.join(resolved)}\n{c_out}"
 
 
+def _git_err(out, n=400):
+    """去掉 git 的 hint 提示行再截断，免得真正的原因被挤掉"""
+    lines = [ln for ln in out.splitlines() if ln.strip() and not ln.startswith("hint:")]
+    return "\n".join(lines)[-n:]
+
+
+def push_base(repo, base):
+    """把基线分支推到远端。返回 (ok, 说明, 远端现在的提交)。
+    被拒时看远端是不是已经前进（有人推过，或任务分支已在远端通过合并请求合入），而不是解析报错文案（会随语言变）：
+    - 远端已经包含本地全部提交：没有东西要推，算成功；本地能快进就跟上，被没提交的改动挡住就只提醒；
+    - 两边都有新提交：把远端的合进本地再推；有冲突就回滚，停下来让人处理。绝不强推。"""
+    ref = f"refs/remotes/origin/{base}"
+    merged = ""
+    for _ in range(3):                       # 合并期间又有人推：再来一次
+        ok, out = git(["push", "origin", f"refs/heads/{base}:refs/heads/{base}"], repo, timeout=300)
+        if ok:
+            return True, merged, git(["rev-parse", f"refs/heads/{base}"], repo)[1]
+        f_ok, _ = git(["fetch", "--no-recurse-submodules", "origin", f"+refs/heads/{base}:{ref}"], repo, timeout=300)
+        n_ok, behind = git(["rev-list", "--count", f"refs/heads/{base}..{ref}"], repo)
+        if not f_ok or not n_ok or behind == "0":
+            return False, "推送失败：" + _git_err(out), ""       # 不是远端前进造成的（网络、权限、分支保护等）
+        with lock:
+            cur, op = cur_branch(repo), repo_op_in_progress(repo)
+            usable = cur == base and not op
+            if git(["merge-base", "--is-ancestor", f"refs/heads/{base}", ref], repo)[0]:
+                note = f"远端 {base} 已经包含这些提交，不用再推"
+                if not (usable and git(["merge", "--ff-only", ref], repo, timeout=300)[0]):
+                    note += f"；本地 {base} 落后远端 {behind} 个提交，没能自动快进（可能被没提交的改动挡住），请自己拉取一次"
+                return True, note, git(["rev-parse", ref], repo)[1]
+            why = f"推送失败：远端 {base} 多了 {behind} 个本地没有的提交，"
+            if not usable:
+                return False, why + (f"主仓库里有没做完的{op}" if op else f"主仓库当前在 {cur or '未知分支'}，不在 {base}") + "，没法自动合并，请处理后再点通过", ""
+            ok, out = merge_task_branch(repo, ref, f"合并远端 {base}")
+            if not ok:
+                return False, why + f"自动合并没成功（已回滚），请在本地合并远端 {base} 后再点通过：" + _git_err(out), ""
+            merged = f"推送前合并了远端 {base} 的 {behind} 个新提交"
+    return False, f"推送失败：远端 {base} 一直有新提交，请稍后再点通过", ""
+
+
 def apply(tid, actions, reply_text=None, jira_text=None, auto=False, via="panel"):
     """按顺序执行 merge → push → jira → reply；任一步失败即停止。
     auto=True：按预先授权执行，只做 L1 的动作；否则是本人批准，via 记从哪里批的（card / panel）"""
@@ -2608,6 +2647,7 @@ def apply(tid, actions, reply_text=None, jira_text=None, auto=False, via="panel"
         if "reply" in todo:
             grant("reply", via, ACTION_NAMES["reply"], t)
         save()
+    push_note = ""
     done = t.setdefault("applied", {})
     repo, base = t.get("repo"), t.get("base_branch")      # 纯诊断任务（环境类构建失败 / 资源预检）没有基线分支
     try:
@@ -2655,12 +2695,13 @@ def apply(tid, actions, reply_text=None, jira_text=None, auto=False, via="panel"
             elif a == "push":
                 if not done.get("merge"):
                     raise RuntimeError("还没合并，不能推送")
-                ok, out = git(["push", "origin", base], repo, timeout=300)
+                ok, out, full = push_base(repo, base)
                 if not ok:
-                    raise RuntimeError("推送失败：" + out[-400:])
-                _, sha = git(["rev-parse", "--short", "HEAD"], repo)
+                    raise RuntimeError(out)
+                _, sha = git(["rev-parse", "--short", full], repo)
                 t["pushed_sha"] = sha
-                ledger(tid, "push", True, f"{base} @ {sha}")
+                push_note = f"（{out}）" if out else ""
+                ledger(tid, "push", True, f"{base} @ {sha}{push_note}")
             elif a == "jira":
                 text = jira_text or final.get("jira_comment") or final.get("summary") or ""
                 if t.get("pushed_sha"):
@@ -2729,7 +2770,7 @@ def apply(tid, actions, reply_text=None, jira_text=None, auto=False, via="panel"
     elif auto:
         agent.notify("Claude - 已自动执行", t["title"][:40], did,
                      f"Claude 任务完成：{t.get('project') or ''}的任务已自动{did}")
-    return True, ("已执行：" + did) if did else "没有要执行的动作" + ("，任务已结束" if t["status"] == "done" else "")
+    return True, ("已执行：" + did + push_note) if did else "没有要执行的动作" + ("，任务已结束" if t["status"] == "done" else "")
 
 
 def _mark_req_handled(t):

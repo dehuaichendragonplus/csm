@@ -353,6 +353,112 @@ class TestApprove(Base):
         self.assertTrue(t["holds_repo"])
 
 
+class TestPushWhenRemoteMoved(Base):
+    """推送时远端基线分支已经前进（有人推过，或任务分支已在远端通过合并请求合入）"""
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(autorun, "ledger")
+        self.ledger = p.start()
+        self.addCleanup(p.stop)
+
+    def reviewable(self, tid):
+        repo, origin = self.make_repo(), os.path.join(self.root, "origin.git")
+        g(["init", "--bare", "-b", "main", origin], self.root)
+        g(["remote", "add", "origin", origin], repo)
+        g(["push", "-u", "origin", "main"], repo)
+        other = os.path.join(self.root, "other")
+        g(["clone", origin, other], self.root)
+        t = self.begin(tid, repo)
+        self.claude_commit(repo)
+        t.update(status="review", commits="abc fix", final={"status": "done", "summary": "ok"})
+        return t, repo, origin, other
+
+    def merge_on_remote(self, t, repo, other):
+        """任务分支推上去，在远端用合并请求合进 main"""
+        g(["push", "origin", t["branch"]], repo)
+        g(["fetch", "origin"], other)
+        g(["merge", "--no-ff", "-m", "合并请求 #1", "origin/" + t["branch"]], other)
+        g(["push", "origin", "main"], other)
+        return g(["rev-parse", "HEAD"], other)
+
+    def remote_commit(self, other, rel, text):
+        write(other, rel, text)
+        g(["add", "."], other)
+        g(["commit", "-m", "同事的提交"], other)
+        g(["push", "origin", "main"], other)
+
+    def test_plain_push_still_works(self):
+        t, repo, origin, _ = self.reviewable("q0")
+        ok, msg = autorun.apply("q0", {"merge": True, "push": True})
+        self.assertTrue(ok, msg)
+        self.assertEqual(g(["rev-parse", "main"], origin), g(["rev-parse", "main"], repo))
+
+    def test_already_merged_on_remote_counts_as_pushed(self):
+        t, repo, origin, other = self.reviewable("q1")
+        remote = self.merge_on_remote(t, repo, other)
+        ok, msg = autorun.apply("q1", {"merge": True, "push": True})
+        self.assertTrue(ok, msg)
+        self.assertEqual(t["status"], "done")
+        self.assertEqual(g(["rev-parse", "main"], origin), remote, "远端已经有了，不该再多推一个提交")
+        self.assertEqual(g(["rev-parse", "main"], repo), remote, "本地基线分支要跟上远端")
+        self.assertTrue(remote.startswith(t["pushed_sha"]))
+        self.assertEqual(read(repo, "mine.cs"), "class Mine { int wip; }\n")
+
+    def test_already_merged_but_users_edits_block_fast_forward(self):
+        """远端已经有任务的提交，只是你没提交的改动挡住了本地快进：不算推送失败，也不动你的改动"""
+        t, repo, origin, other = self.reviewable("q2")
+        self.merge_on_remote(t, repo, other)
+        self.remote_commit(other, "mine.cs", "class Mine { int theirs; }\n")
+        local = g(["rev-parse", "HEAD"], repo)
+        ok, msg = autorun.apply("q2", {"merge": True, "push": True})
+        self.assertTrue(ok, msg)
+        self.assertIn("落后", msg)
+        self.assertEqual(g(["rev-parse", "main"], repo), local)
+        self.assertEqual(read(repo, "mine.cs"), "class Mine { int wip; }\n")
+        self.assertTrue(g(["rev-parse", "main"], origin).startswith(t["pushed_sha"]))
+
+    def test_remote_has_other_commits_merges_then_pushes(self):
+        t, repo, origin, other = self.reviewable("q3")
+        self.remote_commit(other, "other.cs", "class Other {}\n")
+        ok, msg = autorun.apply("q3", {"merge": True, "push": True})
+        self.assertTrue(ok, msg)
+        self.assertEqual(g(["rev-parse", "main"], origin), g(["rev-parse", "main"], repo))
+        self.assertEqual(g(["show", "main:a.cs"], origin), "class A { int fixed; }")
+        self.assertEqual(g(["show", "main:other.cs"], origin), "class Other {}")
+        self.assertEqual(read(repo, "mine.cs"), "class Mine { int wip; }\n")
+
+    def test_conflict_with_remote_stops_cleanly_and_can_be_retried(self):
+        t, repo, origin, other = self.reviewable("q4")
+        self.remote_commit(other, "a.cs", "class A { int theirs; }\n")
+        remote = g(["rev-parse", "main"], origin)
+        ok, msg = autorun.apply("q4", {"merge": True, "push": True})
+        self.assertFalse(ok)
+        self.assertIn("a.cs", msg)
+        self.assertEqual(t["status"], "review")
+        self.assertIn("merge", t["applied"])
+        self.assertNotIn("push", t["applied"])
+        self.assertEqual(g(["rev-parse", "main"], origin), remote)
+        self.assertEqual(autorun.repo_op_in_progress(repo), "", "冲突要回滚干净")
+        self.assertEqual(read(repo, "a.cs"), "class A { int fixed; }\n")
+        g(["checkout", "--", "mine.cs"], repo)               # 用户手动解决冲突后再点一次通过
+        g(["merge", "-X", "ours", "-m", "手动合并", "origin/main"], repo)
+        ok, msg = autorun.apply("q4", {"merge": True, "push": True})
+        self.assertTrue(ok, msg)
+
+    def test_other_push_errors_are_reported_without_git_hints(self):
+        t, repo, origin, _ = self.reviewable("q5")
+        hook = os.path.join(origin, "hooks", "pre-receive")
+        os.makedirs(os.path.dirname(hook), exist_ok=True)
+        with open(hook, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\necho '分支受保护' >&2\nexit 1\n")
+        os.chmod(hook, 0o755)
+        ok, msg = autorun.apply("q5", {"merge": True, "push": True})
+        self.assertFalse(ok)
+        self.assertIn("分支受保护", msg)
+        self.assertNotIn("hint:", msg)
+        self.assertEqual(t["status"], "review")
+
+
 class TestAbandon(Base):
     def test_reject_switches_back_and_keeps_users_work(self):
         repo = self.make_repo()
