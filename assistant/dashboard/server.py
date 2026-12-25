@@ -37,6 +37,7 @@ import promises
 import reopen
 import feeds
 import buildver
+import storever
 import media
 import releasecheck
 import health
@@ -1250,7 +1251,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/api/feeds"):
             mp = my_projects()
             pl = feeds.payload(allowed_projects=mp)
-            pl["pipeline"] = feeds.build_pipeline_summary(data.get("build_groups") or [], pl["uploads"], allowed_projects=mp, versions=buildver)
+            pl["pipeline"] = feeds.build_pipeline_summary(data.get("build_groups") or [], pl["uploads"], allowed_projects=mp, versions=buildver, stores=storever)
             return self.send(200, json.dumps(pl, ensure_ascii=False))
         if self.path.startswith("/api/media"):
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -1363,7 +1364,7 @@ class Handler(BaseHTTPRequestHandler):
                 payload["my_projects"] = mp
                 payload["replies"] = load_json(STATE, {}).get("replies", {})
                 fpl = feeds.payload(allowed_projects=mp)
-                fpl["pipeline"] = feeds.build_pipeline_summary(payload["build_groups"], fpl["uploads"], allowed_projects=mp, versions=buildver)
+                fpl["pipeline"] = feeds.build_pipeline_summary(payload["build_groups"], fpl["uploads"], allowed_projects=mp, versions=buildver, stores=storever)
                 payload["feeds"] = fpl
                 payload["health"] = health.payload()
                 epl = extras.payload()

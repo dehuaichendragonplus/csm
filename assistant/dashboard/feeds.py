@@ -459,8 +459,9 @@ def parse_time(s):
         return None
 
 
-def build_pipeline_summary(build_groups, uploads, allowed_projects=None, versions=None):
-    """按项目汇总「构建 → 上传 → 可提审」，构建和上传都分平台给出结果。versions：buildver 模块，给出每个包的版本号"""
+def build_pipeline_summary(build_groups, uploads, allowed_projects=None, versions=None, stores=None):
+    """按项目汇总「构建 → 上传 → 可提审」，构建和上传都分平台给出结果。versions：buildver 模块，给出每个包的版本号；
+    stores：storever 模块，给出商店线上版本"""
     allowed = set(allowed_projects) if allowed_projects is not None else None
     ok = lambda p: p and (allowed is None or p in allowed)
     jobs, ups = {}, {}
@@ -479,7 +480,7 @@ def build_pipeline_summary(build_groups, uploads, allowed_projects=None, version
         for u in upl:
             rel = u.pop("release_job", None)
             u["version"] = versions.of_upload(p, u["platform"], rel, u["time"]) if versions else None
-        out.append({"project": p, "builds": builds, "uploads": upl,
+        out.append({"project": p, "builds": builds, "uploads": upl, "online": stores.of_project(p) if stores else [],
                     "ready": [u["platform"] for u in upl if u["platform"] and u["status"] == "uploaded" and not u["from_job"]],
                     "time": max([x["time"] for x in builds + upl], default="")})
 
