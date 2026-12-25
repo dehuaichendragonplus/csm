@@ -2864,6 +2864,11 @@ def scheduler_loop():
             ledger("-", "scheduler", False, ex)
 
 
+def needs_dev(items):
+    """处理方式是查证、回复、记承诺的需求不自动开工：自主任务只会去改代码，不会替我回复。没给处理方式的照旧"""
+    return (items[0].get("handle") or "dev") == "dev"
+
+
 def auto_pick_loop(build_req_ctx, build_jira_ctx):
     """自动接单：只认打开开关之后新出现的需求 / Jira，且项目在白名单里"""
     while True:
@@ -2888,8 +2893,9 @@ def auto_pick_loop(build_req_ctx, build_jira_ctx):
                 # 资源到达消息隔久了就不再自动接单（列表里仍可手动派活），免得翻出历史消息
                 fresh = {k: v for k, v in groups.items() if not any(r.get("res") for r in v)
                          or min(minutes_since(r.get("when") or "") or 0 for r in v) < RES_PICK_MIN}
+                fresh = {k: v for k, v in fresh.items() if needs_dev(v)}
                 pick(fresh, "auto_req", "req", allow, build_req_ctx, wait=True)
-                check_waiting(groups, build_req_ctx)
+                check_waiting({k: v for k, v in groups.items() if needs_dev(v)}, build_req_ctx)
             if st["auto_build"]:
                 pool = {}
                 for b in data.get("builds", []):

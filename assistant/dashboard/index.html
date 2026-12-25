@@ -516,6 +516,13 @@ details.fold[open] > summary::before { content: "▾"; }
 /* 记一条：描述 → AI 拆出的事项 */
 .cp-text { min-height: 104px; font-size: 14px; line-height: 1.6; padding: 10px 12px; }
 .cp-note { font-size: 12px; line-height: 1.5; color: var(--ink-2); }
+.vf-evs { display: flex; flex-direction: column; gap: 6px; }
+.vf-ev { display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; line-height: 1.5; }
+.vf-ev .mono { font-size: 11.5px; color: var(--ink-2); word-break: break-all; }
+.vf-draft { font-size: 13px; line-height: 1.6; white-space: pre-wrap; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); }
+.vf-raw { font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto; margin: 0; }
+.btn.vf-opt { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; height: auto; padding: 9px 12px; text-align: left; white-space: normal; }
+.btn.vf-opt span { font-size: 12px; font-weight: 400; line-height: 1.5; opacity: .8; }
 .cp-note:empty { display: none; }
 .cp-note.err { color: var(--red); }
 .cp-items { display: flex; flex-direction: column; }
@@ -1557,11 +1564,24 @@ function renderOverview() {
       const task = ids.map(i => reqTask[i]).filter(Boolean).sort((a, b) => String(b.created || "").localeCompare(String(a.created || "")))[0];
       const tActive = task && !["rejected", "cancelled"].includes(task.status);  // 放弃/取消后可以重新派活
       const [tLbl, tCls] = task ? (STATUS_LABEL[task.status] || [task.status, ""]) : ["", ""];
+      const hRoot = l.req_root || l.message_id;
+      const hMode = HANDLE_CN[l.handle] ? l.handle : "";
+      const vRun = (D.verify_runs || {})[hRoot];
+      // 查证已经得出「确实要改」的，派活不用再提醒
+      const autoWarn = hMode && hMode !== "dev" && !(vRun && vRun.outcome === "needs_change") ? hMode : "";
       const autoBtn = !isMine ? '' : !tActive
-        ? `<button class="btn sm primary" onclick='startReq(${JSON.stringify(ids)})'>${task ? '重新自主' : '自主'}</button>`
+        ? `<button class="btn sm primary" onclick='startReqAs(${JSON.stringify(ids)},"${autoWarn}")'>${task ? '重新自主' : '自主'}</button>`
         : ['review', 'desktop', 'error', 'applied', 'done'].includes(task.status)
           ? `<button class="btn sm ${task.status === 'review' ? 'primary' : ''}" title="自主任务 ${esc(task.id)}" onclick="openApprove('${esc(task.id)}')">${task.status === 'review' ? '去审核' : task.status === 'desktop' ? '查看进度' : '查看结果'}</button>`
           : `<button class="btn sm" disabled title="自主任务 ${esc(task.id)}：${tLbl}">${tLbl}…</button>`;
+      const verifyBtn = !vRun
+        ? `<button class="btn sm ${hMode === 'verify' ? 'primary' : ''}" title="让 AI 到项目里只读查清对方问的事，给出结论、依据和回复草稿；不改文件，不发消息" onclick='startVerify(${JSON.stringify(ids)})'>查证</button>`
+        : vRun.status === 'running' ? `<button class="btn sm" disabled title="${esc(vRun.started || '')} 开始">查证中…</button>`
+          : `<button class="btn sm ${vRun.status === 'done' ? 'primary' : ''}" onclick='openVerify("${esc(hRoot)}",${JSON.stringify(ids)})'>${vRun.status === 'done' ? '看结论' : '查证失败'}</button>`;
+      const replyBtn = cls => `<button class="btn sm ${cls}" title="引用原消息回复" onclick='openReply(${JSON.stringify(ids)})'>回复</button>`;
+      const promiseBtn = cls => `<button class="btn sm ${cls}" title="对方只是要一个时间点或答复：记成一条「我承诺的」，这条需求随之移到已处理" onclick='promiseFromReq("${esc(l.message_id)}",${JSON.stringify(ids)})'>记为承诺</button>`;
+      // 按处理方式把最可能用的那个操作放到「详情」旁边；查证跑过的也放出来，方便看结论
+      const mainBtn = vRun || hMode === 'verify' ? verifyBtn : hMode === 'reply' ? replyBtn('primary') : hMode === 'promise' ? promiseBtn('primary') : '';
       const atts = g.items.flatMap(x => x.attachments || []);
       const mediaHtml = atts.length ? `<div class="media-strip">${atts.slice(0, 4).map(a =>
         `<button class="media-chip" onclick="previewMedia('${esc(a.id)}','${esc(a.source)}','${esc(a.label)}')">${a.kind === 'image' ? '🖼' : '📎'} ${esc(a.label.slice(0, 20))}</button>`
@@ -1582,6 +1602,7 @@ function renderOverview() {
             ${deskTag(desk)}
             ${isHigh ? '<span class="tag red">高优</span>' : ''}
             ${isAsk ? '<span class="tag amber" title="AI 置信度不高，请确认是不是你的">待确认</span>' : ''}
+            ${hMode ? `<span class="tag" title="处理方式（${l.handle_set ? '你改过' : 'AI 判断'}）。不对可以在「⋯」里改">${HANDLE_CN[hMode]}</span>` : ''}
           </div>
           <div class="req-card-time">
             ${ids.length > 1 ? `<span>${ids.length} 条合并</span>` : ''}
@@ -1595,10 +1616,14 @@ function renderOverview() {
           <div class="req-card-meta">${esc(l.chat)} · ${esc(l.sender)}</div>
           <div class="req-card-acts">
             <button class="btn sm" title="看完整消息、前后对话和 AI 的判断" onclick="openReqDetail('${esc(l.message_id)}')">详情</button>
+            ${mainBtn}
             ${moreHtml("req:" + l.message_id, ai.title || "这条需求", [
               autoBtn,
+              mainBtn === verifyBtn ? '' : verifyBtn,
               desk ? `<button class="btn sm" onclick="openDesk('${desk.id}')">桌面进度</button>` : `<button class="btn sm" title="在桌面版 Claude 里新建会话，预填这条需求的上下文，由你确认后自己动手处理；发送后这里会显示进度" onclick='handleReq(${JSON.stringify(ids)})'>桌面处理</button>`,
-              `<button class="btn sm ok" title="引用原消息回复" onclick='openReply(${JSON.stringify(ids)})'>回复</button>`,
+              hMode === 'reply' && mainBtn !== verifyBtn ? '' : replyBtn('ok'),
+              hMode === 'promise' && mainBtn !== verifyBtn ? '' : promiseBtn(''),
+              `<button class="btn sm" title="这条该怎么处理：要开发、查证后回复、直接回复、记为承诺。改过的会作为先例，下次同类消息照此判断" onclick='openHandlePick("${esc(hRoot)}","${hMode}",${l.handle_set ? 'true' : 'false'})'>改处理方式</button>`,
               isAsk && `<button class="btn sm ok" title="确认是我的需求" onclick="overrideReq('${esc(l.message_id)}',true)">是我的</button>`,
               `<button class="btn sm" title="已经处理完了，移到已处理" onclick='markHandled(${JSON.stringify(ids)},true)'>已处理</button>`,
               `<button class="btn sm" title="不是需求，移到已否决" onclick="overrideReq('${esc(l.message_id)}',false)">不是需求</button>`])}
@@ -2133,6 +2158,89 @@ async function startReq(ids, force = false) {
   toast(r.msg || (r.ok ? "已派活" : "派活失败"), r.ok ? 2800 : 8000);
   loadData();
 }
+const HANDLE_CN = { dev: "要开发", verify: "查证后回复", reply: "直接回复", promise: "记为承诺" };
+const HANDLE_TIP = {
+  dev: "要改代码、配置或资源，或要出包、提审。点「自主」交给 AI 开发。",
+  verify: "对方在问一个事实，要到项目里查了才能答。AI 只读查证，给出结论、依据和回复草稿。",
+  reply: "看对话上下文就能答复或确认，不用查项目。",
+  promise: "对方只是要一个时间点或答复，眼下没有要动手的事。记成一条「我承诺的」。",
+};
+const VERIFY_OUTCOME = { answered: ["查清了，不用改", "green"], needs_change: ["确实要改", "amber"], unclear: ["还查不清", ""] };
+// 处理方式不是「要开发」时派活前提醒一次：自主任务只会去改代码，不会替我回复或记承诺
+function startReqAs(ids, mode) {
+  if (mode && !confirm(`这条的处理方式是「${HANDLE_CN[mode]}」，看起来不需要改代码。\n自主任务只会去项目里开发，不会替你回复。仍然交给 AI 自主开发吗？`)) return;
+  startReq(ids);
+}
+async function startVerify(ids) {
+  toast("正在开始查证…", 8000);
+  let r;
+  try { r = await post("/api/req_verify", { ids }); } catch (e) { r = { ok: false, msg: "连不上助手服务（" + (e && e.message || e) + "）" }; }
+  if (typeof r !== "object" || !r) r = { ok: false, msg: "后台返回异常" };
+  toast(r.msg || (r.ok ? "已开始查证" : "查证没能开始"), r.ok ? 2800 : 8000);
+  loadData();
+}
+let _vf = null;
+function openVerify(root, ids) {
+  const run = (D.verify_runs || {})[root];
+  if (!run) return toast("还没有查证结果");
+  _vf = { root, ids, draft: run.draft || "" };
+  const line = (label, html) => html ? `<div class="field"><label>${label}</label><div style="font-size:12.5px;line-height:1.6">${html}</div></div>` : "";
+  const meta = `<div class="row-meta"><span>${esc(run.project || "")}</span><span class="mono">${esc(run.finished || run.started || "")}</span>${typeof run.cost === "number" ? `<span class="mono">$${run.cost.toFixed(2)}</span>` : ""}</div>`;
+  const again = `<button class="btn ghost" onclick="closeModal();startVerify(_vf.ids)">重新查证</button>`;
+  if (run.status !== "done") {
+    return openModal("查证失败", `${meta}
+      ${line("原因", esc(run.error || "未知错误"))}
+      ${run.raw ? `<div class="field"><label>AI 的原始输出（末尾部分）</label><pre class="vf-raw">${esc(run.raw)}</pre></div>` : ""}`,
+      `${again}<button class="btn primary" onclick="closeModal()">关闭</button>`, "wide");
+  }
+  const [oLbl, oCls] = VERIFY_OUTCOME[run.outcome] || [run.outcome, ""];
+  const ev = (run.evidence || []).map(e => `<div class="vf-ev"><span class="mono">${esc(e.path)}${e.line ? ":" + e.line : ""}</span>${e.note ? `<span>${esc(e.note)}</span>` : ""}</div>`).join("");
+  const draftBtn = cls => run.draft ? `<button class="btn ${cls}" onclick="verifyReply()">${run.outcome === "unclear" ? "用草稿追问" : "用草稿回复"}</button>` : "";
+  openModal("查证结论", `
+    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"><span class="tag ${oCls}">${oLbl}</span></div>
+    ${meta}
+    ${line("结论", esc(run.conclusion || ""))}
+    ${line("还缺什么", esc(run.missing || ""))}
+    ${ev ? `<div class="field"><label>依据</label><div class="vf-evs">${ev}</div></div>` : line("依据", "没有给出可定位的依据，结论请自己再核对一下")}
+    ${run.draft ? `<div class="field"><label>回复草稿（不会自动发，点下面的按钮后还能改）</label><div class="vf-draft">${esc(run.draft)}</div></div>` : ""}`,
+    again + (run.outcome === "needs_change"
+      ? `${draftBtn("")}<button class="btn primary" title="把这次查证的结论带给执行的 AI，不用重查" onclick="closeModal();startReq(_vf.ids)">转成开发任务</button>`
+      : draftBtn("primary") || `<button class="btn primary" onclick="closeModal()">关闭</button>`), "wide");
+}
+async function verifyReply() {
+  const ctx = _vf;
+  if (!ctx) return;
+  closeModal();
+  await openReply(ctx.ids, ctx.draft);
+}
+function openHandlePick(root, cur, isSet) {
+  const opt = k => `<button class="btn vf-opt ${k === cur ? 'primary' : ''}" onclick="setHandle('${esc(root)}','${k}')"><b>${HANDLE_CN[k]}</b><span>${HANDLE_TIP[k]}</span></button>`;
+  openModal("这条该怎么处理", `
+    <div class="cp-note">${cur ? `现在是「${HANDLE_CN[cur]}」（${isSet ? "你改过" : "AI 判断"}）。` : "AI 没有给出处理方式。"}改过的会作为先例，下次同类消息照此判断。</div>
+    ${Object.keys(HANDLE_CN).map(opt).join("")}`,
+    `${isSet ? `<button class="btn ghost" onclick="setHandle('${esc(root)}','')">改回 AI 的判断</button>` : ""}<button class="btn" onclick="closeModal()">取消</button>`);
+}
+async function setHandle(root, value) {
+  let r;
+  try { r = await post("/api/req_handle", { id: root, value }); } catch (e) { r = { ok: false, msg: "连不上助手服务（" + (e && e.message || e) + "）" }; }
+  if (typeof r !== "object" || !r) r = { ok: false, msg: "后台返回异常" };
+  toast(r.msg || (r.ok ? "已修改" : "修改失败"), r.ok ? 2800 : 8000);
+  if (r.ok) closeModal();
+  loadData();
+}
+// 记为承诺：把对方的原话填进「记一条我的承诺」，由我核对后添加；添加成功后这条需求移到已处理
+function promiseFromReq(leadId, ids) {
+  const l = ((D && D.requirements) || []).find(r => r.message_id === leadId);
+  if (!l) return toast("找不到这条需求");
+  openPromiseAdd("out");
+  _cp.reqIds = ids;
+  const said = (l.clean_content || l.content || "").trim().slice(0, 1500);
+  $("#cpText").value = `${l.sender || "对方"}在「${l.chat || ""}」里说：${said}\n我答应：`;
+  composeNote("已填入对方的原话。在「我答应：」后面补一句你打算做什么、什么时候给，再点「AI 分析」。添加后这条需求会移到已处理。");
+  const ta = $("#cpText");
+  ta.focus();
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+}
 async function handleReq(ids) {
   const r = await post("/api/agent/handle", { ids });
   toast(r.msg || "已打开桌面版 Claude", r.ok ? 2800 : 8000);
@@ -2647,7 +2755,7 @@ async function feedbackTask(tid) {
 }
 
 let _replyCtx = null;
-async function openReply(ids) {
+async function openReply(ids, draft = "") {
   const prep = await post("/api/reply/prepare", { ids });
   if (!prep.ok) return toast(prep.msg || "准备失败");
   _replyCtx = { target: prep.target, direct: !!prep.direct, at: prep.at || [] };
@@ -2658,6 +2766,10 @@ async function openReply(ids) {
     <div class="field"><label>回复正文（系统会自动加 @）</label><textarea class="textarea" id="rpText" rows="6" placeholder="输入回复，或点「AI 起草」…">${esc(prep.template || "")}</textarea></div>
     <div id="rpNote" class="muted" style="font-size:12px"></div>
   `, `<button class="btn" id="rpDraftBtn" onclick='draftReply(${JSON.stringify(ids)})'>AI 起草</button><button class="btn primary" id="rpSendBtn" onclick='sendReply(${JSON.stringify(ids)}, ${prep.prev ? "true" : "false"})'>确认发送</button>`);
+  if (draft && $("#rpText")) {
+    $("#rpText").value = draft;
+    $("#rpNote").textContent = "已填入查证后的草稿，请检查后再发送";
+  }
 }
 async function draftReply(ids) {
   const btn = $("#rpDraftBtn"), send = $("#rpSendBtn"), ta = $("#rpText"), note = $("#rpNote");
@@ -2826,6 +2938,7 @@ async function savePromiseAdd() {
   if (r.ok) {
     toast(r.msg || "已添加");
     if (live) closeModal();
+    if (ctx.reqIds) { try { await post("/api/handled", { ids: ctx.reqIds, done: true }); } catch (e) { toast("承诺已添加，但需求没能标为已处理：" + e.message, 8000); } }
     loadData();
   } else if (live) {
     composeButtons();

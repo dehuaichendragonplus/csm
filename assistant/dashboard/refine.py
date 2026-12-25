@@ -17,6 +17,7 @@ import time
 from datetime import datetime, timedelta
 
 import agent
+import handling
 import media
 import learning
 import workprofile
@@ -71,6 +72,7 @@ ALIASES = lambda: []          # [(项目名, [别名...])]，server 注入
 IMG_STORE = os.path.join(DATA_DIR, "img_desc.json")
 img_desc = {}                 # message_id → AI 识图描述（纯图片消息靠它判断项目和内容）
 OVERRIDES = lambda: {}  # message_id -> True(认领为我的)/False(不是我的)
+HANDLE_OVERRIDES = lambda: {}  # 需求根消息 id -> 我改过的处理方式（handling.MODES 的键）
 CONTEXT = lambda: {}    # 由 server 注入：{"state": state.json, "tasks": [自动执行任务]}
 UI_RE = re.compile(r"psd|psb|figma|效果图|设计稿|换皮|换界面|界面替换|替换界面|ui\s*替换|替换\s*ui|切图|还原.{0,6}界面|界面.{0,6}还原|新界面|改版界面", re.I)
 
@@ -272,14 +274,17 @@ def clean(text, n=600):
 def corrections():
     """把我在面板上手动认领/否决的消息整理成画像里的纠正记录"""
     ov = OVERRIDES() or {}
-    if not ov:
+    hov = HANDLE_OVERRIDES() or {}
+    if not ov and not hov:
         return []
     out = []
     for e in recent_events(days=30):
         mid = e.get("message_id")
+        line = f'[{e.get("chat")}] {e.get("sender") or ""}：{clean(e.get("content"), 60).replace(chr(10), " ")}'
         if mid in ov:
-            tag = "认领为我的" if ov[mid] else "判为不是我的"
-            out.append(f'{tag}：[{e.get("chat")}] {e.get("sender") or ""}：{clean(e.get("content"), 60).replace(chr(10), " ")}')
+            out.append(f'{"认领为我的" if ov[mid] else "判为不是我的"}：{line}')
+        if handling.normalize(hov.get(mid)):
+            out.append(f'处理方式改为「{handling.MODES[handling.normalize(hov[mid])]}」：{line}')
     return out
 
 
@@ -429,6 +434,7 @@ def build_prompt(batch, context, open_reqs=None, profile=None):
 - 先看消息属于哪个项目、要哪个工种做，再对照画像；「模块线索」显示这块代码主要是谁写的，「相似先例」是{me}确认过的同类判定，两者优先参考。在{me}负责的项目里、属于{me}工种的判 true，不论是否 @{me}（含机器人播报、玩家反馈）；其他工种的事、点名别人做的、画像外的项目判 false；拿不准判 false 并给低 confidence。
 - 是需求：要{me}做某事、改某处、出包/提审、修 bug、给东西、确认方案、评估工时，或决策直接落到{me}的工作上。
 - 不是需求：闲聊、纯通知、别人之间的对话、{me}自己发的、无需动作的信息同步、测试通过类反馈、无上下文的纯图片、泛泛提醒、只是抄送{me}。
+- 是需求的再判处理方式 handle：dev＝要改代码、配置或资源，或要出包、提审；verify＝对方在问一个事实（有没有、是不是、为什么、现在是什么值），要到项目里查了才能答；reply＝看对话上下文就能答复或确认，不用查项目；promise＝对方只是要一个时间点或一个承诺，眼下没有要动手的事。画像的纠正记录里{me}改过处理方式的同类消息优先参考；拿不准就留空。
 - 结合上文理解指代；同一件事的后续消息（含对「已有待处理需求」的补充、追问、范围调整）用 merge_into 指向最早那条 id。
 - 项目以消息正文和「图片内容」里出现的游戏名/包名为准（项目别名：{alias_lines()}）。群名里同时出现多个项目（如「MX5&mx11&colorbean1玩家反馈群」）时，群名不能用来定项目。
 - merge_into 到别的会话（另一个群/单聊）里的需求，必须有明确依据：引用了那条消息，或是同一个玩家 ID / 同一项目的同一个具体问题。只是措辞相近（如都提到「领不了」「任务」）不算；看不出内容的纯图片不要合并，项目也留空。
@@ -443,6 +449,7 @@ def build_prompt(batch, context, open_reqs=None, profile=None):
   "due": "截止时间（原文有才填，否则空）",
   "merge_into": "同一件事中更早那条的 id，没有就空",
   "owner": "这件事该谁去做（人名）",
+  "handle": "dev / verify / reply / promise，拿不准留空",
   "why": "≤15 字判定依据"}}
 is_req 为 false 时 title/summary/todo 可留空。
 
@@ -642,6 +649,7 @@ def loop():
                         v = res.get(e["message_id"]) or {"is_req": e["rule_req"], "fallback": True,
                                                           "why": "AI 未返回，沿用规则"}
                         v = guard_merge(e, v, by_id)
+                        v["handle"] = handling.normalize(v.get("handle")) if v.get("is_req") else ""
                         v["at"] = now
                         v["ts"] = time.time()
                         verdicts[e["message_id"]] = v

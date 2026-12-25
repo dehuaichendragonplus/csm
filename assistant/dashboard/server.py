@@ -23,6 +23,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import agent
+import handling
 import refine
 import learning
 import weekly
@@ -326,6 +327,7 @@ def res_requirement(verdict, project):
 def collect_messages():
     state = load_json(STATE, {"handled": {}})
     overrides = state.get("override", {})
+    handle_ov = state.get("handle_override") or {}
     verdicts, _ = refine.snapshot()
     known = {p["name"].lower(): p["name"] for p in all_projects()}
     since = (datetime.now() - timedelta(days=refine.LOOKBACK_DAYS)).strftime("%Y-%m-%d")
@@ -385,6 +387,10 @@ def collect_messages():
                     if near and bool(state["handled"].get(wave[0])) == bool(e["handled"]):
                         e["req_root"] = wave[0]
                     res_waves[key] = (e["req_root"], when)
+            # 处理方式跟着整条需求走：我改过的优先，其次是研判给根消息的
+            # 资源到达要更新指针、检查程序侧，固定按开发处理，除非我自己改过
+            e.update(handle=handling.effective(e["req_root"], verdicts, handle_ov) if e["req_root"] in handle_ov or not e.get("res")
+                     else "dev", handle_set=e["req_root"] in handle_ov)
             reqs.append(e)
     reqs.sort(key=lambda r: r["when"], reverse=True)
     reqs.sort(key=lambda r: (1 if r.get("handled") else 0, 0 if r.get("mentioned") else 1))
@@ -1254,6 +1260,7 @@ class Handler(BaseHTTPRequestHandler):
                 payload["now"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 payload["monitor_alive"] = monitor_alive()
                 payload["agent_runs"] = agent.snapshot_runs()
+                payload["verify_runs"] = handling.snapshot()
                 apl = autorun.payload()
                 today_s = datetime.now().strftime("%Y-%m-%d")
                 f_tasks = [t for t in (apl.get("tasks") or []) if keep_strict(t.get("project"))]
@@ -1576,6 +1583,12 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=refine.learn, args=(True,), daemon=True).start()  # 纠正立即进先例库与规则
             collect_messages()
             return self.send(200, '{"ok":true}')
+        if self.path == "/api/req_handle":
+            ok, msg = set_req_handle(str(body.get("id") or ""), body.get("value"))
+            return self.send(200 if ok else 400, json.dumps({"ok": ok, "msg": msg}, ensure_ascii=False))
+        if self.path == "/api/req_verify":
+            ok, msg = start_verify(body.get("ids") or [])
+            return self.send(200 if ok else 400, json.dumps({"ok": ok, "msg": msg}, ensure_ascii=False))
         if self.path in ("/api/reply/prepare", "/api/reply/draft", "/api/reply/send"):
             ok, res = reply_api(self.path.rsplit("/", 1)[1], body)
             return self.send(200 if ok else 400, json.dumps(res, ensure_ascii=False))
@@ -2036,6 +2049,42 @@ def start_agent(ids):
     return ok, "已开始分析" if ok else "正在分析中"
 
 
+def set_req_handle(root, value):
+    """我在面板上改一条需求的处理方式；value 为空表示改回研判给的。改动立即进先例。"""
+    if not root:
+        return False, "缺少需求 id"
+    mode = handling.normalize(value)
+    if value not in (None, "") and not mode:
+        return False, "不认识的处理方式"
+    st = load_json(STATE, {"handled": {}})
+    ov = st.setdefault("handle_override", {})
+    if mode:
+        ov[root] = mode
+    else:
+        ov.pop(root, None)
+    save_json(STATE, st)
+    refine.workprofile.invalidate()
+    threading.Thread(target=refine.learn, args=(True,), daemon=True).start()
+    collect_messages()
+    return True, f"已改为「{handling.MODES[mode]}」" if mode else "已改回 AI 的判断"
+
+
+def start_verify(ids):
+    """查证后回复：在项目里只读查清对方问的事，产出结论、依据和回复草稿。ids 是同一条需求的消息 id"""
+    with lock:
+        reqs = {r["message_id"]: r for r in data.get("requirements", [])}
+    items = [reqs[i] for i in ids if i in reqs]
+    if not items:
+        return False, "找不到这条需求"
+    root = items[0].get("req_root") or items[0]["message_id"]
+    items = sorted(items, key=lambda r: r.get("when") or "")
+    lead = next((r for r in items if r["message_id"] == root), items[-1])
+    project = lead.get("project") or ""
+    msgs, _ = req_discussion(items)
+    return handling.start(root, lead, [i for i in items if i is not lead][:20], project, repo_path_of(project), me_name(),
+                          transcript_text(msgs) if msgs else "")
+
+
 def desk_takeover(source, ref):
     """点「桌面处理」时这条已有自主任务：待审 / 出错的直接续接原会话，正在跑的不另开一个和它抢。
     返回 None 表示照常新开会话"""
@@ -2295,6 +2344,7 @@ def req_ctx(root, items):
                    "前面被否定的方案不要做）：\n" + transcript_text(msgs))
     if any(i.get("res") for i in items):
         prompt += RES_HINT
+    prompt += handling.context_block(handling.get(root))
     a = lead.get("ai") or {}
     a = {**a, **(a.get("merged") or {})}
     ids = [lead["message_id"]] + [i["message_id"] for i in items if i is not lead]
@@ -2529,6 +2579,8 @@ def main():
     refine.PROJECT_OF = msg_project
     refine.ALIASES = lambda: [(p["name"], p.get("aliases") or []) for p in all_projects()]
     refine.OVERRIDES = lambda: load_json(STATE, {}).get("override") or {}
+    refine.HANDLE_OVERRIDES = lambda: load_json(STATE, {}).get("handle_override") or {}
+    handling.load()
     refine.CONTEXT = lambda: {"state": load_json(STATE, {}), "tasks": list((autorun.S.get("tasks") or {}).values())}
     threading.Thread(target=refine.loop, daemon=True).start()
     threading.Thread(target=weekly.sync_loop, args=(WEEKLY_CFG,), daemon=True).start()
