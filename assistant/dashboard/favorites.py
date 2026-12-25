@@ -36,6 +36,7 @@ RETRY_AFTER = 300
 BATCH_CHARS = 14000
 CONTEXT_MSGS = 10
 REVIEW_CHUNK = 12
+REVIEW_CHARS = 16000        # 提示词走命令行参数，Windows 上限约 3.2 万字符，要给规则和工作画像留余量
 REJECT_KEEP_DAYS = 14
 EXPIRE_DAYS = 7             # 带日期的提醒过期这么久后自动归档
 SOURCE_STRIKES = 3          # 同一来源连续被移除这么多次后只进「待确认」
@@ -380,10 +381,26 @@ def extract_prompt(text):
 """ + text
 
 
+def _block(c):
+    return ("### " + json.dumps({k: c[k] for k in ("id", "type", "title", "summary", "scope", "relation", "evidence", "reuse")}, ensure_ascii=False)
+            + (f"\n文档真实标题：{c['doc_title']}" if c.get("doc_title") else "") + f"\n前后文（>> 是候选消息）：\n{c['context']}")
+
+
+def review_chunks(cands):
+    """按条数和字数拆成几批复核"""
+    out, cur, size = [], [], 0
+    for c in cands:
+        n = len(_block(c)) + 2
+        if cur and (len(cur) >= REVIEW_CHUNK or size + n > REVIEW_CHARS):
+            out.append(cur)
+            cur, size = [], 0
+        cur.append(c)
+        size += n
+    return out + [cur] if cur else out
+
+
 def review_prompt(cands):
-    blocks = "\n\n".join(
-        "### " + json.dumps({k: c[k] for k in ("id", "type", "title", "summary", "scope", "relation", "evidence", "reuse")}, ensure_ascii=False)
-        + (f"\n文档真实标题：{c['doc_title']}" if c.get("doc_title") else "") + f"\n前后文（>> 是候选消息）：\n{c['context']}" for c in cands)
+    blocks = "\n\n".join(_block(c) for c in cands)
     return _rules() + """
 下面是初筛出的候选。请当挑刺的复核人：逐条先找「不该收」的理由（其实是给别人看的？过程性内容？他自己发的？已被后面的消息推翻或替代？几天后就没用？），找不到才保留。
 只输出 JSON 数组，每条候选都要有：[{"id":"mN","keep":true/false,"reject_reason":"不收的理由（保留则留空）","dup_of":"与哪条候选重复，没有留空"}]
@@ -564,8 +581,7 @@ def fill_titles(cands):
 def review(cands):
     """独立复核两次（第二次倒序，减少顺序带来的偏向），返回 {id: {votes, reason, dup}}"""
     res = {c["id"]: {"votes": 0, "reason": "", "dup": ""} for c in cands}
-    for i in range(0, len(cands), REVIEW_CHUNK):
-        part = cands[i:i + REVIEW_CHUNK]
+    for part in review_chunks(cands):
         with ThreadPoolExecutor(2) as ex:
             rounds = list(ex.map(lambda cs: _ask(review_prompt(cs)), (part, part[::-1])))
         for rows in rounds:

@@ -151,6 +151,19 @@ class TestSegments(Base):
         self.assertTrue(all(len(fav.render(b)[0]) < 8000 for b in bs))
 
 
+class TestPromptSize(Base):
+    def test_review_split_by_length_and_count(self):
+        def c(i, n):
+            return {**cand(f"m{i}"), "context": "字" * n}
+        big = [c(i, 4500) for i in range(12)]
+        parts = fav.review_chunks(big)
+        self.assertEqual([x["id"] for p in parts for x in p], [x["id"] for x in big])
+        self.assertTrue(all(len(fav.review_prompt(p)) < 22000 for p in parts))
+        self.assertEqual([len(p) for p in fav.review_chunks([c(i, 10) for i in range(25)])], [12, 12, 1])
+        self.assertEqual([len(p) for p in fav.review_chunks([c(1, 50000)])], [1])
+        self.assertEqual(fav.review_chunks([]), [])
+
+
 class TestRouting(Base):
     TEXT = "示例适配器最高只能升到 2.5"
 
