@@ -480,7 +480,11 @@ def build_pipeline_summary(build_groups, uploads, allowed_projects=None, version
         for u in upl:
             rel = u.pop("release_job", None)
             u["version"] = versions.of_upload(p, u["platform"], rel, u["time"]) if versions else None
-        out.append({"project": p, "builds": builds, "uploads": upl, "online": stores.of_project(p) if stores else [],
+        online = stores.of_project(p) if stores else []
+        for o in online:
+            if versions and o.get("version"):
+                o["code"] = versions.code_of_live(p, o["platform"], o["version"], o.get("date") or "")
+        out.append({"project": p, "builds": builds, "uploads": upl, "online": online,
                     "ready": [u["platform"] for u in upl if u["platform"] and u["status"] == "uploaded" and not u["from_job"]],
                     "time": max([x["time"] for x in builds + upl], default="")})
 

@@ -15,7 +15,7 @@ import threading
 import time
 import urllib.error
 import urllib.parse
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import jenkins
 import platform_compat
@@ -29,6 +29,9 @@ VERSION_FILES = ("Tools/app_version.py", "BuildTools/app_version.py")
 APPINFO_RE = re.compile(r"""^\s*(\w+)\s*=\s*AppInfo\(\s*['"](Android|iOS)['"]\s*,\s*['"]([\w.]+)['"]\s*,\s*['"]?(\d+)""", re.M)
 VERSION_RE = re.compile(r"""^VERSION\s*=\s*['"]([\w.]+)['"]""", re.M)
 CODE_RE = re.compile(r"""^VERSION_CODE\s*=\s*['"]?(\d+)""", re.M)
+# 早期工程（换成 app_version.py 之前）把版本号直接写在打包代码里，只用来查历史版本
+APP_BUILDER = "*/Assets/Scripts/Editor/AppBuilder.cs"
+BUILDER_RE = re.compile(r'public static string version = "([\w.]+)";.*?public static string versionCode = "(\d+)";', re.S)
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 lock = threading.Lock()
@@ -77,6 +80,41 @@ def version_at(repo, sha, platform, job):
     return None
 
 
+def _history(repo, pathspecs):
+    """改过这些文件的提交，每条 (提交时间, 提交, 文件)；所有分支都算（提审包常在单独分支上）"""
+    ok, out = _git(["log", "--all", "--no-renames", "--diff-filter=AM", "--name-only", "--format=@%H %ct", "--", *pathspecs], repo)
+    sha, ts = "", 0
+    for ln in out.splitlines() if ok else []:
+        if ln.startswith("@"):
+            sha, ts = ln[1:].split()
+        elif ln.strip():
+            yield int(ts), sha, ln.strip()
+
+
+def _fetch_live(project, platform, version, date):
+    """商店只公开版本号：取商店更新之前，最近一次写着这个版本号的提交里的 code。
+    不能取最大的 code：FindTM2 的初始提交里残留着别的工程的 1.0.4 / 5，它自己的 1.0.4 是 4"""
+    repo = _repo_of(project)
+    if not repo or not os.path.isdir(repo):
+        return None
+    until = datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=timezone.utc) + timedelta(days=1) if date else None
+    for specs in (VERSION_FILES[:1], VERSION_FILES[1:], (APP_BUILDER,)):
+        for ts, sha, f in sorted(_history(repo, specs), reverse=True):
+            if until and ts >= until.timestamp():
+                continue
+            ok, text = _git(["show", f"{sha}:{f}"], repo)
+            if not ok:
+                continue
+            if f.endswith(".cs"):
+                m = BUILDER_RE.search(text)
+                got = {"version": m.group(1), "code": m.group(2)} if m else None
+            else:
+                got = parse_version(text, platform, "Release")
+            if got and got["version"] == version and got["code"]:
+                return {"code": got["code"]}
+    return None
+
+
 def _fetch_build(project, platform, job):
     info = jenkins.build_info(jenkins.job_url(job), job["number"])
     return version_at(_repo_of(project), info["sha"], platform, job["job"])
@@ -107,6 +145,11 @@ def of_upload(project, platform, job, when):
     if not (platform and job and when):
         return None
     return _get(f'{job["path"]}@{when}', _fetch_upload, project, platform, job, when)
+
+
+def code_of_live(project, platform, version, date):
+    """线上版本对应的 build code；还没查到返回空串"""
+    return (_get(f"live:{project}/{platform}/{version}@{date}", _fetch_live, project, platform, version, date) or {}).get("code", "")
 
 
 def _load():

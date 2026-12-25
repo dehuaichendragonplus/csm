@@ -120,6 +120,35 @@ class TestLookup(unittest.TestCase):
                              {"version": "1.0.1", "code": "3", "from": "P_Android_Release #7"})
 
 
+    def test_code_of_live_version(self):
+        """商店只给版本号：取商店更新之前最近一次写着它的提交，提审分支上的也算"""
+        def at(day, version, code):
+            with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": f"2026-12-{day}T12:00:00+0800"}):
+                self.commit(version, code)
+        at(16, "1.0.5", "30")             # 建工程时残留的别的项目的版本号
+        at(17, "1.0.5", "8")
+        self.g(["checkout", "-b", "ios-check"], self.origin)
+        at(18, "1.0.5", "9")
+        self.g(["checkout", "main"], self.origin)
+        at(22, "1.0.5", "10")
+        self.g(["clone", self.origin, self.repo], self.dir)
+        live = lambda v, d: buildver._fetch_live("P", "Android", v, d)
+        self.assertEqual(live("1.0.5", "2026-12-19"), {"code": "9"})
+        self.assertEqual(live("1.0.5", "2026-12-22"), {"code": "10"})
+        self.assertIsNone(live("1.0.5", "2026-12-10"))
+        self.assertIsNone(live("7.7.7", ""))
+
+    def test_code_of_live_version_from_old_app_builder(self):
+        d = os.path.join(self.origin, "P/Assets/Scripts/Editor")
+        os.makedirs(d)
+        with open(os.path.join(d, "AppBuilder.cs"), "w", encoding="utf-8") as f:
+            f.write('public static string resourcesVersion = "v18";\npublic static string version = "1.0.4";\npublic static string versionCode = "18";\n')
+        self.g(["add", "."], self.origin)
+        self.g(["commit", "-m", "旧工程"], self.origin)
+        self.g(["clone", self.origin, self.repo], self.dir)
+        self.assertEqual(buildver._fetch_live("P", "iOS", "1.0.4", ""), {"code": "18"})
+
+
 class TestReleaseJob(unittest.TestCase):
     def test_which_build_an_upload_came_from(self):
         j = lambda path: {"job": path.split("/")[-1], "path": path}

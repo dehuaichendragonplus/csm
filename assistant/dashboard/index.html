@@ -270,8 +270,8 @@ a:hover { text-decoration: underline; }
 .plat-line.online .mono.ver { min-width: 0; }
 .plat-line .var { display: inline-block; max-width: 92px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
 #relTabBody { overflow-x: auto; }
-@media (max-width: 1400px) { .plat-line .clock { display: none; } .plat-line .var { max-width: 56px; }
-  #relTabBody .pipe th, #relTabBody .pipe td { padding-left: 7px; padding-right: 7px; } .plat-line { gap: 5px; } .plat-line .up-when { display: none; } }
+@media (max-width: 1440px) { .plat-line .clock { display: none; } .plat-line .var { max-width: 56px; }
+  #relTabBody .pipe th, #relTabBody .pipe td { padding-left: 5px; padding-right: 5px; } .plat-line { gap: 5px; } .plat-name { min-width: 42px; } .plat-line .mono.ver { min-width: 72px; } .plat-line .up-when { display: none; } }
 
 /* Badges & Buttons */
 .tag {
@@ -2131,8 +2131,8 @@ function renderReleaseTab() {
       const ups = r.uploads.map(u => line(u.platform || "未知平台", u.collision ? ["撞号", "red"] : U[u.status] || [u.status, ""], u.version, `<span class="up-when">${when(u.time)}</span>`, `${u.summary} · ${shortTime(u.time)}`)).join("");
       const online = (r.online || []).map(o => {
         const tip = o.missing ? `${o.platform} 商店里没找到这个应用\n查询于 ${shortTime(o.checked)}`
-          : `${o.platform} 线上版本 ${o.version}${o.date ? `，${o.date} 更新` : ''}（${o.country} 区商店页面）\n查询于 ${shortTime(o.checked)}，商店页面可能有延迟`;
-        const ver = o.missing ? '<span style="color:var(--ink-3)">未上架</span>' : `<a class="mono ver" href="${esc(o.url)}" target="_blank" rel="noopener">${esc(o.version)}</a>`;
+          : `${o.platform} 线上版本 ${o.version}${o.code ? `，build code ${o.code}（商店不公开，按版本脚本的提交历史推断）` : ''}${o.date ? `，${o.date} 更新` : ''}（${o.country} 区商店页面）\n查询于 ${shortTime(o.checked)}，商店页面可能有延迟`;
+        const ver = o.missing ? '<span style="color:var(--ink-3)">未上架</span>' : `<a class="mono ver" href="${esc(o.url)}" target="_blank" rel="noopener">${esc(verTxt(o))}</a>`;
         return `<div class="plat-line online" title="${esc(tip)}"><span class="plat-name">${esc(o.platform)}</span>${ver}</div>`;
       }).join("");
       const uniq = a => [...new Set(a)];
