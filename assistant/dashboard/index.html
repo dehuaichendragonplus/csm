@@ -1541,11 +1541,11 @@ function renderOverview() {
   rc.className = "tag" + (hasHighReq ? " red" : mineReqsCount > 0 ? " accent" : "");
   rc.textContent = reqs.length;
   // AI 拿不准（判为不是我的、但置信度居中）的消息：一键确认，确认结果进先例库，越用越准
-  const asks = (D.requirements || []).filter(r => r.ask && !r.show && r.override == null && !r.handled && isMyProj(r.project) && matchProj(r.project || ""));
+  const asks = (D.requirements || []).filter(r => r.ask && !r.show && !r.ask_follow && r.override == null && !r.handled && isMyProj(r.project) && matchProj(r.project || ""));
   const askHtml = asks.length ? `<div class="row" style="background:rgba(245,158,11,.06)"><div class="row-main">
       <div class="row-title"><span class="tag amber">AI 拿不准 · 请你确认 ${asks.length}</span><span class="row-desc" style="margin:0">你的每次确认都会成为以后同类消息的判断先例</span></div>
       ${asks.slice(0, 5).map(r => `<div class="row-desc" style="display:flex;gap:6px;align-items:center;margin-top:6px">
-        <span style="flex:1;min-width:0;cursor:pointer" onclick="openReqDetail('${esc(r.message_id)}')">${r.project ? `<span class="tag">${esc(r.project)}</span>` : ''}${esc(r.chat)} · ${esc(r.sender)}：${esc((r.clean_content || '').slice(0, 70))}${(r.ai || {}).why ? ` <span class="mono" style="opacity:.7">（${esc(r.ai.why)}）</span>` : ''}</span>
+        <span style="flex:1;min-width:0;cursor:pointer" onclick="openReqDetail('${esc(r.message_id)}')">${r.project ? `<span class="tag">${esc(r.project)}</span>` : ''}${esc(r.chat)} · ${esc(r.sender)}：${esc((r.clean_content || '').slice(0, 70))}${(r.ai || {}).why ? ` <span class="mono" style="opacity:.7">（${esc(r.ai.why)}）</span>` : ''}${r.ask_more ? ` <span class="tag" title="同一段讨论里还有 ${r.ask_more} 条拿不准的消息，你确认这一条，它们跟着走">同一讨论 +${r.ask_more}</span>` : ''}</span>
         <button class="btn sm" title="看完整消息、前后对话和 AI 的判断" onclick="openReqDetail('${esc(r.message_id)}')">详情</button>
         ${moreHtml("ask:" + r.message_id, "这条消息", [
           `<button class="btn sm ok" title="确认是我的需求" onclick="overrideReq('${esc(r.message_id)}',true)">是我的</button>`,

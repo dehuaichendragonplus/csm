@@ -389,6 +389,52 @@ def alias_lines():
     return "；".join(rows) or "（未配置）"
 
 
+MERGE_DROP_NOTE = "｜跨群合并把握不足，已拆开"
+
+
+def resolve_id(tgt, known):
+    """AI 抄消息 id 时会丢掉末尾的「==」或截短几位：能唯一对上已有的 id 就纠正过来，对不上的原样返回"""
+    if not tgt or tgt in known:
+        return tgt
+    key = str(tgt).rstrip("=")
+    hits = [k for k in known if k.rstrip("=") == key]
+    if len(hits) != 1 and len(key) >= 12:
+        hits = [k for k in known if k.startswith(key)]
+    return hits[0] if len(hits) == 1 else tgt
+
+
+def same_project(a, b):
+    """两个项目名是不是同一个项目：AI 提炼时会写成「roommatch（ProjectASMR2）」这样的变体，不能只比字符串"""
+    a, b = (a or "").strip().lower(), (b or "").strip().lower()
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    ta, tb = (set(re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]+", x)) for x in (a, b))
+    if (a in tb or b in ta) and min(len(a), len(b)) >= 3:      # 一个名字完整出现在另一个里（按词，不按子串：RoomMatch ≠ RoomMatch2）
+        return True
+    pa, pb = PROJECT_OF(a), PROJECT_OF(b)
+    return bool(pa) and pa == pb
+
+
+def reguard(by_id):
+    """之前被拆开的合并，用现在的规则重新过一遍：id 抄错的纠正、同项目的认出来之后，能并回去的并回去。
+    返回并回去的条数。只做合并，不调用 AI。"""
+    n = 0
+    for mid in sorted((m for m, v in verdicts.items() if v.get("merge_dropped") and not v.get("merge_into") and m in by_id),
+                      key=lambda m: by_id[m].get("create_time") or ""):
+        v = verdicts[mid]
+        tgt = resolve_id(v["merge_dropped"], verdicts)
+        if tgt not in verdicts or tgt == mid or root_of(tgt) == mid:      # 目标不存在，或并过去会绕成一圈
+            continue
+        v2 = guard_merge(by_id[mid], {**v, "merge_into": tgt}, by_id)
+        if v2.get("merge_into"):
+            v.update(merge_into=tgt, why=(v.get("why") or "").replace(MERGE_DROP_NOTE, ""))
+            v.pop("merge_dropped", None)
+            n += 1
+    return n
+
+
 def guard_merge(e, v, by_id):
     """跨会话合并守卫：merge_into 指向别的群/单聊里的需求时，只有 AI 把握很高（≥0.8）且项目一致才保留，
     否则拆成独立需求。避免多项目反馈群里一句「确实领不了」被并进另一个群的同名问题，再被当成 QA 打回去返工。"""
@@ -399,21 +445,42 @@ def guard_merge(e, v, by_id):
     same_conv = t is not None and t.get("conversation_id") == e.get("conversation_id")
     if same_conv:
         return v
+    root = root_of(tgt)
+    # 那条需求已经有消息在本会话里了（之前合并进去的）：这段讨论就是在说它，不算跨群
+    if e.get("conversation_id") and any(root_of(m) == root and (by_id.get(m) or {}).get("conversation_id") == e["conversation_id"]
+                                        for m, x in verdicts.items() if x.get("merge_into") and m != e.get("message_id")):
+        return v
     conf = v.get("confidence") if isinstance(v.get("confidence"), (int, float)) else 0
-    tv = verdicts.get(root_of(tgt)) or {}
-    tproj = ((tv.get("merged") or {}).get("project") or tv.get("project") or "").lower()
-    if conf >= 0.8 and tproj and tproj == (v.get("project") or "").lower():
+    tv = verdicts.get(root) or {}
+    tproj = (tv.get("merged") or {}).get("project") or tv.get("project") or ""
+    if conf >= 0.8 and same_project(tproj, v.get("project")):
         return v
     v = dict(v, merge_into="", merge_dropped=tgt)
-    v["why"] = ((v.get("why") or "") + "｜跨群合并把握不足，已拆开")[:60]
+    v["why"] = ((v.get("why") or "") + MERGE_DROP_NOTE)[:60]
     return v
+
+
+def verdict_note(mid, overrides):
+    """上文某条消息之前是怎么判的：让同一段讨论的后续消息沿用，不用每条从头判一遍"""
+    if overrides.get(mid) is not None:
+        return "〔我已确认：是我的需求〕" if overrides[mid] else "〔我已确认：不是我的〕"
+    v = verdicts.get(mid)
+    if not v or v.get("fallback"):
+        return ""
+    if not v.get("is_req"):
+        return "〔已判：不是我的〕"
+    root = root_of(mid)
+    rv = verdicts.get(root) or v
+    return f"〔已判为需求 id={root}：{(rv.get('merged') or {}).get('title') or rv.get('title') or ''}〕"
 
 
 def build_prompt(batch, context, open_reqs=None, profile=None):
     me = _me[0] if _me else "我"
     items = []
+    ov = OVERRIDES() or {}
     for e in batch:
         ctx = "\n".join(f"    [{c.get('create_time', '')[11:16]}] {c.get('sender') or ''}：{clean(c.get('content'), 160)}"
+                        f"{verdict_note(c.get('message_id'), ov)}"
                         for c in context.get(e["message_id"], []))
         items.append(f"""- id: {e['message_id']}
   会话: {e.get('chat')}（{'单聊' if e.get('kind') == 'all-direct' else '群聊'}）
@@ -435,6 +502,8 @@ def build_prompt(batch, context, open_reqs=None, profile=None):
 - 是需求：要{me}做某事、改某处、出包/提审、修 bug、给东西、确认方案、评估工时，或决策直接落到{me}的工作上。
 - 不是需求：闲聊、纯通知、别人之间的对话、{me}自己发的、无需动作的信息同步、测试通过类反馈、无上下文的纯图片、泛泛提醒、只是抄送{me}。
 - 是需求的再判处理方式 handle：dev＝要改代码、配置或资源，或要出包、提审；verify＝对方在问一个事实（有没有、是不是、为什么、现在是什么值），要到项目里查了才能答；reply＝看对话上下文就能答复或确认，不用查项目；promise＝对方只是要一个时间点或一个承诺，眼下没有要动手的事。画像的纠正记录里{me}改过处理方式的同类消息优先参考；拿不准就留空。
+- 「同会话上文」里带〔已判…〕〔我已确认…〕的，是这段讨论里前面消息的判定。当前消息如果是同一件事的延续（补充、回应、确认、追问、改口），沿用上文：上文是需求就用 merge_into 指向那个 id；上文不是{me}的，这条也判 false。不要因为换了一句话就另起一条需求，只有出现了新的、不同的事才单独判。
+- confidence 是你对 is_req 这个结论的把握。消息明确 @ 了别人或点名别人去做、又没有 @{me} 的，判 false 且 confidence ≥ 0.8，除非画像或先例表明这类事实际由{me}做。沿用上文判定的，confidence 跟上文一致地高。只有确实看不出该谁做时才给 0.4~0.6。
 - 结合上文理解指代；同一件事的后续消息（含对「已有待处理需求」的补充、追问、范围调整）用 merge_into 指向最早那条 id。
 - 项目以消息正文和「图片内容」里出现的游戏名/包名为准（项目别名：{alias_lines()}）。群名里同时出现多个项目（如「MX5&mx11&colorbean1玩家反馈群」）时，群名不能用来定项目。
 - merge_into 到别的会话（另一个群/单聊）里的需求，必须有明确依据：引用了那条消息，或是同一个玩家 ID / 同一项目的同一个具体问题。只是措辞相近（如都提到「领不了」「任务」）不算；看不出内容的纯图片不要合并，项目也留空。
@@ -602,6 +671,9 @@ def loop():
         try:
             learn()
             cands, context = candidates()
+            if first and reguard({c["message_id"]: c for c in cands}):   # 启动时把以前误拆的合并并回去
+                with lock:
+                    save()
             todo = [e for e in cands if e["message_id"] not in verdicts]
             skipped = []
             for e in todo:  # 本地学到的「稳定不是我的」模板直接判，不调 AI
@@ -648,6 +720,10 @@ def loop():
                     for e in batch:
                         v = res.get(e["message_id"]) or {"is_req": e["rule_req"], "fallback": True,
                                                           "why": "AI 未返回，沿用规则"}
+                        if v.get("merge_into"):
+                            v["merge_into"] = resolve_id(v["merge_into"], set(verdicts) | set(by_id))
+                            if v["merge_into"] == e["message_id"]:
+                                v["merge_into"] = ""
                         v = guard_merge(e, v, by_id)
                         v["handle"] = handling.normalize(v.get("handle")) if v.get("is_req") else ""
                         v["at"] = now

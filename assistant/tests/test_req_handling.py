@@ -280,5 +280,138 @@ class TestCollect(unittest.TestCase):
                          [("promise", True), ("promise", True), ("reply", True)])
 
 
+class TestFoldAsks(unittest.TestCase):
+    """同一段讨论只问我一次：拿不准的消息并进已有需求、跟着我的否决走，或连成一组"""
+    def r(self, mid, minute, kind, conv="c1", **kw):
+        base = {"message_id": mid, "req_root": mid, "conversation_id": conv, "when": f"2026-12-25 10:{minute:02d}:00",
+                "show": kind in ("req", "ask_req"), "ask": kind.startswith("ask"), "override": None, "handled": None}
+        if kind == "no":
+            base.update(override=False, show=False)
+        return {**base, **kw}
+
+    def fold(self, *rows):
+        server.fold_asks(list(rows))
+        return {x["message_id"]: x for x in rows}
+
+    def test_uncertain_followups_join_existing_requirement(self):
+        got = self.fold(self.r("a", 0, "req"), self.r("b", 4, "ask"), self.r("c", 20, "ask_req"), self.r("z", 5, "ask", conv="c2"))
+        for m in ("b", "c"):
+            self.assertEqual((got[m]["req_root"], got[m]["show"], got[m]["ask"]), ("a", True, False))
+        self.assertTrue(got["z"]["ask"])                      # 别的会话不受影响
+        self.assertEqual(got["a"]["req_root"], "a")
+
+    def test_follows_my_rejection(self):
+        got = self.fold(self.r("a", 0, "no"), self.r("b", 4, "ask_req"), self.r("c", 50, "ask"))
+        self.assertEqual((got["b"]["show"], got["b"]["ask"], got["b"]["folded"]), (False, False, "no"))
+        self.assertTrue(got["c"]["ask"])                      # 隔了 46 分钟，算新的讨论，照常问
+
+    def test_chain_of_uncertain_asks_once(self):
+        got = self.fold(self.r("a", 0, "ask"), self.r("b", 3, "ask_req"), self.r("c", 9, "ask"))
+        self.assertEqual(got["a"]["ask_more"], 2)
+        self.assertNotIn("ask_follow", got["a"])
+        for m in ("b", "c"):
+            self.assertEqual((got[m]["ask_follow"], got[m]["req_root"], got[m]["show"]), ("a", "a", False))
+
+    def test_answer_settles_the_chain(self):
+        asked = [self.r("a", 0, "ask"), self.r("b", 3, "ask")]
+        got = self.fold(*asked, self.r("c", 6, "req"))         # 后面出现了确定的需求：前面拿不准的并进去
+        self.assertEqual([(got[m]["req_root"], got[m]["ask"]) for m in ("a", "b")], [("c", False), ("c", False)])
+        got = self.fold(self.r("a", 0, "ask", override=True, ask=False, show=True), self.r("b", 3, "ask"))   # 我认领了头一条
+        self.assertEqual((got["b"]["req_root"], got["b"]["ask"], got["b"]["show"]), ("a", False, True))
+        got = self.fold(self.r("a", 0, "ask"), self.r("b", 3, "no"))                                         # 我否决了后一条
+        self.assertEqual((got["a"]["show"], got["a"]["ask"]), (False, False))
+
+    def test_handled_requirement_does_not_swallow_new_messages(self):
+        got = self.fold(self.r("a", 0, "req", handled="12-25 10:01"), self.r("b", 4, "ask"))
+        self.assertEqual((got["b"]["req_root"], got["b"]["ask"]), ("b", True))
+
+    def test_other_project_in_shared_chat_is_another_discussion(self):
+        got = self.fold(self.r("a", 0, "req", project="P1"), self.r("b", 4, "ask", project="P2"), self.r("c", 6, "ask", project="P1"))
+        self.assertEqual((got["b"]["req_root"], got["b"]["ask"]), ("b", True))
+        self.assertEqual((got["c"]["req_root"], got["c"]["ask"]), ("a", False))     # 中间插了别的项目的消息，不打断这段讨论
+
+    def test_confident_requirements_stay_separate(self):
+        got = self.fold(self.r("a", 0, "req"), self.r("b", 2, "req"), self.r("c", 3, "no"))
+        self.assertEqual([got[m]["req_root"] for m in ("a", "b", "c")], ["a", "b", "c"])
+
+
+class TestPromptContext(unittest.TestCase):
+    def test_context_shows_earlier_verdicts(self):
+        e = {"message_id": "m3", "chat": "项目群", "sender": "李四", "create_time": "2026-12-25 10:06:00", "content": "那就这么定"}
+        ctx = {"m3": [{"message_id": "m1", "create_time": "2026-12-25 10:00:00", "sender": "李四", "content": "按钮改成绿色"},
+                      {"message_id": "m2", "create_time": "2026-12-25 10:03:00", "sender": "王五", "content": "我这边看下"},
+                      {"message_id": "m0", "create_time": "2026-12-25 09:50:00", "sender": "王五", "content": "早"}]}
+        verdicts = {"m1": {"is_req": True, "title": "按钮改色"}, "m2": {"is_req": False}, "m0": {"is_req": True, "fallback": True}}
+        with mock.patch.object(refine, "hint_lines", lambda e: ""), mock.patch.object(refine, "alias_lines", lambda: ""), \
+                mock.patch.object(refine, "verdicts", verdicts), mock.patch.object(refine, "OVERRIDES", lambda: {"m2": False}):
+            p = refine.build_prompt([e], ctx, profile="画像")
+        self.assertIn("按钮改成绿色〔已判为需求 id=m1：按钮改色〕", p)
+        self.assertIn("我这边看下〔我已确认：不是我的〕", p)
+        self.assertIn("王五：早\n", p)                         # 规则兜底的判定不算数，不标
+        self.assertIn("沿用上文", p)
+
+
+class TestMergeRepair(unittest.TestCase):
+    """同一件事不要拆成几条需求：AI 抄错的 id 要纠正，同项目要认得出，需求已经进了本会话就不算跨群"""
+    A, B, C = "msgAAAAAAAAAAAAAAAAAAAAA==", "msgBBBBBBBBBBBBBBBBBBBBB==", "msgCCCCCCCCCCCCCCCCCCCCC=="
+
+    def ev(self, mid, conv, minute):
+        return {"message_id": mid, "conversation_id": conv, "create_time": f"2026-12-25 15:{minute:02d}:00"}
+
+    def patch(self, verdicts):
+        for p in (mock.patch.object(refine, "verdicts", verdicts), mock.patch.object(refine, "PROJECT_OF", lambda *t: "")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_resolve_mistyped_id(self):
+        known = {self.A, self.B}
+        self.assertEqual(refine.resolve_id(self.A[:-2], known), self.A)          # 丢了末尾的 ==
+        self.assertEqual(refine.resolve_id(self.A[:20], known), self.A)          # 截短了
+        self.assertEqual(refine.resolve_id(self.A, known), self.A)
+        self.assertEqual(refine.resolve_id("msg", known), "msg")                 # 对得上不止一个：不猜
+        self.assertEqual(refine.resolve_id("msgZZZ", known), "msgZZZ")
+        self.assertEqual(refine.resolve_id("", known), "")
+
+    def test_same_project_variants(self):
+        self.patch({})
+        self.assertTrue(refine.same_project("roommatch（ProjectASMR2）", "ProjectASMR2"))
+        self.assertTrue(refine.same_project("projectasmr2", "ProjectASMR2"))
+        self.assertFalse(refine.same_project("RoomMatch", "RoomMatch2"))
+        self.assertFalse(refine.same_project("", "ProjectASMR2"))
+        self.assertFalse(refine.same_project("MX5", "MX11"))
+
+    def test_cross_chat_merge_needs_same_project_and_confidence(self):
+        self.patch({self.A: {"is_req": True, "project": "ProjectASMR2", "merged": {"project": "roommatch（ProjectASMR2）"}}})
+        by_id = {self.A: self.ev(self.A, "c1", 0)}
+        e = self.ev(self.B, "c2", 5)
+        keep = refine.guard_merge(e, {"merge_into": self.A, "confidence": 0.85, "project": "ProjectASMR2"}, by_id)
+        self.assertEqual(keep["merge_into"], self.A)
+        for v in ({"merge_into": self.A, "confidence": 0.7, "project": "ProjectASMR2"},
+                  {"merge_into": self.A, "confidence": 0.9, "project": "MergeTM2"}):
+            got = refine.guard_merge(e, v, by_id)
+            self.assertEqual((got["merge_into"], got["merge_dropped"]), ("", self.A))
+
+    def test_requirement_already_in_this_chat_is_not_cross_chat(self):
+        self.patch({self.A: {"is_req": True, "project": "P"}, self.B: {"is_req": True, "merge_into": self.A, "project": "P"}})
+        by_id = {self.A: self.ev(self.A, "c1", 0), self.B: self.ev(self.B, "c2", 5)}
+        got = refine.guard_merge(self.ev(self.C, "c2", 9), {"merge_into": self.A, "confidence": 0.6, "project": "P"}, by_id)
+        self.assertEqual(got["merge_into"], self.A)
+        got = refine.guard_merge(self.ev(self.C, "c3", 9), {"merge_into": self.A, "confidence": 0.6, "project": "P"}, by_id)
+        self.assertEqual(got["merge_into"], "")               # 别的会话仍然要守
+
+    def test_reguard_heals_old_splits_without_loops(self):
+        note = refine.MERGE_DROP_NOTE
+        verdicts = {self.A: {"is_req": True, "project": "P", "merge_dropped": self.B[:-2], "why": "互相指" + note},
+                    self.B: {"is_req": True, "project": "P", "merge_dropped": self.A[:-2], "why": "补充" + note},
+                    self.C: {"is_req": True, "project": "P", "merge_dropped": "msgNOPE", "why": "找不到目标" + note}}
+        self.patch(verdicts)
+        by_id = {self.A: self.ev(self.A, "c1", 0), self.B: self.ev(self.B, "c1", 5), self.C: self.ev(self.C, "c1", 9)}
+        self.assertEqual(refine.reguard(by_id), 1)
+        self.assertEqual((verdicts[self.A]["merge_into"], verdicts[self.A]["why"]), (self.B, "互相指"))
+        self.assertNotIn("merge_into", verdicts[self.B])      # 反过来再并就绕成一圈了
+        self.assertEqual(verdicts[self.C]["merge_dropped"], "msgNOPE")
+        self.assertEqual(refine.reguard(by_id), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

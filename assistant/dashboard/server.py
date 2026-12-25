@@ -324,6 +324,65 @@ def res_requirement(verdict, project):
             "title": f"{project} 美术资源到达接力".strip(), "action": RES_ACTION, "summary": RES_ACTION}
 
 
+FOLD_MIN = 30      # 同一会话里相隔不超过这么久的消息，算同一段讨论
+
+
+def fold_asks(reqs):
+    """同一段讨论只问我一次。AI 拿不准的消息（ask）不再各自成一条待确认：
+    - 同一段讨论里已经有确定的需求：并进那条需求，当作它的后续消息；
+    - 我已经确认过「不是我的」：后面拿不准的跟着算不是，不再问；
+    - 前面也是拿不准的：连成一组，只问一次，我答了之后整组跟着走。
+    只动拿不准的消息；AI 有把握的需求不受影响，仍然各自成条。"""
+    fmt = "%Y-%m-%d %H:%M:%S"
+
+    def ts(r):
+        try:
+            return datetime.strptime((r.get("when") or "")[:19], fmt).timestamp()
+        except ValueError:
+            return None
+
+    def settle(r, state, root):
+        if state == "req":
+            r.update(req_root=root, show=True, ask=False, folded="req")
+        else:
+            r.update(show=False, ask=False, folded="no")
+        r.pop("ask_follow", None)
+        r.pop("ask_more", None)
+
+    by_conv = {}
+    for r in sorted(reqs, key=lambda r: r.get("when") or ""):
+        # 多项目共用的群（播报群、反馈群）里，不同项目的消息不是同一段讨论，各算各的
+        if r.get("conversation_id") and ts(r) is not None:
+            by_conv.setdefault((r["conversation_id"], r.get("project") or ""), []).append(r)
+    for items in by_conv.values():
+        cur = None
+        for r in items:
+            st = "no" if r.get("override") is False else None if r.get("handled") else \
+                "ask" if r.get("ask") else "req" if r.get("show") else None
+            if st is None:
+                continue
+            t = ts(r)
+            near = cur is not None and t - cur["last"] <= FOLD_MIN * 60
+            if st == "ask" and near and cur["state"] != "ask":
+                settle(r, cur["state"], cur["root"])
+                cur["last"] = t
+                continue
+            if st == "ask" and near:
+                r.update(req_root=cur["root"], show=cur["show"], ask_follow=cur["head"])
+                cur["chain"].append(r)
+                cur["chain"][0]["ask_more"] = len(cur["chain"]) - 1
+                cur["last"] = t
+                continue
+            if st == "ask":
+                cur = {"state": "ask", "root": r.get("req_root") or r["message_id"], "head": r["message_id"],
+                       "show": bool(r.get("show")), "last": t, "chain": [r]}
+                continue
+            if near and cur["state"] == "ask":          # 先拿不准、后面才有定论：前面那几条跟着定论走
+                for a in cur["chain"]:
+                    settle(a, st, r.get("req_root") or r["message_id"])
+            cur = {"state": st, "root": r.get("req_root") or r["message_id"], "last": t, "chain": []}
+
+
 def collect_messages():
     state = load_json(STATE, {"handled": {}})
     overrides = state.get("override", {})
@@ -387,11 +446,13 @@ def collect_messages():
                     if near and bool(state["handled"].get(wave[0])) == bool(e["handled"]):
                         e["req_root"] = wave[0]
                     res_waves[key] = (e["req_root"], when)
-            # 处理方式跟着整条需求走：我改过的优先，其次是研判给根消息的
-            # 资源到达要更新指针、检查程序侧，固定按开发处理，除非我自己改过
-            e.update(handle=handling.effective(e["req_root"], verdicts, handle_ov) if e["req_root"] in handle_ov or not e.get("res")
-                     else "dev", handle_set=e["req_root"] in handle_ov)
             reqs.append(e)
+    fold_asks(reqs)
+    for e in reqs:
+        # 处理方式跟着整条需求走：我改过的优先，其次是研判给根消息的
+        # 资源到达要更新指针、检查程序侧，固定按开发处理，除非我自己改过
+        e.update(handle=handling.effective(e["req_root"], verdicts, handle_ov) if e["req_root"] in handle_ov or not e.get("res")
+                 else "dev", handle_set=e["req_root"] in handle_ov)
     reqs.sort(key=lambda r: r["when"], reverse=True)
     reqs.sort(key=lambda r: (1 if r.get("handled") else 0, 0 if r.get("mentioned") else 1))
     set_part("requirements", reqs[:300])
