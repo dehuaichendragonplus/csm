@@ -1626,8 +1626,9 @@ function openDesk(id) {
       `<button class="btn sm" title="不再跟踪这个会话，需求恢复原状" onclick="deskFinish('${d.id}',false)">不跟踪了</button>`],
       `<button class="btn primary" onclick="deskFinish('${d.id}',true)">处理完了</button>`));
 }
-async function deskFinish(id, done) {
+async function deskFinish(id, done, ids = []) {
   const r = await post("/api/agent/desk_finish", { id, done });
+  if (r.ok && done && ids.length) await post("/api/handled", { ids, done: true });      // 开始处理后又合并进来的消息也一起标记
   toast(r.msg || (r.ok ? "已更新" : "失败"));
   closeModal();
   loadData();
@@ -1677,8 +1678,11 @@ const promBtns = o => { const a = promActs(o); return `${a.main}${moreHtml(o.id,
 const TASK_BUSY = ["running", "desktop", "review", "applying"];
 const actBtn = (inModal, sm) => (cls, js, label, tip = "") =>
   `<button class="btn ${sm ? 'sm ' : ''}${cls}" title="${tip}" onclick='${inModal ? "closeModal();" : ""}${js}'>${label}</button>`;
-const deskMain = (b, d) => d.status === "confirm" ? b("primary", `deskFinish("${d.id}",true)`, "处理完了", "桌面端会话已经停下来了；还没做完就在那个会话里接着聊")
+const deskMain = (b, d, ids = []) => d.status === "confirm" ? b("primary", `deskFinish("${d.id}",true,${JSON.stringify(ids)})`, "处理完了", "桌面端会话已经停下来了；还没做完就在那个会话里接着聊")
   : b("", `openDesk("${d.id}")`, "桌面进度");
+// 不等会话停下来也能收尾；已停下时主按钮就是「处理完了」，菜单不再重复
+const deskDone = (b, d, ids = []) => d.status !== "confirm" && b("", `deskFinish("${d.id}",true,${JSON.stringify(ids)})`, "已处理",
+  d.source === "jira" ? "已经处理完了，不再跟踪桌面端会话；Jira 状态以工单为准" : "已经处理完了，不再跟踪桌面端会话，需求移到「已处理」");
 const taskMain = (b, t) => t.status === "awaiting" ? b("primary", `openStartDetail("${esc(t.id)}")`, "确认开工", "先看清要做什么，再确认")
   : t.status === "review" ? b("primary", `openApprove("${esc(t.id)}")`, "去审核")
   : b("", `openApprove("${esc(t.id)}")`, TASK_ACTIVE.includes(t.status) ? "查看进度" : "查看结果");
@@ -1692,7 +1696,7 @@ function reqActs(g, reqTask, inModal = false) {
   const live = liveTask(task), desk = deskOf("req", ids), run = (D.verify_runs || {})[root];
   const main = actBtn(inModal, !inModal), item = actBtn(inModal, true);
   const handled = item("", `markHandled(${I},true)`, "已处理", "已经处理完了，移到已处理");
-  if (desk && !(live && TASK_BUSY.includes(live.status))) return { task, live, desk, main: deskMain(main, desk), menu: [] };
+  if (desk && !(live && TASK_BUSY.includes(live.status))) return { task, live, desk, main: deskMain(main, desk, ids), menu: [deskDone(item, desk, ids)] };
   if (live && TASK_ACTIVE.includes(live.status))
     return { task, live, desk, main: taskMain(main, live), menu: [live.status === "awaiting"
       ? item("", `startHandled("${esc(live.id)}", this)`, "已处理", "我已经自己处理完了：不再开工，需求移到「已处理」") : handled] };
@@ -1715,9 +1719,11 @@ function jiraActs(j, task, inModal = false) {
   const mine = ((D.jira || {}).mine || []).some(m => m.key === j.key);
   const live = liveTask(task), desk = deskOf("jira", [j.key]), key = esc(j.key), more = (inModal ? "modal:" : "") + j.key;
   const main = actBtn(inModal, !inModal), item = actBtn(inModal, true);
-  const first = desk && !(live && TASK_BUSY.includes(live.status)) ? deskMain(main, desk) : live ? taskMain(main, live)
+  const onDesk = desk && !(live && TASK_BUSY.includes(live.status));
+  const first = onDesk ? deskMain(main, desk) : live ? taskMain(main, live)
     : mine ? main("primary", `startJira("${key}", ${inModal ? "null" : "this"})`, task ? "重新交给 AI" : "交给 AI", "派给 Claude 自主执行") : "";      // 不在我名下的单子后端不接
   const menu = [
+    onDesk && deskDone(item, desk),
     !desk && !(live && TASK_ACTIVE.includes(live.status)) && item("", `handleJira("${key}")`, "桌面处理", "在桌面版 Claude 里新建会话，预填这张工单的上下文，自己动手处理；发送后这里会显示进度"),
     mine && jiraInProgress(j) && `<button class="btn sm ok" title="直接把 Jira 状态流转为「已解决」" onclick="resolveJira('${key}', moreBtn('${esc(more)}'), ${inModal})">已解决</button>`];
   return { task, live, desk, main: first, menu, more };
