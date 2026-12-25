@@ -9,6 +9,7 @@ const { fixProcessEnv } = require('../lib/shell-env');
 const oauth = require('../lib/oauth');
 const { createAppUpdater } = require('./updater');
 const { createAssistantHost } = require('./assistant-host');
+const { startVolumeGuard } = require('./volume-guard');
 
 if (app) app.setName('CSM');
 
@@ -317,6 +318,9 @@ async function start() {
   if (migrated) console.log(`[app] migrated data from ${LEGACY_DATA_DIR}`);
   const envOk = fixProcessEnv();
   console.log(`[app] version ${app.getVersion()}, data dir ${DATA_DIR}, shell env ${envOk ? 'loaded' : 'fallback'}`);
+  if (startVolumeGuard({ logFile: path.join(DATA_DIR, 'logs', 'main.log') })) {
+    console.log(`[app] running from a non-system volume (${process.execPath}), volume guard started`);
+  }
 
   const credentialsPath = await resolveCredentials();
   if (!credentialsPath) return app.quit();
