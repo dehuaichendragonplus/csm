@@ -1926,7 +1926,7 @@ function renderOverview() {
           <div class="req-card-acts">
             <button class="btn sm" title="看完整消息、前后对话和 AI 的判断" onclick="openReqDetail('${esc(l.message_id)}')">详情</button>
             ${acts.main}
-            ${moreIf("req:" + l.message_id, ai.title || "这条需求", acts.menu)}
+            ${moreIf("req:" + l.message_id, ai.title || "这条需求", [dingtalkBtn(l.message_id, "sm"), ...acts.menu])}
           </div>
         </div>
       </div>`;
@@ -2809,7 +2809,7 @@ async function openInDingtalk(btn) {
   } catch (e) { toast("打开失败：" + e.message); }
   btn.disabled = false;
 }
-const dingtalkBtn = mid => /^msg/.test(mid || "") ? `<button class="btn" data-mid="${esc(mid)}" onclick="openInDingtalk(this)" title="在钉钉中定位到这条消息">在钉钉中查看</button>` : "";
+const dingtalkBtn = (mid, cls = "") => /^msg/.test(mid || "") ? `<button class="btn ${cls}" data-mid="${esc(mid)}" onclick="openInDingtalk(this)" title="打开钉钉聊天窗口并定位到这条消息">在钉钉中定位</button>` : "";
 
 // 原消息 + 前后对话（承诺 / 等待事项和钉钉消息的详情共用）
 function talkHtml(r, conv, lead = 2) {
