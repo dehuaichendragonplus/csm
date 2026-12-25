@@ -511,6 +511,18 @@ details.fold[open] > summary::before { content: "▾"; }
   .cp-head .input { order: 3; flex: 1 0 100%; }
   .cp-head .btn { margin-left: auto; }
 }
+/* 月度工作时间分配 */
+.wt-body { display: flex; flex-direction: column; gap: 12px; font-size: 12.5px; }
+.wt-range, .wt-row { display: flex; align-items: center; gap: 8px; }
+.wt-range { flex-wrap: wrap; }
+.wt-range .input { width: 140px; color-scheme: dark; }
+[data-theme="light"] .wt-range .input { color-scheme: light; }
+.wt-row { padding-top: 12px; border-top: 1px solid var(--border); }
+.wt-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.wt-name { font-size: 13px; font-weight: 600; }
+.wt-name .cp-hint { font-weight: 400; }
+.wt-num.input { width: 64px; text-align: right; }
+.wt-btns { display: flex; gap: 8px; }
 pre.code {
   margin: 0; padding: 11px 12px; border-radius: 8px;
   background: var(--bg); border: 1px solid var(--border);
@@ -1233,6 +1245,11 @@ function buildDecideItems() {
   for (const p of ((D.promises || {}).open || [])) {
     if (dueMin(p.due) <= 60) items.push({ pri: 5, type: "promise", obj: p });
   }
+  // 工作时间分配不属于某个项目，只在看「全部」时出现；待办完成后 todo_groups 里就没有它了
+  if (!PROJ_FILTER) for (const id of (D.todo_groups || []).flatMap(t => t.worktime || [])) {
+    const f = (D.worktime || {})[id];
+    if (f && ["draft", "error", "unknown"].includes(f.status)) items.push({ pri: 5, type: "worktime", obj: f });
+  }
   for (const w of ((D.waits || {}).open || [])) {
     if (dueMin(w.due) < 0) items.push({ pri: 6, type: "wait", obj: w });
   }
@@ -1428,6 +1445,12 @@ function renderOverview() {
           <button class="btn sm primary" onclick="deskFinish('${o.id}',true)">处理完了</button>
           <button class="btn sm" onclick="openDesk('${o.id}')">详情</button>
         </div></div>`;
+      }
+      if (it.type === "worktime") {
+        return `<div class="row"><div class="row-main">
+          <div class="row-title"><span class="tag ${WT_STATE[o.status][1]}">${esc(WT_STATE[o.status][0])}</span><span>月度工作时间分配统计</span></div>
+          <div class="row-desc">${esc(o.error || (o.rows || []).map(r => `${r.project} ${r.ratio}%`).join("、"))}</div>
+        </div><div class="row-acts"><button class="btn sm primary" onclick="openWorktime('${esc(o.id)}')">${o.status === "draft" ? "核对并提交" : "查看"}</button></div></div>`;
       }
       if (it.type === "collision") {
         return `<div class="row"><div class="row-main">
@@ -1881,7 +1904,7 @@ function renderDailyPanels() {
   const tgs = D.todo_groups || [];
   const ctHtml = [
     ...cal.slice(0, 8).map(c => `<div class="row"><div class="row-main"><div class="row-title"><span class="tag accent">日程</span><span>${esc(c.summary || c.title)}</span></div><div class="row-meta mono">${esc(c.start || '')} ${c.location ? '· ' + esc(c.location) : ''}</div></div></div>`),
-    ...tgs.slice(0, 8).map(t => `<div class="row"><div class="row-main"><div class="row-title"><span class="tag ${t.overdue ? 'red' : ''}">待办</span><span>${esc(t.title)}</span>${t.count > 1 ? `<span class="tag">×${t.count}</span>` : ''}</div><div class="row-meta mono">${esc(t.date_range || t.due || '')}</div></div></div>`),
+    ...tgs.slice(0, 8).map(t => `<div class="row"><div class="row-main"><div class="row-title"><span class="tag ${t.overdue ? 'red' : ''}">待办</span><span>${esc(t.title)}</span>${t.count > 1 ? `<span class="tag">×${t.count}</span>` : ''}</div><div class="row-meta mono">${esc(t.date_range || t.due || '')}${(t.worktime || []).map(wtState).join('')}</div></div>${(t.worktime || []).map(wtButton).join('')}</div>`),
   ];
   $("#calTodoList").innerHTML = ctHtml.length ? ctHtml.join("") : `<div class="empty">今日无日程与钉钉待办</div>`;
 
@@ -2787,6 +2810,79 @@ async function sendNudge(id) {
   if (r.ok) closeModal();
   loadData();
 }
+
+// ========== 月度工作时间分配：AI 分析 → 核对 → 提交到钉钉表单 ==========
+let WT = null, _wtTimer = null;      // 弹窗里正在编辑的表单；WT.rows 是本地改动，提交或保存时才发给后台
+const wtBusy = s => s === "drafting" || s === "submitting";
+const WT_STATE = { "": ["待分析", ""], drafting: ["AI 分析中", "accent"], draft: ["待你核对", "amber"], error: ["分析失败", "red"],
+  submitting: ["提交中", "accent"], submitted: ["已提交", "green"], unknown: ["结果待确认", "red"] };
+function wtState(id) {
+  const f = (D.worktime || {})[id];
+  if (!f) return "";
+  const [name, cls] = WT_STATE[f.status || ""] || [f.status, ""];
+  const rows = (f.rows || []).map(r => `${r.project} ${r.ratio}%`).join("、");
+  return `<span class="tag ${cls}">${esc(name)}</span>${rows ? `<span>${esc(rows)}</span>` : ""}`;
+}
+function wtButton(id) {
+  const f = (D.worktime || {})[id];
+  if (!f) return "";
+  return `<button class="btn sm ${f.status === "draft" ? "primary" : ""}" onclick="openWorktime('${esc(id)}')">${f.status === "draft" ? "核对并提交" : "查看"}</button>`;
+}
+async function openWorktime(id) {
+  const f = await api("/api/worktime?" + new URLSearchParams({ id }));
+  if (f._httpErr) return toast(f.msg || "打开失败");
+  WT = f;
+  openModal("月度工作时间分配统计", `<div id="wtBody" class="wt-body"></div>`, `<span class="cp-ft-note" id="wtSum"></span><span id="wtBtns" class="wt-btns"></span>`, "compose");
+  wtRender();
+}
+function wtRender() {
+  if (!$("#wtBody")) return;
+  const busy = wtBusy(WT.status), done = WT.status === "submitted", lock = busy || done ? "disabled" : "";
+  const left = (WT.apps || []).filter(a => !WT.rows.some(r => r.project === a.app_name));
+  const nick = Object.fromEntries((WT.apps || []).map(a => [a.app_name, a.nick_name]));
+  const days = Object.fromEntries((WT.evidence || []).map(e => [e.project, e]));
+  $("#wtBody").innerHTML = `
+    <div class="wt-range"><span>统计区间</span><input class="input" type="date" id="wtStart" aria-label="开始日期" value="${esc(WT.start)}" ${lock}><span>至</span><input class="input" type="date" id="wtEnd" aria-label="结束日期" value="${esc(WT.end)}" ${lock}>
+      <button class="btn sm" onclick="wtDraft()" ${lock}>${WT.rows.length ? "重新分析" : "AI 分析"}</button></div>
+    ${WT.error ? `<div class="cp-note err" role="alert">${esc(WT.error)}</div>` : ""}
+    ${busy ? `<div class="cp-note" role="status">${WT.status === "drafting" ? "正在汇总提交、周报、Jira 和构建，交给 AI 分析，一般需要一两分钟，可以先关掉" : "正在提交，并核对钉钉待办是否已完成。表单服务器比较慢，一般要一分钟左右，可以先关掉"}</div>` : ""}
+    ${WT.note && !busy ? `<div class="cp-note">AI 备注：${esc(WT.note)}</div>` : ""}
+    ${WT.status === "drafting" ? "" : WT.rows.map((r, i) => {
+      const e = days[r.project];
+      return `<div class="wt-row"><div class="wt-main"><div class="wt-name">${esc(nick[r.project] || r.project)}${nick[r.project] && nick[r.project] !== r.project ? ` <span class="cp-hint">表单里叫 ${esc(r.project)}</span>` : ""}</div>
+        <div class="cp-hint">${esc(r.reason || "手动添加")}${e ? `<br>提交折算 ${e.days} 天（${e.pct}%），${e.active_days} 天有提交，共 ${e.commits} 条` : ""}</div></div>
+        <input class="input wt-num" type="number" min="0" max="100" step="1" aria-label="${esc(r.project)} 占比" value="${esc(r.ratio)}" oninput="WT.rows[${i}].ratio=Number(this.value);wtFoot()" ${lock}><span>%</span>
+        <button class="btn sm ghost" aria-label="移除 ${esc(r.project)}" onclick="WT.rows.splice(${i},1);wtRender()" ${lock}>✕</button></div>`;
+    }).join("")}
+    ${!lock && left.length ? `<select class="select" aria-label="添加项目" onchange="WT.rows.push({project:this.value,ratio:0,reason:''});wtRender()"><option value="">+ 添加项目</option>${left.map(a => `<option value="${esc(a.app_name)}">${esc(a.app_name)}${a.nick_name && a.nick_name !== a.app_name ? `（${esc(a.nick_name)}）` : ""}</option>`).join("")}</select>` : ""}`;
+  wtFoot();
+  clearTimeout(_wtTimer);
+  if (busy) _wtTimer = setTimeout(wtPoll, 2500);
+}
+function wtFoot() {
+  const sum = WT.rows.reduce((n, r) => n + (r.ratio || 0), 0), whole = WT.rows.every(r => Number.isInteger(r.ratio) && r.ratio >= 0);
+  const st = WT.status, can = !wtBusy(st) && st !== "submitted";
+  $("#wtSum").textContent = st === "submitted" ? `已提交 ${WT.submitted_at || ""}` : !WT.rows.length || st === "drafting" ? "" : !whole ? "占比要填整数" : sum === 100 ? "合计 100%" : `合计 ${sum}%，要正好 100% 才能提交`;
+  $("#wtBtns").innerHTML = `<a class="btn" href="${esc(WT.url)}" target="_blank">打开原表单</a>` + (!can ? "" :
+    `<button class="btn" onclick="wtSave()" ${WT.rows.length ? "" : "disabled"}>保存</button><button class="btn primary" onclick="wtSubmit()" ${sum === 100 && whole ? "" : "disabled"}>${st === "unknown" ? "确认没交上，重新提交" : "提交到钉钉表单"}</button>`);
+}
+async function wtPoll() {
+  if (!$("#wtBody") || !WT) return;
+  const f = await api("/api/worktime?" + new URLSearchParams({ id: WT.id })).catch(() => null);
+  if (!$("#wtBody")) return;
+  if (f && !f._httpErr) WT = f;
+  wtRender();
+  if (!wtBusy(WT.status)) loadData();
+}
+async function wtAct(action, extra = {}) {
+  const r = await post("/api/worktime", { action, id: WT.id, ...extra });
+  toast(r.msg || (r.ok ? "已完成" : "操作失败"));
+  if (r.ok) await wtPoll();
+  return r;
+}
+const wtDraft = () => wtAct("draft", { start: $("#wtStart").value, end: $("#wtEnd").value });
+const wtSave = () => wtAct("save", { rows: WT.rows });
+const wtSubmit = () => wtAct("submit", { rows: WT.rows, force: WT.status === "unknown" });
 
 function openReminderAdd() {
   const projs = (D.my_projects || []).map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join("");

@@ -181,6 +181,7 @@ AI_PURPOSES = [
     ("reopen", "QA 打回判定", None),
     ("rules", "项目规则学习", None),
     ("weekly", "周报生成", None),
+    ("worktime", "月度工作时间分配分析", None),
     ("profile", "工作画像提炼", None),
     ("discovery", "项目归类", None),
 ]

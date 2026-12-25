@@ -45,6 +45,7 @@ import discovery
 import repo_policy
 import resrelay
 import jenkins
+import worktime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -941,6 +942,7 @@ def group_todos(todos):
             "overdue": g["overdue"],
             "date_range": date_range,
             "items": g["items"],
+            "worktime": list(dict.fromkeys(i["worktime"] for i in g["items"] if i.get("worktime"))),
         })
     out.sort(key=lambda x: (-int(x["overdue"]), -x["count"], x["title"]))
     return out
@@ -963,6 +965,7 @@ def dws_loop():
                 todos.append({"subject": t.get("subject"), "taskId": t.get("taskId"), "priority": t.get("priority"),
                               "due": datetime.fromtimestamp(due / 1000).strftime("%m-%d %H:%M") if due else "",
                               "overdue": bool(due and due / 1000 < time.time())})
+            worktime.attach(todos)
             set_part("todos", todos)
             with lock:
                 data["todo_groups"] = group_todos(todos)
@@ -1099,6 +1102,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200 if ok else 404, json.dumps(res, ensure_ascii=False))
         if path_only == "/api/workprofile":
             return self.send(200, json.dumps(workprofile_payload(), ensure_ascii=False))
+        if path_only == "/api/worktime":
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            res = worktime.detail((qs.get("id") or [""])[0])
+            return self.send(200 if res else 404, json.dumps(res or {"msg": "找不到这张表单"}, ensure_ascii=False))
         if path_only == "/api/learning":
             return self.send(200, json.dumps(learning.payload(), ensure_ascii=False))
         if path_only == "/api/identity":
@@ -1232,6 +1239,7 @@ class Handler(BaseHTTPRequestHandler):
                 payload["build_groups"] = [g for g in (data.get("build_groups") or []) if keep_strict(g.get("project"))]
                 payload["repos"] = [r for r in (data.get("repos") or []) if keep_strict(r.get("project"))]
                 payload["releases"] = [r for r in (data.get("releases") or []) if keep_strict(r.get("project"))]
+                payload["worktime"] = worktime.payload()
                 payload["now"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 payload["monitor_alive"] = monitor_alive()
                 payload["agent_runs"] = agent.snapshot_runs()
@@ -1350,6 +1358,9 @@ class Handler(BaseHTTPRequestHandler):
                 refine.learn(force=True)
                 return self.send(200, json.dumps({"ok": True, **learning.payload()}, ensure_ascii=False))
             return self.send(400, '{"ok":false,"msg":"未知操作"}')
+        if path_only == "/api/worktime":
+            ok, msg = worktime.api(body)
+            return self.send(200 if ok else 400, json.dumps({"ok": ok, "msg": msg}, ensure_ascii=False))
         if path_only == "/api/workprofile":
             ok, msg = workprofile_action(body)
             return self.send(200 if ok else 400, json.dumps({"ok": ok, "msg": msg, **workprofile_payload()},
@@ -2480,6 +2491,8 @@ def prepare_task_media(t):
 
 def main():
     agent.load_runs()
+    worktime.init(me_name=me_name, snapshot=snapshot, jira_search=jira_search, project_of=project_of,
+                  my_projects=my_projects, repos=discover_repos, dws_json=dws_json)
     for fn in (messages_loop, jira_loop, repos_loop, releases_loop, dws_loop):
         threading.Thread(target=fn, daemon=True).start()
     refine.PROJECTS = my_projects
