@@ -46,6 +46,7 @@ import repo_policy
 import resrelay
 import jenkins
 import worktime
+import favorites
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -1106,6 +1107,15 @@ class Handler(BaseHTTPRequestHandler):
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             res = worktime.detail((qs.get("id") or [""])[0])
             return self.send(200 if res else 404, json.dumps(res or {"msg": "找不到这张表单"}, ensure_ascii=False))
+        if path_only == "/favorites.js":
+            with open(os.path.join(HERE, "favorites.js"), "rb") as f:
+                return self.send(200, f.read(), "application/javascript; charset=utf-8")
+        if path_only == "/api/favorites":
+            return self.send(200, json.dumps(favorites.payload(), ensure_ascii=False))
+        if path_only == "/api/favorites/detail":
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            ok, res = favorite_detail((qs.get("id") or [""])[0])
+            return self.send(200 if ok else 404, json.dumps(res, ensure_ascii=False))
         if path_only == "/api/learning":
             return self.send(200, json.dumps(learning.payload(), ensure_ascii=False))
         if path_only == "/api/identity":
@@ -1240,6 +1250,7 @@ class Handler(BaseHTTPRequestHandler):
                 payload["repos"] = [r for r in (data.get("repos") or []) if keep_strict(r.get("project"))]
                 payload["releases"] = [r for r in (data.get("releases") or []) if keep_strict(r.get("project"))]
                 payload["worktime"] = worktime.payload()
+                payload["favorites"] = favorites.brief()
                 payload["now"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 payload["monitor_alive"] = monitor_alive()
                 payload["agent_runs"] = agent.snapshot_runs()
@@ -1358,6 +1369,9 @@ class Handler(BaseHTTPRequestHandler):
                 refine.learn(force=True)
                 return self.send(200, json.dumps({"ok": True, **learning.payload()}, ensure_ascii=False))
             return self.send(400, '{"ok":false,"msg":"未知操作"}')
+        if path_only == "/api/favorites":
+            ok, msg = favorites.act(body)
+            return self.send(200 if ok else 400, json.dumps({"ok": ok, "msg": msg}, ensure_ascii=False))
         if path_only == "/api/worktime":
             ok, msg = worktime.api(body)
             return self.send(200 if ok else 400, json.dumps({"ok": ok, "msg": msg}, ensure_ascii=False))
@@ -1746,6 +1760,22 @@ def promise_detail(pid, before=8, after=30):
     pre, cur, post = msgs[max(0, idx - before):idx], msgs[idx], msgs[idx + 1:]
     omitted = max(0, len(post) - after)      # 等得越久越关心最近说了什么，所以略去的是中间靠前的
     return True, {"ok": True, "item": it, "messages": talk_rows(pre + [cur] + post[omitted:], cur), "omitted": omitted}
+
+
+def favorite_detail(fid, before=8, after=12):
+    """收藏的详情：来源消息和当时的前后对话。消息日志已清理的，用收藏时存下的正文补上"""
+    it = favorites.get(fid)
+    if not it:
+        return False, {"ok": False, "msg": "找不到这条收藏"}
+    src = it["source"]
+    if not src.get("conversation_id"):
+        return True, {"ok": True, "item": it, "messages": [], "omitted": 0, "later": 0}
+    msgs, idx = message_context(src["conversation_id"], src["message_ids"][0], src["when"], src["sender"], it["snapshot"])
+    post = msgs[idx + 1:]
+    rows = talk_rows(msgs[max(0, idx - before):idx + 1] + post[:after], msgs[idx])
+    for m in rows:           # 文档卡片的正文是一长串带参数的链接，整理成能读的
+        m["content"] = re.sub(r"\[图片\]\s*", "", favorites.plain(m["content"], 5000)).strip()
+    return True, {"ok": True, "item": it, "messages": rows, "omitted": 0, "later": max(0, len(post) - after)}
 
 
 def req_detail(mid, before=12, after=20):
@@ -2523,6 +2553,9 @@ def main():
     promises.init(me_name=me_name, recent_messages=recent_messages, chat_transcript=chat_transcript,
                   ledger=autorun.ledger, send_card=cardapprove.send_promise,
                   send_wait_card=cardapprove.send_wait_card, send_nudge=send_nudge)
+    favorites.init(me_name=lambda: "" if me_name() == "我" else me_name(), profile=refine.profile_text, confirmed=refine.workprofile.confirmed,
+                   my_projects=my_projects, projects_in=projects_in, aliases=refine.ALIASES, config=lambda: refine._cfg,
+                   ledger=autorun.ledger, add_reminder=extras.add_reminder)
     port = int(os.environ.get("CSM_ASSISTANT_PORT") or CFG.get("port") or 8787)
     try:
         os.makedirs(os.path.join(DATA_DIR, "logs"), exist_ok=True)

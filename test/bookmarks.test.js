@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const {
+  addFromAssistant,
   loadBookmarks,
   saveBookmarks,
   getBookmarks,
@@ -166,4 +167,18 @@ test('bookmarks: 真实钉钉在线表格多参数长链接完整性测试', () 
   assert.strictEqual(res.bookmarks[0].projectId, 'configs-3dd5ea');
 });
 
-
+test('bookmarks: 钉钉助手转入，按项目名归属、重复跳过、异常不写入', () => {
+  const file = tmpFile();
+  const projects = [{ id: 'configs-1', name: 'GameA' }];
+  const item = { project: 'gamea', description: 'd', links: [{ title: 'A', url: 'https://a.com/1' }, { title: 'B', url: 'https://a.com/2' }] };
+  assert.deepStrictEqual(addFromAssistant(file, item, projects), { ok: true, added: 2, scope: 'GameA' });
+  assert.deepStrictEqual(addFromAssistant(file, item, projects), { ok: true, added: 0, scope: 'GameA' });
+  assert.strictEqual(loadBookmarks(file)[0].projectId, 'configs-1');
+  assert.strictEqual(addFromAssistant(file, { project: '没有的项目', links: [{ title: 'C', url: 'https://a.com/3' }] }, projects).scope, '通用');
+  assert.strictEqual(addFromAssistant(file, { links: [{ title: 'D', url: 'https://a.com/4' }, { title: 'x', url: 'javascript:1' }] }, projects).ok, false);
+  assert.strictEqual(addFromAssistant(file, { links: [] }, projects).ok, false);
+  assert.strictEqual(loadBookmarks(file).length, 3);
+  fs.writeFileSync(file, '{坏的');
+  assert.strictEqual(addFromAssistant(file, item, projects).ok, false);
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), '{坏的');
+});

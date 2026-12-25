@@ -52,6 +52,7 @@ HOOKS = {}
 items = {}
 broken = ""                 # 收藏文件损坏时的说明；非空时停止一切写入，避免把用户的数据清空
 status = {"state": "off", "msg": "", "at": "", "pending": 0}
+rev = 0                     # 每次改动加一，页面据此决定要不要重新拉列表
 
 
 def _fresh_state():
@@ -113,9 +114,11 @@ def load():
 
 
 def save():
+    global rev
     if broken:
         return
     with lock:
+        rev += 1
         _write(ITEMS_FILE, {"version": 1, "items": list(items.values())})
         _write(STATE_FILE, S)
 
@@ -530,6 +533,7 @@ def local_check(raw, idx):
             c["why"] = why
             drops.append(c)
         else:
+            c["evidence"] = re.sub(r"\s*\[?https?://\S+", "", c["evidence"]).strip()      # 核对完就用不到网址了，链接另有一栏
             cands.append(c)
     return cands, drops
 
@@ -598,8 +602,8 @@ def source_muted(key):
 
 def _feedback(it, good, verdict):
     """good：True 该收 / False 不该收 / None 与来源好坏无关（已过时、重复）"""
-    S["feedback"] = (S["feedback"] + [{
-        "good": good, "verdict": verdict, "title": it["title"], "at": now(),
+    S["feedback"] = ([f for f in S["feedback"] if f.get("id") != it["id"]] + [{      # 同一条改主意了，以最后一次为准
+        "id": it["id"], "good": good, "verdict": verdict, "title": it["title"], "at": now(),
         "source": f"{it['source']['chat']} · {it['source']['sender']}" if it["source"].get("chat") else "手动添加",
         "key": source_key(it["source"].get("conversation_id"), it["source"].get("sender"), it["type"])}])[-200:]
 
@@ -824,9 +828,11 @@ def payload():
             "cost_today": S["cost"].get(datetime.now().strftime("%Y-%m-%d"), 0), "projects": HOOKS["my_projects"]() if HOOKS else []}))
 
 
-def pending_count():
+def brief():
+    """放进 /api/data 的摘要：待确认数，以及用来判断列表有没有变化的标记"""
     with lock:
-        return sum(i["status"] == "pending" for i in items.values())
+        return {"pending": sum(i["status"] == "pending" for i in items.values()),
+                "enabled": S["enabled"], "rev": f"{rev}|{status['state']}|{status['msg']}|{status['pending']}"}
 
 
 def get(fid):

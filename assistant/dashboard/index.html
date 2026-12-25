@@ -328,6 +328,30 @@ a:hover { text-decoration: underline; }
 .talk-msg.current { border-color: var(--accent-bd); background: var(--accent-bg); }
 .talk-body { font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; margin-top: 2px; }
 .talk-quoted { font-size: 11.5px; color: var(--ink-3); border-left: 2px solid var(--border-strong); padding-left: 8px; margin-top: 4px; white-space: pre-wrap; word-break: break-word; }
+.talk-fav { margin-left: auto; border: none; background: transparent; color: var(--ink-3); font-size: 11px; cursor: pointer; padding: 0 4px; border-radius: 5px; opacity: 0; transition: opacity .12s; }
+.talk-msg:hover .talk-fav, .talk-fav:focus-visible { opacity: 1; }
+.talk-fav:hover { color: var(--accent); background: var(--accent-bg); }
+@media (hover: none) { .talk-fav { opacity: 1; } }
+
+/* 收藏 */
+body[data-view="favorites"] #projWrap, body[data-view="favorites"] .proj-add-btn { visibility: hidden; }
+.fav-layout { display: grid; grid-template-columns: 176px minmax(0, 1fr); gap: 16px; align-items: start; }
+.fav-side { position: sticky; top: 0; display: flex; flex-direction: column; gap: 2px; }
+.fav-side button { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--ink-2); font-size: 12.5px; cursor: pointer; text-align: left; }
+.fav-side button:hover { background: var(--surface-hover); color: var(--ink); }
+.fav-side button.active { background: var(--surface-2); border-color: var(--border-strong); color: var(--ink); font-weight: 600; }
+.fav-side .n { font-size: 11px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.fav-side .n.hot { color: var(--amber); font-weight: 600; }
+.fav-side .lbl { font-size: 11px; color: var(--ink-3); padding: 10px 10px 3px; }
+.fav-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 14px; border-bottom: 1px solid var(--border); }
+.fav-bar .input { flex: 1; min-width: 150px; }
+.fav-links { display: flex; flex-wrap: wrap; gap: 5px 12px; font-size: 12px; }
+.fav-links a { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fav-src { border: none; background: transparent; padding: 0; color: var(--ink-3); font-size: 11px; cursor: pointer; text-align: left; }
+.fav-src:hover { color: var(--accent); text-decoration: underline; }
+.fav-status { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--ink-2); }
+.fav-status .grow { flex: 1; min-width: 0; }
+@media (max-width: 860px) { .fav-layout { grid-template-columns: 1fr; } .fav-side { position: static; flex-direction: row; flex-wrap: wrap; } .fav-side .lbl { display: none; } }
 .talk-img { max-width: 100%; max-height: 320px; border-radius: 8px; border: 1px solid var(--border); margin-top: 6px; cursor: zoom-in; display: block; }
 
 /* Media chips */
@@ -611,6 +635,9 @@ pre.code {
       <button class="nav-item" data-view="daily" title="日程与日报">
         <span class="nav-ico">◷</span><span class="nav-lbl">日程与日报</span><span class="nav-badge" id="nb-daily">0</span>
       </button>
+      <button class="nav-item" data-view="favorites" title="收藏">
+        <span class="nav-ico">☆</span><span class="nav-lbl">收藏</span><span class="nav-badge" id="nb-favorites" hidden>0</span>
+      </button>
       <button class="nav-item" data-view="release" title="构建与出包">
         <span class="nav-ico">▸</span><span class="nav-lbl">构建与出包</span><span class="nav-badge" id="nb-release">0</span>
       </button>
@@ -805,6 +832,9 @@ pre.code {
         </div>
       </section>
 
+      <!-- 收藏（渲染与交互在 favorites.js） -->
+      <section class="view" id="view-favorites"></section>
+
       <!-- 4. DAILY DIGEST, REMINDERS, CALENDAR & MINUTES -->
       <section class="view" id="view-daily">
         <div class="grid-2">
@@ -918,6 +948,7 @@ const VIEW_TITLES = {
   overview: "今日待办",
   engine: "AI 任务",
   daily: "日程与日报",
+  favorites: "收藏",
   release: "构建与出包",
   system: "状态与用量",
 };
@@ -995,6 +1026,8 @@ function switchView(v) {
   if (v === "daily") loadDigest();
   if (v === "system") loadMetrics();
   if (v === "release") fillPfProjects();
+  document.body.dataset.view = v;
+  if (v === "favorites" && window.loadFavorites) loadFavorites();
 }
 $$(".nav-item[data-view]").forEach(b => b.onclick = () => switchView(b.dataset.view));
 $$("#relSeg button").forEach(b => b.onclick = () => {
@@ -1052,6 +1085,7 @@ function renderAll() {
   fillPfProjects();
   renderDailyPanels();
   if (CUR_VIEW === "system") renderHealthPanels();
+  if (window.syncFavorites) syncFavorites();
 }
 
 function renderHealthChrome() {
@@ -2355,7 +2389,7 @@ function talkHtml(r, conv, lead = 2) {
   const rows = msgs.map((m, i) => {
     const gap = r.omitted && i > 0 && msgs[i - 1].current ? `<div class="empty-slim">……中间省略 ${r.omitted} 条……</div>` : "";
     return `${gap}<div class="talk-msg ${m.current ? 'current' : ''}">
-      <div class="row-meta"><span style="color:var(--ink-2);font-weight:600">${esc(m.sender || '未知')}</span><span class="mono">${shortTime(m.when)}</span>${m.current ? '<span class="tag accent">原消息</span>' : ''}</div>
+      <div class="row-meta"><span style="color:var(--ink-2);font-weight:600">${esc(m.sender || '未知')}</span><span class="mono">${shortTime(m.when)}</span>${m.current ? '<span class="tag accent">原消息</span>' : ''}${/^msg/.test(m.message_id || '') ? `<button class="talk-fav" data-mid="${esc(m.message_id)}" onclick="favAddMessage(this)" title="把这条消息加入收藏">☆ 加入收藏</button>` : ''}</div>
       ${m.quoted ? `<div class="talk-quoted">${esc(m.quoted)}</div>` : ''}
       ${m.content ? `<div class="talk-body">${esc(m.content)}</div>` : ''}${attHtml(m)}</div>`;
   });
@@ -3190,5 +3224,6 @@ loadData();
 setInterval(loadData, 15000);
 </script>
 <script src="/csm-shell.js"></script>
+<script src="/favorites.js"></script>
 </body>
 </html>

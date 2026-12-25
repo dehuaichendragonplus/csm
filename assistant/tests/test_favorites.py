@@ -330,6 +330,7 @@ class TestLearningAndApi(Base):
         self.assertEqual(fav.payload()["rejected"][0]["id"], it["id"])
         fav.act({"op": "restore", "id": it["id"]})
         self.assertEqual(self.by_status("active")[0]["id"], it["id"])
+        self.assertEqual([f["verdict"] for f in fav.S["feedback"]], ["应该收"])      # 改主意后只留最后一次
 
     def test_edit_and_remind(self):
         it = self.item(1)
@@ -368,6 +369,28 @@ class TestLearningAndApi(Base):
             self.assertFalse(fav.act({"op": "open", "id": it["id"], "mid": "msg2"})[0])      # 别的会话的消息
             self.assertFalse(fav.act({"op": "open", "id": "nope"})[0])
             self.assertEqual(op.call_count, 1)
+
+
+class TestServerDetail(Base):
+    def test_detail_falls_back_to_snapshot(self):
+        import server
+        self.write(ev(1, "李四", TestRouting.TEXT))
+        self.run_ai([cand()])
+        it, = self.by_status("active")
+        with mock.patch.object(server, "EVENTS", os.path.join(self.dir, "none.jsonl")):      # 日志已清理
+            ok, res = server.favorite_detail(it["id"])
+        self.assertTrue(ok)
+        self.assertEqual([(m["message_id"], m["current"]) for m in res["messages"]], [("msg1", True)])
+        self.assertIn("2.5", res["messages"][0]["content"])
+        self.assertFalse(server.favorite_detail("nope")[0])
+        fav.act({"op": "add", "title": "后台", "url": "https://a.com"})
+        manual = next(i for i in fav.items.values() if i["origin"] == "manual")
+        self.assertEqual(server.favorite_detail(manual["id"])[1]["messages"], [])
+
+    def test_brief_changes_when_items_change(self):
+        a = fav.brief()
+        fav.act({"op": "add", "title": "x"})
+        self.assertNotEqual(a["rev"], fav.brief()["rev"])
 
 
 if __name__ == "__main__":

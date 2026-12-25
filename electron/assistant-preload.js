@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('assistantBridge', {
   setWidgetSettings: (patch) => ipcRenderer.invoke('assistant:widget-set', patch || {}),
   pickFolder: (startDir) => ipcRenderer.invoke('assistant:pick-folder', startDir),
   getCsmProjects: () => ipcRenderer.invoke('assistant:csm-projects'),
+  addBookmark: (item) => ipcRenderer.invoke('assistant:add-bookmark', item || {}),
   onDwsLoginOutput: (callback) => {
     const listener = (_e, data) => callback(data);
     ipcRenderer.on('assistant:dws-login-output', listener);
