@@ -1,18 +1,42 @@
-// 收藏页：AI 自动收藏的列表、待确认、来源跳转与编辑。依赖 index.html 里的 $ / esc / api / post / toast / openModal / talkHtml / shortTime
+// 收藏页：AI 自动收藏的列表、待确认、来源跳转与编辑。依赖 index.html 里的 $ / $$ / esc / api / post / toast / openModal / replaceModal / closeModal / loadData / talkHtml / shortTime
 (() => {
   "use strict";
   let F = null;            // /api/favorites 的返回
   let rev = "";
   let scope = localStorage.getItem("fav_scope") || "all";   // all | pending | global | archived | rejected | p:<项目>
+  let layout = localStorage.getItem("fav_layout") || "grid"; // grid | list
   let type = "";
   let query = "";
   let asking = "";         // 正在选移除原因的收藏 id
   let calStep = false;     // 首次进来有待确认时，自动切过去一次
 
-  const TYPES = { notice: ["提醒", "amber"], doc: ["文档", "accent"], link: ["链接", "green"], message: ["聊天", ""] };
+  const ICONS = {
+    all: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>`,
+    notice: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>`,
+    doc: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>`,
+    link: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`,
+    message: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`,
+    search: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`,
+    plus: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`,
+    grid: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>`,
+    list: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>`,
+    arrowUpRight: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="7" y1="17" x2="17" y2="7"/><polyline points="7 7 17 7 17 17"/></svg>`,
+    archive: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5" rx="1"/><line x1="10" y1="12" x2="14" y2="12"/></svg>`,
+    restore: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>`,
+    trash: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>`,
+    paperclip: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>`,
+    refresh: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>`,
+    power: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>`,
+    bookmark: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>`,
+    alert: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>`,
+    info: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`,
+    check: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
+    edit: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>`
+  };
+
+  const TYPES = { notice: ["提醒", "notice"], doc: ["文档", "doc"], link: ["链接", "link"], message: ["聊天", "message"] };
   const RELATION = { direct: "直接发给你的", all: "全员通知", joined: "你参与了讨论", role: "你负责的范围", weak: "关联是推测的" };
   const bridge = () => window.assistantBridge && window.assistantBridge.addBookmark ? window.assistantBridge : null;
-  const byId = id => (F.items || []).find(i => i.id === id);
   const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
 
   async function load() {
@@ -58,100 +82,278 @@
         .join("\n").toLowerCase().includes(q)));
   }
 
+  function heroHtml() {
+    const s = F.status || {};
+    const activeCount = F.items.filter(i => i.status === "active").length;
+    const pendingCount = F.items.filter(i => i.status === "pending").length;
+    const cost = Number(F.cost_today || 0).toFixed(2);
+    let pillCls = "";
+    let pillText = "自动收藏已关闭";
+    if (F.broken) { pillCls = "warn"; pillText = "状态异常"; }
+    else if (F.enabled) {
+      if (s.state === "running") { pillCls = "running"; pillText = s.pending ? `分析中 · 剩 ${s.pending} 条` : "正在分析"; }
+      else if (s.state === "error" || s.state === "need_profile") { pillCls = "warn"; pillText = "需要处理"; }
+      else { pillCls = "on"; pillText = "自动收藏运行中"; }
+    }
+    const lastRun = F.enabled && s.at ? `上次分析 <span class="mono">${shortTime(s.at)}</span>` : "";
+    const metaParts = [
+      `<span class="fav-hero-stat"><span>已收藏</span><b>${activeCount}</b></span>`,
+      pendingCount ? `<span class="fav-hero-stat hot"><span>待确认</span><b>${pendingCount}</b></span>` : "",
+      F.enabled ? `<span class="fav-hero-stat"><span>今日用量</span><b>$${cost}</b></span>` : "",
+      lastRun ? `<span>${lastRun}${s.msg && s.state === "ok" ? ` · ${esc(s.msg)}` : ""}</span>` : ""
+    ].filter(Boolean).join(`<span class="sep"></span>`);
+
+    const aiActs = F.enabled
+      ? `${s.state === "running" ? "" : `<button class="btn" onclick="favAct({op:'run'})" title="立即分析最近聊天">${ICONS.refresh}立即分析</button>`}
+         <button class="btn ghost" onclick="favAct({op:'disable'})" title="暂停 AI 自动收藏">${ICONS.power}关闭自动</button>`
+      : `<button class="btn" onclick="favAct({op:'enable'})">${ICONS.power}开启自动收藏</button>`;
+
+    return `<div class="fav-hero-main">
+        <div class="fav-hero-title-row">
+          <h1 class="fav-hero-title">智能收藏</h1>
+          <span class="fav-ai-pill ${pillCls}"><span class="dot"></span>${esc(pillText)}</span>
+        </div>
+        <div class="fav-hero-meta">${metaParts}</div>
+      </div>
+      <div class="fav-hero-acts">
+        ${aiActs}
+        <button class="btn primary" onclick="openFavAdd()">${ICONS.plus}添加收藏</button>
+      </div>`;
+  }
+
   function statusHtml() {
     const s = F.status || {};
-    if (F.broken) return `<div class="panel alert"><div class="panel-bd fav-status"><span class="grow">${esc(F.broken)}</span></div></div>`;
-    if (!F.enabled) return `<div class="panel accent"><div class="panel-bd fav-status"><span class="grow">
-      <strong style="color:var(--ink)">AI 自动收藏未开启</strong><br>开启后会分析钉钉聊天，把与你有关、以后还会用到的规定、文档、链接和结论收进来。首次会回看最近 7 天，结果先放进「待确认」由你定标准。聊天内容会发给你已登录的 Claude 分析。</span>
+    if (F.broken) return `<div class="panel alert"><div class="panel-bd fav-status"><span class="fav-status-ico">${ICONS.alert}</span><span class="grow">${esc(F.broken)}</span></div></div>`;
+    if (!F.enabled) return `<div class="panel accent"><div class="panel-bd fav-status">
+      <span class="fav-status-ico">${ICONS.info}</span>
+      <span class="grow"><strong style="color:var(--ink)">AI 自动收藏未开启</strong><br>开启后会分析钉钉聊天，把与你有关、以后还会用到的规定、文档、链接和结论收进来。首次会回看最近 7 天，结果先放进「待确认」由你定标准。聊天内容会发给你已登录的 Claude 分析。</span>
       <button class="btn primary" onclick="favAct({op:'enable'})">开启</button></div></div>`;
     const wait = F.items.filter(i => i.status === "pending").length;
-    if (s.state === "error" || s.state === "need_profile") return `<div class="panel warn"><div class="panel-bd fav-status"><span class="grow">${esc(s.msg)}</span><button class="btn sm" onclick="favAct({op:'run'})">重试</button></div></div>`;
-    if (!F.calibrated && s.state === "ok" && wait) return `<div class="panel accent"><div class="panel-bd fav-status"><span class="grow">
-      <strong style="color:var(--ink)">先帮我校准一次</strong><br>最近 7 天挑出的内容都在「待确认」里，请逐条选收藏或移除。处理完之后，符合标准的才会自动收藏。</span></div></div>`;
+    if (s.state === "error" || s.state === "need_profile") return `<div class="panel warn"><div class="panel-bd fav-status"><span class="fav-status-ico">${ICONS.alert}</span><span class="grow">${esc(s.msg)}</span><button class="btn sm" onclick="favAct({op:'run'})">重试</button></div></div>`;
+    if (!F.calibrated && s.state === "ok" && wait) return `<div class="panel accent"><div class="panel-bd fav-status">
+      <span class="fav-status-ico">${ICONS.info}</span>
+      <span class="grow"><strong style="color:var(--ink)">先帮我校准一次</strong><br>最近 7 天挑出的内容都在「待确认」里，请逐条选收藏或移除。处理完之后，符合标准的才会自动收藏。</span></div></div>`;
     return "";
   }
 
-  function sideHtml() {
+  function scopesHtml() {
     const n = f => F.items.filter(f).length;
-    const act = i => i.status === "active";
-    const btn = (key, name, count, hot) => `<button class="${scope === key ? "active" : ""}" data-scope="${esc(key)}"><span>${esc(name)}</span><span class="n ${hot && count ? "hot" : ""}">${count}</span></button>`;
-    const projs = [...new Set(F.items.filter(i => act(i) && i.project).map(i => i.project))].sort();
-    return btn("all", "全部", n(act)) + btn("pending", "待确认", n(i => i.status === "pending"), true)
-      + `<div class="lbl">归类</div>` + btn("global", "通用", n(i => act(i) && !i.project)) + projs.map(p => btn("p:" + p, p, n(i => act(i) && i.project === p))).join("")
-      + `<div class="lbl">其他</div>` + btn("archived", "已归档", n(i => i.status === "archived")) + btn("rejected", "未收藏", F.rejected.length);
-  }
-
-  function actsHtml(i) {
-    const b = (cls, op, label, title = "") => `<button class="btn sm ${cls}" data-op="${op}" data-id="${i.id}"${title ? ` title="${title}"` : ""}>${label}</button>`;
-    if (asking === i.id) return `<span class="row-meta">为什么不要？</span>` + Object.entries(F.reasons).map(([k, v]) => `<button class="btn sm" data-op="remove" data-reason="${k}" data-id="${i.id}">${esc(v)}</button>`).join("") + b("ghost", "ask-cancel", "取消");
-    if (i.status === "pending") return b("", "detail", "详情") + b("ok", "accept", "收藏") + b("", "ask", "不要");
-    if (i.status === "archived") return b("", "detail", "详情") + b("", "restore", "恢复") + b("ghost", "ask", "移除");
-    return b("", "detail", "详情") + b("ghost", "archive", "归档") + b("ghost", "ask", "移除");
-  }
-
-  function rowHtml(i) {
-    const [name, cls] = TYPES[i.type] || TYPES.message;
-    const src = i.source;
-    const from = src.conversation_id
-      ? `<button class="fav-src" data-op="open" data-id="${i.id}" title="在钉钉中定位到这条消息">↗ ${esc(src.sender)} · ${src.kind === "all-direct" ? "单聊" : esc(src.chat)}</button>`
-      : `<span>手动添加</span>`;
-    const overdue = i.due && i.due < today();
-    return `<div class="row">
-      <div class="row-main">
-        <div class="row-title"><span class="tag ${cls}">${name}</span><span class="open-detail" style="cursor:pointer" data-op="detail" data-id="${i.id}">${esc(i.title)}</span>
-          ${i.project ? `<span class="tag">${esc(i.project)}</span>` : ""}${i.due ? `<span class="tag ${overdue ? "" : "amber"}">${esc(i.due.slice(5))}${overdue ? " 已过" : " 到期"}</span>` : ""}${i.has_update ? '<span class="tag accent">有新版本</span>' : ""}</div>
-        ${i.summary ? `<div class="row-desc">${esc(i.summary)}</div>` : ""}
-        ${linksHtml(i, 3)}
-        ${i.status === "pending" && i.doubt ? `<div class="row-meta" style="color:var(--amber)">${esc(i.doubt)}</div>` : ""}
-        <div class="row-meta">${from}<span class="mono">${shortTime(src.when)}</span></div>
-      </div>
-      <div class="row-acts">${actsHtml(i)}</div>
-    </div>`;
+    const isAct = i => i.status === "active";
+    const btn = (key, name, count, hot) => `<button class="fav-scope ${scope === key ? "active" : ""}" data-scope="${esc(key)}"><span>${esc(name)}</span><span class="n ${hot && count ? "hot" : ""}">${count}</span></button>`;
+    const projs = [...new Set(F.items.filter(i => isAct(i) && i.project).map(i => i.project))].sort();
+    const groups = [
+      btn("all", "全部", n(isAct)),
+      btn("pending", "待确认", n(i => i.status === "pending"), true),
+      btn("global", "通用", n(i => isAct(i) && !i.project)),
+      ...projs.map(p => btn("p:" + p, p, n(i => isAct(i) && i.project === p)))
+    ].join("");
+    const others = [
+      btn("archived", "已归档", n(i => i.status === "archived")),
+      btn("rejected", "未收藏", F.rejected.length)
+    ].join("");
+    return `${groups}<span class="fav-scope-sep"></span>${others}`;
   }
 
   function linksHtml(i, max = 99) {
-    const list = i.links.map(l => `<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer" title="${esc(l.url)}">${esc(l.title || l.url.replace(/^https?:\/\//, "").slice(0, 48))}</a>`)
-      .concat(i.files.map(f => `<span>📎 ${esc(f.name)}</span>`));
+    const list = i.links.map(l => `<a class="fav-link-pill" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer" title="${esc(l.url)}">${ICONS.link}<span>${esc(l.title || l.url.replace(/^https?:\/\//, "").slice(0, 48))}</span></a>`)
+      .concat(i.files.map(f => `<span class="fav-link-pill fav-file-pill">${ICONS.paperclip}<span>${esc(f.name)}</span></span>`));
     if (!list.length) return "";
-    return `<div class="fav-links">${list.slice(0, max).join("")}${list.length > max ? `<span class="row-meta">还有 ${list.length - max} 个，见详情</span>` : ""}</div>`;
+    return `<div class="fav-links">${list.slice(0, max).join("")}${list.length > max ? `<span class="row-meta">+${list.length - max} 项</span>` : ""}</div>`;
   }
 
-  const rejHtml = r => `<div class="row"><div class="row-main">
-      <div class="row-title">${esc(r.title)}</div><div class="row-desc">${esc(r.why)}</div>
-      <div class="row-meta"><span>${esc(r.sender || "")} · ${esc(r.chat || "")}</span><span class="mono">${shortTime(r.when)}</span></div></div>
-      <div class="row-acts">${r.can ? `<button class="btn sm" data-op="detail" data-id="${r.id}">详情</button><button class="btn sm" data-op="restore" data-id="${r.id}">还是要收藏</button>` : ""}</div></div>`;
+  function askBarHtml(id) {
+    return `<div class="fav-ask-bar"><span>为什么不要？</span>${Object.entries(F.reasons).map(([k, v]) => `<button class="btn sm" data-op="remove" data-reason="${k}" data-id="${id}">${esc(v)}</button>`).join("")}<button class="btn sm ghost" data-op="ask-cancel" data-id="${id}">取消</button></div>`;
+  }
+
+  function srcHtml(i) {
+    const src = i.source;
+    if (src.conversation_id) {
+      return `<button class="fav-src" data-op="open" data-id="${i.id}" title="在钉钉中定位到这条消息">${ICONS.arrowUpRight}<span>${esc(src.sender)} · ${src.kind === "all-direct" ? "单聊" : esc(src.chat)}</span></button>`;
+    }
+    return `<span class="fav-src" style="cursor:default">手动添加</span>`;
+  }
+
+  function cardHtml(i) {
+    const [name, cls] = TYPES[i.type] || TYPES.message;
+    const overdue = i.due && i.due < today();
+    const isAsking = asking === i.id;
+    const cardCls = `fav-card is-${cls} ${i.status === "pending" ? "is-pending" : ""} ${isAsking ? "is-asking" : ""}`;
+    const quick = i.status === "archived"
+      ? `<button class="fav-icon-btn" data-op="detail" data-id="${i.id}" title="编辑详情">${ICONS.edit}</button>
+         <button class="fav-icon-btn" data-op="restore" data-id="${i.id}" title="恢复到收藏">${ICONS.restore}</button>
+         <button class="fav-icon-btn danger" data-op="ask" data-id="${i.id}" title="移除">${ICONS.trash}</button>`
+      : `<button class="fav-icon-btn" data-op="detail" data-id="${i.id}" title="查看与编辑详情">${ICONS.edit}</button>
+         ${i.status === "active" ? `<button class="fav-icon-btn" data-op="archive" data-id="${i.id}" title="归档">${ICONS.archive}</button>` : ""}
+         <button class="fav-icon-btn danger" data-op="ask" data-id="${i.id}" title="${i.status === "pending" ? "不要这条" : "移除"}">${ICONS.trash}</button>`;
+
+    const pendingBar = i.status === "pending" && !isAsking
+      ? `<div class="fav-pending-acts"><button class="btn sm ok" data-op="accept" data-id="${i.id}">${ICONS.check}收藏</button><button class="btn sm ghost" data-op="ask" data-id="${i.id}">不要</button></div>`
+      : "";
+
+    return `<article class="${cardCls}">
+      <div class="fav-card-top">
+        <div class="fav-card-badges">
+          <span class="fav-type-chip ${cls}">${ICONS[cls] || ICONS.message}${name}</span>
+          ${i.project ? `<span class="tag">${esc(i.project)}</span>` : ""}
+          ${i.due ? `<span class="tag ${overdue ? "red" : "amber"}">${esc(i.due.slice(5))}${overdue ? " 已过" : " 到期"}</span>` : ""}
+          ${i.has_update ? `<span class="tag accent">有新版本</span>` : ""}
+        </div>
+        <div class="fav-card-quick">${quick}</div>
+      </div>
+      <div class="fav-card-body" data-op="detail" data-id="${i.id}">
+        <h3 class="fav-card-title">${esc(i.title)}</h3>
+        ${i.summary ? `<div class="fav-card-desc">${esc(i.summary)}</div>` : ""}
+      </div>
+      ${linksHtml(i, 3)}
+      ${i.status === "pending" && i.doubt ? `<div class="fav-card-doubt">${esc(i.doubt)}</div>` : ""}
+      ${isAsking ? askBarHtml(i.id) : pendingBar}
+      <div class="fav-card-foot">
+        ${srcHtml(i)}
+        <span class="fav-time mono">${shortTime(i.source.when)}</span>
+      </div>
+    </article>`;
+  }
+
+  function listRowHtml(i) {
+    const [name, cls] = TYPES[i.type] || TYPES.message;
+    const overdue = i.due && i.due < today();
+    const isAsking = asking === i.id;
+    const acts = isAsking ? askBarHtml(i.id)
+      : i.status === "pending" ? `<button class="btn sm" data-op="detail" data-id="${i.id}">详情</button><button class="btn sm ok" data-op="accept" data-id="${i.id}">收藏</button><button class="btn sm ghost" data-op="ask" data-id="${i.id}">不要</button>`
+      : i.status === "archived" ? `<button class="btn sm" data-op="detail" data-id="${i.id}">详情</button><button class="btn sm" data-op="restore" data-id="${i.id}">恢复</button><button class="btn sm ghost" data-op="ask" data-id="${i.id}">移除</button>`
+      : `<button class="btn sm ghost" data-op="detail" data-id="${i.id}">详情</button><button class="btn sm ghost" data-op="archive" data-id="${i.id}">归档</button><button class="btn sm ghost" data-op="ask" data-id="${i.id}">移除</button>`;
+
+    return `<div class="fav-list-row is-${cls} ${i.status === "pending" ? "is-pending" : ""} ${isAsking ? "is-asking" : ""}">
+      <div class="row-main open-detail" data-op="detail" data-id="${i.id}">
+        <div class="row-title">
+          <span class="fav-type-chip ${cls}">${ICONS[cls] || ICONS.message}${name}</span>
+          <span>${esc(i.title)}</span>
+          ${i.project ? `<span class="tag">${esc(i.project)}</span>` : ""}
+          ${i.due ? `<span class="tag ${overdue ? "red" : "amber"}">${esc(i.due.slice(5))}${overdue ? " 已过" : " 到期"}</span>` : ""}
+          ${i.has_update ? `<span class="tag accent">有新版本</span>` : ""}
+        </div>
+        ${i.summary ? `<div class="row-desc">${esc(i.summary)}</div>` : ""}
+        ${linksHtml(i, 3)}
+        ${i.status === "pending" && i.doubt ? `<div class="row-meta" style="color:var(--amber)">${esc(i.doubt)}</div>` : ""}
+        <div class="row-meta">${srcHtml(i)}<span class="mono">${shortTime(i.source.when)}</span></div>
+      </div>
+      <div class="row-acts">${acts}</div>
+    </div>`;
+  }
+
+  function rejCardHtml(r) {
+    return `<article class="fav-card is-rejected">
+      <div class="fav-card-top">
+        <div class="fav-card-badges"><span class="fav-type-chip">未收藏</span></div>
+        ${r.can ? `<div class="fav-card-quick"><button class="fav-icon-btn" data-op="detail" data-id="${r.id}" title="详情">${ICONS.edit}</button></div>` : ""}
+      </div>
+      <div class="fav-card-body" ${r.can ? `data-op="detail" data-id="${r.id}"` : ""}>
+        <h3 class="fav-card-title">${esc(r.title)}</h3>
+        <div class="fav-card-desc">${esc(r.why)}</div>
+      </div>
+      ${r.can ? `<div class="fav-pending-acts"><button class="btn sm" data-op="restore" data-id="${r.id}">${ICONS.restore}还是要收藏</button></div>` : ""}
+      <div class="fav-card-foot">
+        <span class="fav-src" style="cursor:default">${esc(r.sender || "")}${r.chat ? ` · ${esc(r.chat)}` : ""}</span>
+        <span class="fav-time mono">${shortTime(r.when)}</span>
+      </div>
+    </article>`;
+  }
+
+  function rejRowHtml(r) {
+    return `<div class="fav-list-row is-rejected">
+      <div class="row-main ${r.can ? "open-detail" : ""}" ${r.can ? `data-op="detail" data-id="${r.id}"` : ""}>
+        <div class="row-title"><span class="fav-type-chip">未收藏</span><span>${esc(r.title)}</span></div>
+        <div class="row-desc">${esc(r.why)}</div>
+        <div class="row-meta"><span>${esc(r.sender || "")}${r.chat ? ` · ${esc(r.chat)}` : ""}</span><span class="mono">${shortTime(r.when)}</span></div>
+      </div>
+      <div class="row-acts">${r.can ? `<button class="btn sm" data-op="detail" data-id="${r.id}">详情</button><button class="btn sm" data-op="restore" data-id="${r.id}">还是要收藏</button>` : ""}</div>
+    </div>`;
+  }
 
   function emptyText() {
-    if (query || type) return "没有符合条件的收藏";
+    if (query || type) return "没有符合条件的收藏，可以尝试切换类型或清空搜索词";
     if (scope === "pending") return "没有需要确认的内容";
     if (scope === "archived") return "没有归档的收藏";
     if (scope === "rejected") return "这里会列出 AI 看过但没有收藏的内容和理由，保留 14 天";
-    return F.enabled ? (F.status.state === "running" ? "正在分析最近的聊天…" : "还没有收藏。也可以在任意消息的详情里点「加入收藏」") : "还没有收藏";
+    return F.enabled ? (F.status.state === "running" ? "正在分析最近的聊天…" : "还没有收藏。也可以在任意消息的详情里点「加入收藏」") : "还没有收藏，点击右上角「添加收藏」手动记录";
   }
 
   function renderList() {
-    const rows = scope === "rejected" ? F.rejected.filter(r => !query || (r.title + r.why + r.sender + r.chat).toLowerCase().includes(query.trim().toLowerCase())) : visible();
-    $("#favList").innerHTML = rows.length ? rows.map(scope === "rejected" ? rejHtml : rowHtml).join("") : `<div class="empty">${emptyText()}</div>`;
+    const q = query.trim().toLowerCase();
+    const isRej = scope === "rejected";
+    const rows = isRej ? F.rejected.filter(r => !q || (r.title + r.why + r.sender + r.chat).toLowerCase().includes(q)) : visible();
+    const clearBtn = $("#favClear");
+    if (clearBtn) clearBtn.hidden = !query;
+    const countEl = $("#favResultCount");
+    if (countEl) {
+      const hint = (q || type) ? `筛选出 ${rows.length} 条` : `共 ${rows.length} 条`;
+      countEl.innerHTML = `<span>${hint}</span>${(q || type) ? `<button class="btn sm ghost" id="favResetFilter">清空筛选</button>` : ""}`;
+      const rf = $("#favResetFilter");
+      if (rf) rf.onclick = () => {
+        query = ""; type = "";
+        $("#favQ").value = "";
+        $$("#favType button").forEach(x => x.classList.toggle("active", x.dataset.type === ""));
+        renderList();
+      };
+    }
+    const listEl = $("#favList");
+    if (!rows.length) {
+      listEl.className = "";
+      listEl.innerHTML = `<div class="fav-empty">${ICONS.bookmark}<div>${emptyText()}</div></div>`;
+      return;
+    }
+    if (layout === "list") {
+      listEl.className = "fav-list-wrap";
+      listEl.innerHTML = rows.map(isRej ? rejRowHtml : listRowHtml).join("");
+    } else {
+      listEl.className = "fav-grid";
+      listEl.innerHTML = rows.map(isRej ? rejCardHtml : cardHtml).join("");
+    }
   }
 
   function render() {
     if (scope.startsWith("p:") && !F.items.some(i => i.status === "active" && "p:" + i.project === scope)) scope = "all";
     const root = $("#view-favorites");
     if (!$("#favList")) {          // 工具栏只建一次，刷新时不打断正在输入的搜索
-      root.innerHTML = `<div id="favStatus"></div>
-        <div class="fav-layout"><div class="fav-side" id="favSide"></div>
-          <div class="panel"><div class="fav-bar">
-            <div class="seg" id="favType"><button class="active" data-type="">全部</button>${Object.entries(TYPES).map(([k, v]) => `<button data-type="${k}">${v[0]}</button>`).join("")}</div>
-            <input class="input" id="favQ" placeholder="搜索标题、内容、发送人" aria-label="搜索收藏">
-            <button class="btn sm primary" onclick="openFavAdd()">+ 添加</button></div>
-            <div class="panel-bd flush" id="favList"></div>
-            <div class="empty-slim" id="favFoot"></div></div></div>`;
+      root.innerHTML = `<div class="fav-shell">
+        <div class="fav-hero" id="favHero"></div>
+        <div id="favStatus"></div>
+        <div class="fav-controls">
+          <div class="fav-scopes" id="favSide"></div>
+          <div class="fav-toolbar">
+            <div class="fav-type-seg" id="favType">
+              <button class="${!type ? "active" : ""}" data-type="">${ICONS.all}全部</button>
+              ${Object.entries(TYPES).map(([k, v]) => `<button class="${type === k ? "active" : ""}" data-type="${k}">${ICONS[k] || ""}${v[0]}</button>`).join("")}
+            </div>
+            <div class="fav-search-wrap">
+              ${ICONS.search}
+              <input class="input" id="favQ" placeholder="搜索标题、摘要、发送人、链接…" aria-label="搜索收藏">
+              <button class="fav-search-clear" id="favClear" type="button" title="清空搜索" hidden>×</button>
+            </div>
+            <div class="fav-view-toggle" id="favLayout" role="group" aria-label="切换视图">
+              <button class="${layout === "grid" ? "active" : ""}" data-layout="grid" title="卡片视图">${ICONS.grid}</button>
+              <button class="${layout === "list" ? "active" : ""}" data-layout="list" title="列表视图">${ICONS.list}</button>
+            </div>
+          </div>
+        </div>
+        <div class="fav-result-bar" id="favResultCount"></div>
+        <div id="favList"></div>
+      </div>`;
       $("#favQ").oninput = e => { query = e.target.value; renderList(); };
+      $("#favClear").onclick = () => { query = ""; $("#favQ").value = ""; $("#favQ").focus(); renderList(); };
       $("#favType").onclick = e => {
         const b = e.target.closest("button");
         if (!b) return;
         type = b.dataset.type;
         $$("#favType button").forEach(x => x.classList.toggle("active", x === b));
+        renderList();
+      };
+      $("#favLayout").onclick = e => {
+        const b = e.target.closest("button");
+        if (!b) return;
+        layout = b.dataset.layout;
+        localStorage.setItem("fav_layout", layout);
+        $$("#favLayout button").forEach(x => x.classList.toggle("active", x === b));
         renderList();
       };
       $("#favSide").onclick = e => {
@@ -164,16 +366,15 @@
       };
       $("#favList").onclick = onListClick;
     }
+    $("#favHero").innerHTML = heroHtml();
     $("#favStatus").innerHTML = statusHtml();
     $("#favStatus").hidden = !$("#favStatus").innerHTML;
-    $("#favSide").innerHTML = sideHtml();
-    const s = F.status || {};
-    $("#favFoot").innerHTML = F.enabled ? `<span>${s.state === "running" ? `正在分析${s.pending ? `，还剩 ${s.pending} 条消息` : ""}…` : s.at ? `上次分析 ${shortTime(s.at)}${s.msg && s.state === "ok" ? `，${esc(s.msg)}` : ""}` : ""}　今日用量 $${Number(F.cost_today || 0).toFixed(2)}</span>
-      <span>${s.state === "running" ? "" : `<button class="btn sm ghost" onclick="favAct({op:'run'})">立即分析</button>`}<button class="btn sm ghost" onclick="favAct({op:'disable'})">关闭自动收藏</button></span>` : "";
+    $("#favSide").innerHTML = scopesHtml();
     renderList();
   }
 
   function onListClick(e) {
+    if (e.target.closest("a")) return; // 点击外部链接不触发卡片详情
     const b = e.target.closest("[data-op]");
     if (!b) return;
     const { op, id, reason } = b.dataset;
