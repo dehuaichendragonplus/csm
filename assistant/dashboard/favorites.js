@@ -218,10 +218,22 @@
     const [name, cls] = TYPES[i.type] || TYPES.message;
     const overdue = i.due && i.due < today();
     const isAsking = asking === i.id;
+    const more = i.status === "pending"
+      ? [
+          `<button class="btn sm ok" onclick="favListOp('accept','${esc(i.id)}')">收藏</button>`,
+          `<button class="btn sm" onclick="favListOp('ask','${esc(i.id)}')">不要</button>`,
+        ]
+      : i.status === "archived"
+      ? [
+          `<button class="btn sm" onclick="favListOp('restore','${esc(i.id)}')">恢复</button>`,
+          `<button class="btn sm" onclick="favListOp('ask','${esc(i.id)}')">移除</button>`,
+        ]
+      : [
+          `<button class="btn sm" onclick="favListOp('archive','${esc(i.id)}')">归档</button>`,
+          `<button class="btn sm" onclick="favListOp('ask','${esc(i.id)}')">移除</button>`,
+        ];
     const acts = isAsking ? askBarHtml(i.id)
-      : i.status === "pending" ? `<button class="btn sm" data-op="detail" data-id="${i.id}">详情</button><button class="btn sm ok" data-op="accept" data-id="${i.id}">收藏</button><button class="btn sm ghost" data-op="ask" data-id="${i.id}">不要</button>`
-      : i.status === "archived" ? `<button class="btn sm" data-op="detail" data-id="${i.id}">详情</button><button class="btn sm" data-op="restore" data-id="${i.id}">恢复</button><button class="btn sm ghost" data-op="ask" data-id="${i.id}">移除</button>`
-      : `<button class="btn sm ghost" data-op="detail" data-id="${i.id}">详情</button><button class="btn sm ghost" data-op="archive" data-id="${i.id}">归档</button><button class="btn sm ghost" data-op="ask" data-id="${i.id}">移除</button>`;
+      : `<button class="btn sm" data-op="detail" data-id="${i.id}">详情</button>${moreHtml("fav:" + i.id, i.title, more)}`;
 
     return `<div class="fav-list-row is-${cls} ${i.status === "pending" ? "is-pending" : ""} ${isAsking ? "is-asking" : ""}">
       <div class="row-main open-detail" data-op="detail" data-id="${i.id}">
@@ -266,7 +278,9 @@
         <div class="row-desc">${esc(r.why)}</div>
         <div class="row-meta"><span>${esc(r.sender || "")}${r.chat ? ` · ${esc(r.chat)}` : ""}</span><span class="mono">${shortTime(r.when)}</span></div>
       </div>
-      <div class="row-acts">${r.can ? `<button class="btn sm" data-op="detail" data-id="${r.id}">详情</button><button class="btn sm" data-op="restore" data-id="${r.id}">还是要收藏</button>` : ""}</div>
+      <div class="row-acts">${r.can ? `<button class="btn sm" data-op="detail" data-id="${r.id}">详情</button>${moreHtml("fav-rej:" + r.id, r.title, [
+        `<button class="btn sm" onclick="favListOp('restore','${esc(r.id)}')">还是要收藏</button>`,
+      ])}` : ""}</div>
     </div>`;
   }
 
@@ -471,6 +485,12 @@
     btn.disabled = true;
     if (await act({ op: "add_message", mid: btn.dataset.mid })) btn.textContent = "★ 已收藏";
     else btn.disabled = false;
+  };
+  window.favListOp = (op, id) => {
+    if (op === "ask" || op === "ask-cancel") { asking = op === "ask" ? id : ""; return renderList(); }
+    if (op === "detail") return detail(id);
+    asking = "";
+    act({ op, id });
   };
   window.favAct = act;
   window.loadFavorites = load;

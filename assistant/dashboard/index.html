@@ -1693,9 +1693,11 @@ function renderOverview() {
           <div class="row-desc">${esc(SRC_MAP[o.source] || o.source)} · 等待你在手机或此处确认后才开工</div>
         </div><div class="row-acts">
           <button class="btn sm" onclick="openStartDetail('${o.id}')">详情</button>
-          <button class="btn sm ok" onclick="startDecision('${o.id}', true)">确认开工</button>
-          <button class="btn sm" title="我已经自己处理完了：不再开工，需求移到「已处理」" onclick="startHandled('${o.id}', this)">已处理</button>
-          <button class="btn sm" onclick="startDecision('${o.id}', false)">不做</button>
+          ${moreHtml("await:" + o.id, o.title, [
+            `<button class="btn sm ok" onclick="startDecision('${o.id}', true)">确认开工</button>`,
+            `<button class="btn sm" title="我已经自己处理完了：不再开工，需求移到「已处理」" onclick="startHandled('${o.id}', this)">已处理</button>`,
+            `<button class="btn sm" onclick="startDecision('${o.id}', false)">不做</button>`,
+          ])}
         </div></div>`;
       }
       if (it.type === "reopen") {
@@ -1716,7 +1718,9 @@ function renderOverview() {
           <div class="row-desc">${esc((o.final || {}).summary || '')}</div>
         </div><div class="row-acts">
           <button class="btn sm primary" onclick="openApprove('${o.id}')">审批 / Diff</button>
-          <button class="btn sm" onclick="quickReject('${o.id}')">放弃</button>
+          ${moreHtml("review:" + o.id, o.title, [
+            `<button class="btn sm" onclick="quickReject('${o.id}')">放弃</button>`,
+          ])}
         </div></div>`;
       }
       if (it.type === "desk") {
