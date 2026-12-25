@@ -114,6 +114,22 @@ class TestParsing(Base):
         self.assertEqual(fav.version_key("Reply_EN_GameA_1.0.1(5).txt"), fav.version_key("Reply_EN_GameA_1.0.2(1).txt"))
         self.assertNotEqual(a, fav.version_key("GameA_删除清单_给程序_20261223.md"))
 
+    def test_internal_ids_never_shown(self):
+        self.assertEqual(fav.no_ids("且与 m64 同属一天的通知", {"m64": "升级计划"}), "且与「升级计划」同属一天的通知")
+        self.assertEqual(fav.no_ids("已被m7替代；见 m8、m9"), "已被另一条消息替代；见另一条消息、另一条消息")
+        for t in ("升级到 5.0", "com1 端口", "M4 芯片", "http://a.com/m64x", ""):
+            self.assertEqual(fav.no_ids(t), t)
+
+    def test_stored_ids_cleaned_on_load(self):
+        self.write(ev(1, "李四", TestRouting.TEXT))
+        self.run_ai([cand()])
+        next(iter(fav.items.values()))["doubt"] = "两次复核意见不一致：与 m64 重复"
+        fav.S["rejected"] = [{"id": "rej_1", "title": "x", "why": "已被 m3 替代", "at": fav.now(), "item": None}]
+        fav.save()
+        fav.load()
+        self.assertEqual(next(iter(fav.items.values()))["doubt"], "两次复核意见不一致：与另一条消息重复")
+        self.assertEqual(fav.S["rejected"][0]["why"], "已被另一条消息替代")
+
     def test_evidence_must_exist_in_source(self):
         self.assertTrue(fav.evidence_ok("最高只能升到 **2.5**。", ["示例最高只能升到 2.5，注意"]))
         self.assertTrue(fav.evidence_ok("最高只能…注意", ["最高只能升到 2.5，注意"]))
@@ -181,6 +197,17 @@ class TestRouting(Base):
         self.assertEqual([i["title"] for i in self.by_status("pending")], ["适配器最高 2.5"])
         self.assertIn("不一致", self.by_status("pending")[0]["doubt"])
         self.assertEqual([(r["title"], r["why"]) for r in fav.S["rejected"]], [("清单", "只是过程")])
+
+    def test_review_reason_uses_titles(self):
+        self.write(ev(1, "李四", self.TEXT), ev(2, "李四", "发版前一定跑清单"))
+
+        def ask(prompt):
+            if "挑刺的复核人" not in prompt:
+                return [cand(), cand("m2", evidence="发版前一定跑清单", title="清单")]
+            return [{"id": "m1", "keep": True}, {"id": "m2", "keep": False, "reject_reason": "与 m1 说的是一件事"}]
+        with mock.patch.object(fav, "_ask", ask):
+            fav.tick(True)
+        self.assertEqual(fav.S["rejected"][0]["why"], "与「适配器最高 2.5」说的是一件事")
 
     def test_first_calibration_everything_pending_then_auto(self):
         fav.S.update(calibrated=False, backfilled=False)

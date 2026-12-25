@@ -95,6 +95,8 @@ def load():
         try:
             with open(STATE_FILE, encoding="utf-8") as f:
                 S.update(json.load(f))
+            for r in S["rejected"]:
+                r["why"] = no_ids(r.get("why"))
         except (OSError, ValueError):
             pass
         if not os.path.exists(ITEMS_FILE):
@@ -103,6 +105,8 @@ def load():
             with open(ITEMS_FILE, encoding="utf-8") as f:
                 raw = json.load(f)
             items.update({i["id"]: i for i in raw["items"]})
+            for i in items.values():        # 早期存下的理由里带着内部编号
+                i["doubt"] = no_ids(i.get("doubt"))
         except (OSError, ValueError, KeyError, TypeError) as ex:
             items.clear()
             bak = f"{ITEMS_FILE}.broken-{datetime.now():%Y%m%d%H%M%S}"
@@ -161,6 +165,14 @@ def plain(text, limit=700):
     t = re.sub(r"\s+url:\s*https?://\S+\s*$", "", t)
     t = redact(re.sub(r"\n{2,}", "\n", t).strip())
     return t if len(t) <= limit else t[:limit] + "…"
+
+
+ID_RE = re.compile(r"\s*(?<![A-Za-z0-9])(m\d{1,4})(?![A-Za-z0-9])\s*")
+
+
+def no_ids(text, titles=None):
+    """AI 写理由时会用送审编号（m64）指代别的消息，本人看不懂：换成那条的标题"""
+    return ID_RE.sub(lambda m: f"「{titles[m.group(1)]}」" if (titles or {}).get(m.group(1)) else "另一条消息", text or "")
 
 
 def link_key(url):
@@ -403,7 +415,7 @@ def review_prompt(cands):
     blocks = "\n\n".join(_block(c) for c in cands)
     return _rules() + """
 下面是初筛出的候选。请当挑刺的复核人：逐条先找「不该收」的理由（其实是给别人看的？过程性内容？他自己发的？已被后面的消息推翻或替代？几天后就没用？），找不到才保留。
-只输出 JSON 数组，每条候选都要有：[{"id":"mN","keep":true/false,"reject_reason":"不收的理由（保留则留空）","dup_of":"与哪条候选重复，没有留空"}]
+只输出 JSON 数组，每条候选都要有：[{"id":"mN","keep":true/false,"reject_reason":"不收的理由，给本人看的，提到别的消息时写内容、不写 mN 编号（保留则留空）","dup_of":"与哪条候选重复，没有留空"}]
 
 """ + blocks
 
@@ -581,6 +593,7 @@ def fill_titles(cands):
 def review(cands):
     """独立复核两次（第二次倒序，减少顺序带来的偏向），返回 {id: {votes, reason, dup}}"""
     res = {c["id"]: {"votes": 0, "reason": "", "dup": ""} for c in cands}
+    titles = {c["id"]: c["title"] for c in cands}
     for part in review_chunks(cands):
         with ThreadPoolExecutor(2) as ex:
             rounds = list(ex.map(lambda cs: _ask(review_prompt(cs)), (part, part[::-1])))
@@ -594,7 +607,7 @@ def review(cands):
                 if r.get("keep") is True:
                     v["votes"] += 1
                 else:
-                    v["reason"] = v["reason"] or redact(str(r.get("reject_reason") or ""))[:200]
+                    v["reason"] = v["reason"] or no_ids(redact(str(r.get("reject_reason") or "")), titles)[:200]
                     v["dup"] = v["dup"] or str(r.get("dup_of") or "")
     return res
 
