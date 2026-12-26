@@ -904,6 +904,9 @@ pre.code {
       <button class="nav-item" data-view="release" title="构建与出包">
         <span class="nav-ico">▸</span><span class="nav-lbl">构建与出包</span><span class="nav-badge" id="nb-release">0</span>
       </button>
+      <button class="nav-item" data-view="gm-review" title="资源审核（GM 正式服）">
+        <span class="nav-ico">✓</span><span class="nav-lbl">资源审核</span><span class="nav-badge" id="nb-gm-review" hidden>0</span>
+      </button>
       <button class="nav-item" data-view="system" title="状态与用量">
         <span class="nav-ico">◎</span><span class="nav-lbl">状态与用量</span><span class="nav-badge" id="nb-system">OK</span>
       </button>
@@ -941,6 +944,7 @@ pre.code {
     <main class="content">
       <!-- 1. OVERVIEW (Single Unified Inbox, ZERO Duplication) -->
       <section class="view active" id="view-overview">
+        <div id="gmOverviewBar" hidden></div>
         <div class="panel" id="decidePanel">
           <div class="panel-hd">
             <h2>待你处理 <span class="tag red" id="decideCount" hidden>0</span></h2>
@@ -1098,6 +1102,9 @@ pre.code {
       <!-- 收藏（渲染与交互在 favorites.js） -->
       <section class="view" id="view-favorites"></section>
 
+      <!-- GM 正式服资源审核（渲染与交互在 gm-review.js） -->
+      <section class="view" id="view-gm-review"></section>
+
       <!-- 4. DAILY DIGEST, REMINDERS, CALENDAR & MINUTES -->
       <section class="view" id="view-daily">
         <div class="grid-2">
@@ -1213,6 +1220,7 @@ const VIEW_TITLES = {
   daily: "日程与日报",
   favorites: "智能收藏",
   release: "构建与出包",
+  "gm-review": "资源审核 · GM 正式服",
   system: "状态与用量",
 };
 const STATUS_LABEL = {
@@ -1291,6 +1299,7 @@ function switchView(v) {
   if (v === "release") fillPfProjects();
   document.body.dataset.view = v;
   if (v === "favorites" && window.loadFavorites) loadFavorites();
+  if (v === "gm-review" && window.loadGmReview) loadGmReview(false);
 }
 $$(".nav-item[data-view]").forEach(b => b.onclick = () => switchView(b.dataset.view));
 $$("#relSeg button").forEach(b => b.onclick = () => {
@@ -1349,6 +1358,7 @@ function renderAll() {
   renderDailyPanels();
   if (CUR_VIEW === "system") renderHealthPanels();
   if (window.syncFavorites) syncFavorites();
+  if (window.syncGmReview) syncGmReview();
 }
 
 function renderHealthChrome() {
@@ -1517,6 +1527,7 @@ function setProj(p) {
   }
   if (CUR_VIEW === "system") loadMetrics();
   if (CUR_VIEW === "daily") loadDigest();
+  if (CUR_VIEW === "gm-review" && window.syncGmReview) syncGmReview();
 }
 
 function buildDecideItems() {
@@ -3811,5 +3822,6 @@ setInterval(loadData, 15000);
 </script>
 <script src="/csm-shell.js"></script>
 <script src="/favorites.js"></script>
+<script src="/gm-review.js"></script>
 </body>
 </html>

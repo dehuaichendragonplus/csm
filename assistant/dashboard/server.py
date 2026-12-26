@@ -11,6 +11,7 @@
 只依赖 Python 3 标准库。
 """
 import glob
+import html as _html
 import json
 import os
 import re
@@ -50,6 +51,8 @@ import resrelay
 import jenkins
 import worktime
 import favorites
+import gm_mcp
+import gm_review
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -1139,10 +1142,56 @@ class Handler(BaseHTTPRequestHandler):
                 "ignored_paths": load_ignored_paths(),
             }
 
+    def _gm_redirect_uri(self):
+        try:
+            port = self.server.server_address[1]
+        except Exception:
+            port = int(os.environ.get("CSM_ASSISTANT_PORT") or CFG.get("port") or 8787)
+        return f"http://127.0.0.1:{port}/api/gm/oauth/callback"
+
+    def _gm_error(self, ex):
+        if isinstance(ex, gm_mcp.GmAuthError):
+            return self.send(401, json.dumps({"ok": False, "code": "auth_required", "msg": str(ex), "error": str(ex)}, ensure_ascii=False))
+        if isinstance(ex, ValueError):
+            return self.send(400, json.dumps({"ok": False, "code": "invalid_param", "msg": str(ex), "error": str(ex)}, ensure_ascii=False))
+        return self.send(502, json.dumps({"ok": False, "code": getattr(ex, "code", "gm_error"), "msg": str(ex), "error": str(ex)}, ensure_ascii=False))
+
+    def _gm_callback_html(self, ok, message):
+        color = "#10b981" if ok else "#f87171"
+        title = "GM 正式服授权成功" if ok else "GM 正式服授权失败"
+        body_msg = _html.escape(str(message or ""))
+        auto_close = "<script>setTimeout(()=>window.close(),1800)</script>" if ok else ""
+        return (
+            "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
+            f"<title>{title}</title>"
+            "<style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#0b1017;color:#e5e7eb;"
+            "display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px;}"
+            ".card{background:#121a24;border:1px solid rgba(255,255,255,.12);border-radius:12px;padding:24px 28px;max-width:460px;}"
+            f"h1{{margin:0 0 10px;font-size:18px;color:{color};}}p{{margin:0;color:#cbd5e1;font-size:13px;line-height:1.6;}}</style>"
+            f"</head><body><div class='card'><h1>{title}</h1><p>{body_msg}</p>"
+            f"<p style='margin-top:12px;color:#94a3b8'>可以关闭此页面，返回 CSM「资源审核」。</p></div>{auto_close}</body></html>"
+        )
+
     def do_GET(self):
+        parsed_req = urllib.parse.urlparse(self.path)
+        path_only = parsed_req.path
+        if path_only == "/api/gm/oauth/callback":
+            if not _host_ok(self):
+                return
+            qs = urllib.parse.parse_qs(parsed_req.query)
+            err = (qs.get("error_description") or qs.get("error") or [""])[0].strip()
+            if err:
+                return self.send(400, self._gm_callback_html(False, f"SSO 返回错误：{err}"), "text/html; charset=utf-8")
+            code = (qs.get("code") or [""])[0].strip()
+            state = (qs.get("state") or [""])[0].strip()
+            try:
+                gm_mcp.finish_oauth(code, state)
+                gm_review.trigger_refresh(force_apps=True)
+                return self.send(200, self._gm_callback_html(True, "已完成 GM 正式服（gm-prod）授权，正在同步你的项目和待审核资源。"), "text/html; charset=utf-8")
+            except Exception as ex:
+                return self.send(400, self._gm_callback_html(False, str(ex)), "text/html; charset=utf-8")
         if not self._origin_ok():
             return
-        path_only = urllib.parse.urlparse(self.path).path
         if path_only == "/api/env/status":
             prof = identity.load_profile(PROFILE)
             return self.send(200, json.dumps({
@@ -1156,6 +1205,7 @@ class Handler(BaseHTTPRequestHandler):
                 "jira_configured": bool(jira_token()),
                 "jira_base": CFG.get("jira_base") or "",
                 "jenkins": jenkins.probe_permissions(),
+                "gm_prod": gm_mcp.auth_status(),
                 "data_dir": DATA_DIR,
             }, ensure_ascii=False))
         if path_only == "/api/promise/detail":
@@ -1176,6 +1226,69 @@ class Handler(BaseHTTPRequestHandler):
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             res = worktime.detail((qs.get("id") or [""])[0])
             return self.send(200 if res else 404, json.dumps(res or {"msg": "找不到这张表单"}, ensure_ascii=False))
+        if path_only == "/gm-review.js":
+            with open(os.path.join(HERE, "gm-review.js"), "rb") as f:
+                return self.send(200, f.read(), "application/javascript; charset=utf-8")
+        if path_only == "/api/gm/status":
+            return self.send(200, json.dumps(gm_review.summary(), ensure_ascii=False))
+        if path_only == "/api/gm/apps":
+            qs = urllib.parse.parse_qs(parsed_req.query)
+            force = qs.get("refresh") == ["1"]
+            try:
+                apps = gm_review.list_apps(force_refresh=force)
+                sm = gm_review.summary()
+                return self.send(200, json.dumps({
+                    "ok": True,
+                    "env": "prod",
+                    "apps": apps,
+                    "hidden_apps_count": sm.get("hidden_apps_count", 0),
+                }, ensure_ascii=False))
+            except Exception as ex:
+                return self._gm_error(ex)
+        if path_only == "/api/gm/publishes":
+            qs = urllib.parse.parse_qs(parsed_req.query)
+            try:
+                res = gm_review.query_publishes(
+                    app=(qs.get("app") or [""])[0],
+                    project=(qs.get("project") or [""])[0],
+                    platform=(qs.get("platform") or [""])[0],
+                    status=(qs.get("status") or [None])[0],
+                    code_num=(qs.get("code_num") or [None])[0],
+                    applicant=(qs.get("applicant") or [""])[0],
+                    approver=(qs.get("approver") or [""])[0],
+                    page=(qs.get("page") or [1])[0],
+                    limit=(qs.get("limit") or [20])[0],
+                )
+                return self.send(200, json.dumps(res, ensure_ascii=False))
+            except Exception as ex:
+                return self._gm_error(ex)
+        if path_only == "/api/gm/publish":
+            qs = urllib.parse.parse_qs(parsed_req.query)
+            app_slug = (qs.get("app") or [""])[0].strip()
+            pub_id = (qs.get("id") or [""])[0].strip()
+            force = qs.get("refresh") == ["1"]
+            try:
+                res = gm_review.get_publish_detail(app_slug, pub_id, force=force)
+                return self.send(200, json.dumps(res, ensure_ascii=False))
+            except Exception as ex:
+                return self._gm_error(ex)
+        if path_only == "/api/gm/publish/progress":
+            qs = urllib.parse.parse_qs(parsed_req.query)
+            app_slug = (qs.get("app") or [""])[0].strip()
+            pub_id = (qs.get("id") or [""])[0].strip()
+            try:
+                prog = gm_review.check_progress(app_slug, pub_id)
+                return self.send(200, json.dumps({"ok": True, "env": "prod", "app": app_slug, "id": pub_id, "progress": prog}, ensure_ascii=False))
+            except Exception as ex:
+                return self._gm_error(ex)
+        if path_only == "/api/gm/audit":
+            qs = urllib.parse.parse_qs(parsed_req.query)
+            lim = (qs.get("limit") or [50])[0]
+            try:
+                lim_i = int(lim)
+            except ValueError:
+                lim_i = 50
+            return self.send(200, json.dumps({"ok": True, "env": "prod", "items": gm_review.list_audit(lim_i)}, ensure_ascii=False))
         if path_only == "/favorites.js":
             with open(os.path.join(HERE, "favorites.js"), "rb") as f:
                 return self.send(200, f.read(), "application/javascript; charset=utf-8")
@@ -1375,6 +1488,7 @@ class Handler(BaseHTTPRequestHandler):
                 payload["media_cache"] = media.cache_stats()
                 payload["jenkins"] = jk_perm
                 payload["identity"] = prof_snap
+                payload["gm_review"] = gm_review.summary()
                 return self.send(200, json.dumps(payload, ensure_ascii=False))
         self.send(404, '{"error":"not found"}')
 
@@ -1398,6 +1512,8 @@ class Handler(BaseHTTPRequestHandler):
                     cur["name"] = new_name
                 if "jira" in body:
                     cur["jira"] = str(body.get("jira") or "").strip()
+                if "gm_app" in body:
+                    cur["gm_app"] = str(body.get("gm_app") or "").strip()
                 if "aliases" in body and isinstance(body.get("aliases"), list):
                     cur["aliases"] = [str(a).strip() for a in body["aliases"] if str(a).strip()]
                 if "enabled" in body:
@@ -1439,6 +1555,52 @@ class Handler(BaseHTTPRequestHandler):
                 refine.learn(force=True)
                 return self.send(200, json.dumps({"ok": True, **learning.payload()}, ensure_ascii=False))
             return self.send(400, '{"ok":false,"msg":"未知操作"}')
+        if path_only == "/api/gm/oauth/start":
+            try:
+                res = gm_mcp.start_oauth(self._gm_redirect_uri())
+                return self.send(200, json.dumps(res, ensure_ascii=False))
+            except Exception as ex:
+                return self._gm_error(ex)
+        if path_only == "/api/gm/oauth/logout":
+            gm_mcp.clear_auth()
+            gm_review.clear_cache()
+            return self.send(200, json.dumps({"ok": True, **gm_review.summary()}, ensure_ascii=False))
+        if path_only == "/api/gm/apps/map":
+            project_name = str(body.get("project") or "").strip()
+            gm_app = str(body.get("gm_app") or "").strip()
+            if not project_name:
+                return self.send(400, json.dumps({"ok": False, "msg": "project 不能为空"}, ensure_ascii=False))
+            with cfg_lock:
+                projs = CFG.setdefault("projects", [])
+                target = next((p for p in projs if p.get("name") == project_name), None)
+                if not target:
+                    return self.send(404, json.dumps({"ok": False, "msg": "项目不存在"}, ensure_ascii=False))
+                if gm_app:
+                    for p in projs:
+                        if p is not target and str(p.get("gm_app") or "").strip().lower() == gm_app.lower():
+                            p["gm_app"] = ""
+                target["gm_app"] = gm_app
+                save_projects_cfg()
+            return self.send(200, json.dumps({"ok": True, "apps": gm_review.list_apps(force_refresh=False)}, ensure_ascii=False))
+        if path_only == "/api/gm/refresh":
+            return self.send(200, json.dumps(gm_review.trigger_refresh(force_apps=bool(body.get("force_apps"))), ensure_ascii=False))
+        if path_only == "/api/gm/publish/preview":
+            try:
+                res = gm_review.preview_action(
+                    body.get("app") or "",
+                    body.get("id") or "",
+                    body.get("action") or "",
+                    remark=body.get("remark") or "",
+                )
+                return self.send(200, json.dumps(res, ensure_ascii=False))
+            except Exception as ex:
+                return self._gm_error(ex)
+        if path_only == "/api/gm/publish/apply":
+            try:
+                res = gm_review.apply_plan(body.get("plan_id") or "", confirm=bool(body.get("confirm") is True))
+                return self.send(200 if res.get("ok") else 400, json.dumps(res, ensure_ascii=False))
+            except Exception as ex:
+                return self._gm_error(ex)
         if path_only == "/api/favorites":
             ok, msg = favorites.act(body)
             return self.send(200 if ok else 400, json.dumps({"ok": ok, "msg": msg}, ensure_ascii=False))
@@ -2686,6 +2848,8 @@ def main():
     favorites.init(me_name=lambda: "" if me_name() == "我" else me_name(), profile=refine.profile_text, confirmed=refine.workprofile.confirmed,
                    my_projects=my_projects, projects_in=projects_in, aliases=refine.ALIASES, config=lambda: refine._cfg,
                    ledger=autorun.ledger, add_reminder=extras.add_reminder)
+    gm_review.init(projects_fn=lambda: list(CFG.get("projects") or []), notify_fn=agent.notify)
+    threading.Thread(target=gm_review.loop, daemon=True).start()
     port = int(os.environ.get("CSM_ASSISTANT_PORT") or CFG.get("port") or 8787)
     try:
         os.makedirs(os.path.join(DATA_DIR, "logs"), exist_ok=True)

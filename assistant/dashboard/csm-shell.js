@@ -48,6 +48,7 @@
     jira: { title: 'Jira 账号', desc: '连接 Jira 后可自动同步与跟进分配给你的个人工单。', btn: '去连接 Jira' },
     jenkins: { title: 'Jenkins 个人账号', desc: '当前为只读构建信息模式，如需查看完整日志或触发构建，请配置个人 API Token。', btn: '去授权 Jenkins' },
     claude: { title: 'Claude AI (claude CLI)', desc: '需要登录 Claude AI 才能启用 AI 任务分析与项目智能归类。', btn: '去授权 Claude AI' },
+    gm_prod: { title: 'GM 正式服 (gm-prod)', desc: '授权后可按项目查看与审核 GM 正式服的动态资源发布申请。', btn: '去授权 GM 正式服' },
     profile: { title: '工作画像', desc: 'AI 研判未开启：先授权 Claude 并确认你的工作画像，助手才会按你的职责自动把消息分给你。', btn: '去完成首次引导' }
   };
 
@@ -390,6 +391,7 @@
     const cli = (hostSt && hostSt.cli) || (st && st.cli) || {};
     const dwsAuth = (st && st.dws_auth) || {};
     const jk = (st && st.jenkins) || { mode: 'readonly', reason: '未配置凭证' };
+    const gmProd = (st && st.gm_prod) || {};
     const claudeAuth = (hostSt && hostSt.claudeAuth) || { loggedIn: false };
     const claudeExpire = claudeAuth.loginExpiresAt ? String(claudeAuth.loginExpiresAt).slice(0, 10) : '';
     const jiraBase = (st && st.jira_base) || 'https://jira.dragonplus.vip';
@@ -463,6 +465,18 @@
           ${claudeAuth.loggedIn ? '<button class="csm-btn danger" id="csm-claude-logout">清除授权</button>' : ''}
         </div>
         <div class="csm-log" id="csm-claude-log" style="display:none;margin-top:8px"></div>
+      </div>
+      <div class="csm-card" id="csm-card-gm-prod">
+        <div class="csm-row">
+          <strong>5. GM 正式服（gm-prod，资源审核，可选）</strong>
+          <span class="csm-badge ${gmProd.auth_ok ? 'ok' : gmProd.needs_reauth ? 'warn' : ''}">${gmProd.auth_ok ? '已授权' : gmProd.needs_reauth ? '待重新授权' : '未授权'}</span>
+        </div>
+        <div class="csm-muted" style="margin-top:6px">通过独立 OAuth 2.0 (PKCE) 直连 <code>${esc(gmProd.mcp_url || 'https://gm-mcp.dragonplus.top/mcp')}</code>，凭证仅保存在本机（权限 0600）。仅 <code>super / dev / qa</code> 角色可使用动态资源发布审核。</div>
+        <div class="csm-row" style="margin-top:10px;justify-content:flex-start">
+          <button class="csm-btn primary" id="csm-gm-login">${gmProd.auth_ok ? '重新 SSO 授权' : 'SSO 登录授权 GM 正式服'}</button>
+          ${gmProd.auth_ok || gmProd.has_token ? '<button class="csm-btn danger" id="csm-gm-logout">退出授权</button>' : ''}
+        </div>
+        <div class="csm-muted" id="csm-gm-msg" style="margin-top:6px">${gmProd.last_error ? esc(gmProd.last_error) : ''}</div>
       </div>`;
 
     const logEl = bd.querySelector('#csm-dws-log');
@@ -624,6 +638,48 @@
         if (!confirm('确定清除 CSM 保存的 Jenkins 凭证？')) return;
         jkClrBtn.disabled = true;
         if (bridge && bridge.clearJenkins) await bridge.clearJenkins();
+        clearDwsLogSub();
+        await renderSetup(bd);
+      };
+    }
+
+    const gmLoginBtn = bd.querySelector('#csm-gm-login');
+    if (gmLoginBtn) {
+      gmLoginBtn.onclick = async () => {
+        const msg = bd.querySelector('#csm-gm-msg');
+        gmLoginBtn.disabled = true;
+        if (msg) msg.textContent = '正在发起 SSO 授权…';
+        try {
+          const r = await api('/api/gm/oauth/start', { method: 'POST', body: {} });
+          if (r && r.auth_url) {
+            window.open(r.auth_url, '_blank', 'noopener');
+            if (msg) msg.innerHTML = `已在浏览器打开登录页；若未弹出请点 <a href="${esc(safeHttpUrl(r.auth_url))}" target="_blank" rel="noopener">这里授权 ↗</a>`;
+            const started = Date.now();
+            const timer = setInterval(async () => {
+              if (!bd.isConnected || Date.now() - started > 180000) { clearInterval(timer); return; }
+              try {
+                const gs = await api('/api/gm/status');
+                if (gs && gs.auth_ok) {
+                  clearInterval(timer);
+                  clearDwsLogSub();
+                  await renderSetup(bd);
+                }
+              } catch (_) {}
+            }, 2500);
+          }
+        } catch (e) {
+          if (msg) msg.textContent = `❌ ${e.message || '发起授权失败'}`;
+        } finally {
+          gmLoginBtn.disabled = false;
+        }
+      };
+    }
+    const gmLogoutBtn = bd.querySelector('#csm-gm-logout');
+    if (gmLogoutBtn) {
+      gmLogoutBtn.onclick = async () => {
+        if (!confirm('确定退出 GM 正式服授权？（将停止待审核提醒轮询）')) return;
+        gmLogoutBtn.disabled = true;
+        await api('/api/gm/oauth/logout', { method: 'POST', body: {} }).catch(() => {});
         clearDwsLogSub();
         await renderSetup(bd);
       };
