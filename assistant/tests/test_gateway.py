@@ -1,0 +1,683 @@
+"""assistant/gateway 独立性与核心行为单元测试（纯本地，无线上调用）。"""
+import ast
+import base64
+import hashlib
+import hmac
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.parse
+
+ASSISTANT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ASSISTANT_DIR not in sys.path:
+    sys.path.insert(0, ASSISTANT_DIR)
+
+from gateway import (  # noqa: E402
+    GatewayMessage,
+    GatewayService,
+    OutboundResult,
+    WebhookOutbound,
+    config as cfg_mod,
+    formatter,
+    router,
+)
+from gateway import __main__ as gw_main  # noqa: E402
+from gateway.executor import ExecutionResult, parse_structured_tail  # noqa: E402
+from gateway.transport import (  # noqa: E402
+    build_signed_webhook_url,
+    parse_dws_messages,
+    parse_timestamp,
+)
+
+
+class FakeInbound:
+    def __init__(self, batches=None):
+        self.batches = list(batches or [])
+        self.idx = 0
+
+    def fetch(self):
+        if self.idx < len(self.batches):
+            item = self.batches[self.idx]
+            self.idx += 1
+            return item
+        return True, [], ""
+
+
+class FakeOutbound:
+    def __init__(self):
+        self.sent = []
+        self._lock = threading.Lock()
+
+    def send(self, title, markdown, *, reply_to=""):
+        with self._lock:
+            mid = f"out_{len(self.sent) + 1}"
+            self.sent.append({"title": title, "markdown": markdown, "reply_to": reply_to, "mid": mid})
+        return OutboundResult(ok=True, sent_count=1, message_ids=[mid])
+
+
+class FakeExecutor:
+    def __init__(self, results=None):
+        self.results = list(results or [])
+        self.calls = []
+        self.cancelled = []
+        self._lock = threading.Lock()
+
+    def available(self):
+        return True, "/fake/claude"
+
+    def cancel(self, task_id):
+        self.cancelled.append(task_id)
+        return True
+
+    def run(self, prompt, **kwargs):
+        with self._lock:
+            self.calls.append({"prompt": prompt, **kwargs})
+            if self.results:
+                return self.results.pop(0)
+        return ExecutionResult(ok=True, text="收到回复", session_id="sess_default", duration_sec=0.2, cost_usd=0.001)
+
+
+class DecouplingTests(unittest.TestCase):
+    def test_gateway_has_no_csm_or_dashboard_imports(self):
+        gw_dir = os.path.join(ASSISTANT_DIR, "gateway")
+        forbidden = {
+            "server",
+            "autorun",
+            "agent",
+            "platform_compat",
+            "cardapprove",
+            "reply",
+            "favorites",
+            "gm_review",
+            "gm_mcp",
+            "discovery",
+            "identity",
+        }
+        for fname in os.listdir(gw_dir):
+            if not fname.endswith(".py"):
+                continue
+            path = os.path.join(gw_dir, fname)
+            with open(path, encoding="utf-8") as f:
+                tree = ast.parse(f.read(), filename=path)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        top = alias.name.split(".")[0]
+                        self.assertNotIn(top, forbidden, f"{fname} 不应依赖 {alias.name}")
+                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                    top = node.module.split(".")[0]
+                    self.assertNotIn(top, forbidden, f"{fname} 不应依赖 {node.module}")
+
+
+class ConfigAndMaskingTests(unittest.TestCase):
+    def test_secret_preserve_and_masking(self):
+        cur = cfg_mod.normalize_config(
+            {
+                "group_id": "cid123",
+                "webhook_url": "https://oapi.dingtalk.com/robot/send?access_token=abcdef1234567890",
+                "webhook_secret": "SEC1234567890abcdef",
+            }
+        )
+        # 留空默认保留旧密钥和已绑定群
+        updated = cfg_mod.merge_config_patch(
+            cur,
+            {"poll_interval_sec": 6, "webhook_url": "", "webhook_secret": "", "group_id": "", "group_name": ""},
+        )
+        self.assertEqual(updated["poll_interval_sec"], 6)
+        self.assertEqual(updated["group_id"], "cid123")
+        self.assertEqual(updated["webhook_url"], cur["webhook_url"])
+        self.assertEqual(updated["webhook_secret"], cur["webhook_secret"])
+
+        pub = cfg_mod.public_config(updated)
+        self.assertNotIn("webhook_url", pub)
+        self.assertNotIn("webhook_secret", pub)
+        self.assertTrue(pub["has_webhook_url"])
+        self.assertTrue(pub["has_webhook_secret"])
+        self.assertNotIn("abcdef1234567890", pub["webhook_url_masked"])
+        self.assertNotIn("SEC1234567890abcdef", pub["webhook_secret_masked"])
+
+        # 显式清除
+        cleared = cfg_mod.merge_config_patch(updated, {"clear_webhook_secret": True})
+        self.assertEqual(cleared["webhook_secret"], "")
+
+    def test_effort_config_normalization_and_status(self):
+        cfg = cfg_mod.normalize_config({"default_model": "opus", "default_effort": "high", "task_effort": "invalid", "permission_mode": "auto"})
+        self.assertEqual(cfg["default_effort"], "high")
+        self.assertEqual(cfg["task_effort"], "high")
+        self.assertEqual(cfg["permission_mode"], "auto")
+        st = router.format_status(running=False, cfg=cfg, active_session=None, tasks=[])
+        self.assertIn("思考度：`high`", st)
+        self.assertIn("自动模式", st)
+        cfg_bad = cfg_mod.normalize_config({"permission_mode": "bogus"})
+        self.assertEqual(cfg_bad["permission_mode"], "acceptEdits")
+
+
+class FormatterAndWebhookTests(unittest.TestCase):
+    def test_split_markdown_preserves_code_fences_and_keyword(self):
+        code_lines = "\n".join(f"print({i})" for i in range(120))
+        md = f"说明开头\n```python\n{code_lines}\n```\n结尾"
+        chunks = formatter.split_markdown(md, max_bytes=450, keyword="Claude")
+        self.assertGreater(len(chunks), 1)
+        for ch in chunks:
+            self.assertIn("Claude", ch)
+            # 每片代码块围栏成对闭合
+            self.assertEqual(ch.count("```") % 2, 0, f"代码块未闭合: {ch}")
+
+    def test_rate_limiter_throttles_when_full(self):
+        now = [0.0]
+        sleeps = []
+
+        def fake_clock():
+            return now[0]
+
+        def fake_sleep(dt):
+            sleeps.append(dt)
+            now[0] += dt
+
+        limiter = formatter.RateLimiter(2, clock=fake_clock, sleep=fake_sleep)
+        limiter.acquire()
+        limiter.acquire()
+        limiter.acquire()
+        self.assertEqual(len(sleeps), 1)
+        self.assertGreaterEqual(sleeps[0], 59.0)
+
+    def test_signed_webhook_url_matches_hmac_sha256(self):
+        ts_ms = 1700000000000
+        secret = "SECtestsecret"
+        url = build_signed_webhook_url("my_token_123", secret, timestamp_ms=ts_ms)
+        parsed = urllib.parse.urlsplit(url)
+        qs = urllib.parse.parse_qs(parsed.query)
+        self.assertEqual(qs["access_token"], ["my_token_123"])
+        self.assertEqual(qs["timestamp"], [str(ts_ms)])
+        expected = base64.b64encode(
+            hmac.new(secret.encode("utf-8"), f"{ts_ms}\n{secret}".encode("utf-8"), hashlib.sha256).digest()
+        ).decode("ascii")
+        self.assertEqual(qs["sign"], [expected])
+
+    def test_webhook_outbound_posts_markdown_and_keyword(self):
+        captured = []
+
+        def fake_post(url, body_bytes):
+            captured.append((url, json.loads(body_bytes.decode("utf-8"))))
+            return 200, json.dumps({"errcode": 0, "errmsg": "ok"})
+
+        ob = WebhookOutbound(
+            "tok123",
+            secret="SECabc",
+            keyword="助手",
+            http_post=fake_post,
+            limiter=formatter.RateLimiter(20),
+        )
+        res = ob.send("完成", "任务处理好了")
+        self.assertTrue(res.ok)
+        self.assertEqual(res.sent_count, 1)
+        self.assertIn("助手", captured[0][1]["markdown"]["text"])
+        self.assertIn("助手", captured[0][1]["markdown"]["title"])
+
+    def test_webhook_outbound_mentions_user_when_enabled(self):
+        captured = []
+
+        def fake_post(url, body_bytes):
+            captured.append(json.loads(body_bytes.decode("utf-8")))
+            return 200, json.dumps({"errcode": 0, "errmsg": "ok"})
+
+        ob = WebhookOutbound(
+            "tok123",
+            keyword="Claude",
+            at_user_ids=["26370134"],
+            http_post=fake_post,
+            limiter=formatter.RateLimiter(20),
+        )
+        res = ob.send("完成", "处理完成", mention=True)
+        self.assertTrue(res.ok)
+        self.assertEqual(captured[0]["at"]["atUserIds"], ["26370134"])
+        self.assertIn("@26370134", captured[0]["markdown"]["text"])
+
+
+class TransportAndRouterTests(unittest.TestCase):
+    def test_parse_dws_messages_and_timestamps(self):
+        ts, s = parse_timestamp(1700000000000)
+        self.assertAlmostEqual(ts, 1700000000.0, places=1)
+        self.assertTrue(s)
+
+        payload = {
+            "messages": [
+                {
+                    "messageId": "m2",
+                    "senderId": "u1",
+                    "sender": "张三",
+                    "text": "追问 #gw-a1b2",
+                    "createTime": "2026-12-26 12:05:00",
+                    "quotedMessage": {"messageId": "m0", "text": "[#gw-a1b2] 上一轮结果"},
+                },
+                {
+                    "messageId": "m1",
+                    "senderId": "u1",
+                    "sender": "张三",
+                    "text": "你好",
+                    "createTime": "2026-12-26 12:00:00",
+                },
+            ]
+        }
+        msgs = parse_dws_messages(payload, default_group_id="cid1")
+        self.assertEqual([m.message_id for m in msgs], ["m1", "m2"])
+        self.assertEqual(msgs[1].quoted_message_id, "m0")
+        self.assertEqual(router.extract_ref_tag(msgs[1].quoted_text), "gw-a1b2")
+
+    def test_command_parsing_and_prefix(self):
+        self.assertEqual(router.parse_command("/task 修 bug").name, "task")
+        self.assertEqual(router.parse_command("/task 修 bug").arg, "修 bug")
+        self.assertEqual(router.parse_command("/reset").name, "new")
+        self.assertEqual(router.parse_command("/clear").name, "clear")
+        self.assertEqual(router.parse_command("/effort high").name, "effort")
+        self.assertEqual(router.parse_command("/effort high").arg, "high")
+        self.assertIsNone(router.parse_command("普通聊天"))
+        self.assertTrue(router.is_claude_slash_command("/compact"))
+        self.assertTrue(router.is_claude_slash_command("/review src/"))
+        self.assertTrue(router.is_claude_slash_command("/plugin:skill arg"))
+        self.assertFalse(router.is_claude_slash_command("/Volumes/Work/MyProject"))
+        self.assertEqual(router.strip_prefix("@ai /status", "@ai"), (True, "/status"))
+        self.assertEqual(router.strip_prefix("随便聊聊", "@ai"), (False, "随便聊聊"))
+
+    def test_parse_structured_tail(self):
+        text = '分析完毕。\n```json\n{"status":"need_info","summary":"需确认分支","questions":["合到哪个分支？"]}\n```'
+        parsed = parse_structured_tail(text)
+        self.assertEqual(parsed["status"], "need_info")
+        self.assertEqual(parsed["questions"], ["合到哪个分支？"])
+
+    def test_media_extract_strip_and_safe_resolve(self):
+        from gateway import media as gw_media
+
+        raw = {
+            "messageType": "image",
+            "resourceRefs": [
+                {"resourceId": "$orig_id", "resourceIdType": "mediaId"},
+                {"resourceId": "@thumb_id", "resourceIdType": "mediaId", "contentType": "image"},
+            ],
+        }
+        refs = gw_media.extract_images("[图片消息](mediaId=$orig_id)", raw)
+        self.assertEqual(len(refs), 1)
+        self.assertEqual(refs[0]["media_id"], "$orig_id")
+        self.assertEqual(gw_media.strip_media_hints("看下 [图片消息](mediaId=$abc123)"), "看下 [图片]")
+        with tempfile.TemporaryDirectory() as tmp:
+            fp, _ = gw_media.resolve_cached_file(tmp, "../../etc/passwd")
+            self.assertIsNone(fp)
+            cdir = gw_media.cache_dir(tmp)
+            os.makedirs(cdir, exist_ok=True)
+            name = "0123456789abcdef0123.png"
+            with open(os.path.join(cdir, name), "wb") as f:
+                f.write(b"\x89PNG\r\n\x1a\n")
+            fp2, ctype = gw_media.resolve_cached_file(tmp, name)
+            self.assertTrue(fp2 and fp2.endswith(name))
+            self.assertEqual(ctype, "image/png")
+
+
+class GatewayServiceTests(unittest.TestCase):
+    def _make_service(self, tmp, batches, executor=None, cfg_patch=None):
+        inbound = FakeInbound(batches)
+        outbound = FakeOutbound()
+        ex = executor or FakeExecutor()
+        svc = GatewayService(
+            tmp,
+            inbound=inbound,
+            outbound=outbound,
+            executor=ex,
+            owner_loader=lambda _bin: {"user_id": "owner_1", "user_name": "主人"},
+        )
+        base = {
+            "group_id": "cid_gw",
+            "group_name": "Claude 助手群",
+            "sender_mode": "webhook",
+            "bot_name": "ClaudeBot",
+            "allow_self": True,
+        }
+        if cfg_patch:
+            base.update(cfg_patch)
+        svc.update_config(base)
+        return svc, outbound, ex
+
+    def _wait_until(self, pred, timeout=3.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if pred():
+                return True
+            time.sleep(0.02)
+        return pred()
+
+    def test_first_poll_seeds_cursor_without_replaying_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old_msg = GatewayMessage("m_old", "cid_gw", "owner_1", "主人", "历史消息", 100.0, "2026-12-26 10:00:00")
+            new_msg = GatewayMessage("m_new", "cid_gw", "owner_1", "主人", "你好 Claude", 200.0, "2026-12-26 12:00:00")
+            svc, ob, ex = self._make_service(tmp, [(True, [old_msg], ""), (True, [old_msg, new_msg], "")])
+
+            svc.poll_once()
+            self.assertEqual(len(ex.calls), 0)
+            self.assertTrue(svc.store.initialized)
+
+            svc.poll_once()
+            self.assertTrue(self._wait_until(lambda: len(ob.sent) == 1))
+            self.assertEqual(len(ex.calls), 1)
+            self.assertIn("你好 Claude", ex.calls[0]["prompt"])
+            self.assertEqual(ex.calls[0]["tool_mode"], "edit")
+
+    def test_filters_unauthorized_bot_and_own_sent_echo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            echo_text = "这是助手刚发的回复"
+            m_other = GatewayMessage("m1", "cid_gw", "stranger", "陌生人", "rm -rf", 201.0)
+            m_bot = GatewayMessage("m2", "cid_gw", "bot", "ClaudeBot", "机器人的话", 202.0)
+            m_echo = GatewayMessage("m3", "cid_gw", "owner_1", "主人", echo_text, 203.0)
+            svc, ob, ex = self._make_service(tmp, [(True, [], ""), (True, [m_other, m_bot, m_echo], "")])
+
+            svc.poll_once()
+            svc.store.record_sent(text=echo_text)
+            svc.poll_once()
+            time.sleep(0.1)
+            self.assertEqual(len(ex.calls), 0)
+            self.assertEqual(len(ob.sent), 0)
+            hist = svc.store.recent_history(10)
+            self.assertTrue(any(h.get("event") == "ignored_unauthorized" for h in hist))
+
+    def test_task_lifecycle_and_followup_by_tag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ex = FakeExecutor(
+                [
+                    ExecutionResult(
+                        ok=True,
+                        text="需确认细节",
+                        session_id="sess_task_1",
+                        status="need_info",
+                        summary="缺少目标分支",
+                        questions=["改到 main 还是 dev？"],
+                    ),
+                    ExecutionResult(
+                        ok=True,
+                        text="已改完并验证",
+                        session_id="sess_task_1",
+                        status="done",
+                        summary="已在 dev 分支完成修改",
+                        changes=["foo.py"],
+                    ),
+                ]
+            )
+            m1 = GatewayMessage("m1", "cid_gw", "owner_1", "主人", "/task 修复登录超时", 200.0)
+            svc, ob, _ = self._make_service(tmp, [(True, [], ""), (True, [m1], "")], executor=ex)
+
+            svc.poll_once()
+            svc.poll_once()
+            self.assertTrue(self._wait_until(lambda: len(ob.sent) == 2))
+            self.assertIn("需要确认", ob.sent[1]["markdown"])
+            tid = svc.store.list_tasks(1)[0]["id"]
+
+            # 模拟群里带 #gw-xxxx 继续回复回答问题
+            m2 = GatewayMessage("m2", "cid_gw", "owner_1", "主人", f"#{tid} 改到 dev 分支", 210.0)
+            svc.handle_message(m2, f"#{tid} 改到 dev 分支")
+            self.assertTrue(self._wait_until(lambda: len(ob.sent) == 4))
+            self.assertEqual(ex.calls[1]["session_id"], "sess_task_1")
+            self.assertIn("任务完成", ob.sent[3]["markdown"])
+            self.assertEqual(svc.store.get_task(tid)["status"], "done")
+
+    def test_standalone_cli_init(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rc = gw_main.main(["--data", tmp, "--init"])
+            self.assertEqual(rc, 0)
+            self.assertTrue(os.path.isfile(os.path.join(tmp, "config.json")))
+
+    def test_token_usage_recording_and_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            from gateway.executor import extract_tokens
+
+            tok = extract_tokens(
+                {
+                    "usage": {
+                        "input_tokens": 1200,
+                        "output_tokens": 300,
+                        "cache_creation_input_tokens": 500,
+                        "cache_read_input_tokens": 4000,
+                    }
+                }
+            )
+            self.assertEqual(tok["total"], 6000)
+
+            svc, _, _ = self._make_service(tmp, [(True, [], "")])
+            svc.store.record_usage(tok, cost_usd=0.05, model="sonnet", date_str="2026-12-26")
+            svc.store.record_usage(
+                {"input": 100, "output": 50, "cache_create": 0, "cache_read": 0, "total": 150},
+                cost_usd=0.01,
+                model="opus",
+                date_str="2026-12-26",
+            )
+            u = svc.store.usage_summary(date_str="2026-12-26")
+            self.assertEqual(u["total"]["total"], 6150)
+            self.assertEqual(u["today"]["calls"], 2)
+            self.assertAlmostEqual(u["total"]["cost_usd"], 0.06, places=4)
+            self.assertIn("sonnet", u["by_model"])
+            self.assertIn("opus", u["by_model"])
+
+            # 清空当前会话重置 session 桶，但不影响 today/total
+            svc.store.clear_active_session()
+            u2 = svc.store.usage_summary(date_str="2026-12-26")
+            self.assertEqual(u2["session"]["total"], 0)
+            self.assertEqual(u2["total"]["total"], 6150)
+
+    def test_realtime_multi_message_steering_without_queuing(self):
+        class FakeLiveSession:
+            def __init__(self, on_result, on_session):
+                self.sent = []
+                self.stopped = False
+                self._on_result = on_result
+                self._on_session = on_session
+                self._on_session("live_sess_1")
+
+            def is_alive(self):
+                return not self.stopped
+
+            def matches(self, **_kwargs):
+                return not self.stopped
+
+            def send(self, prompt):
+                self.sent.append(prompt)
+                return True
+
+            def stop(self):
+                self.stopped = True
+
+        class StreamingFakeExecutor:
+            def __init__(self):
+                self.sessions = []
+
+            def available(self):
+                return True, "/fake/claude"
+
+            def cancel(self, _tid):
+                return True
+
+            def open_session(self, on_result=None, on_session=None, **_kwargs):
+                s = FakeLiveSession(on_result, on_session)
+                self.sessions.append(s)
+                return s
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ex = StreamingFakeExecutor()
+            svc, ob, _ = self._make_service(tmp, [(True, [], "")], executor=ex)
+            m1 = GatewayMessage("m1", "cid_gw", "owner_1", "主人", "开始分析项目", 200.0)
+            m2 = GatewayMessage("m2", "cid_gw", "owner_1", "主人", "补充：先看 backend 目录", 201.0)
+            svc.handle_message(m1, "开始分析项目")
+            self.assertTrue(self._wait_until(lambda: len(ex.sessions) == 1 and len(ex.sessions[0].sent) == 1))
+            # 第一条还没返回 result 时，第二条必须立刻写入同一会话 stdin，不排队等待！
+            svc.handle_message(m2, "补充：先看 backend 目录")
+            self.assertTrue(self._wait_until(lambda: len(ex.sessions[0].sent) == 2))
+            self.assertEqual(ex.sessions[0].sent[1], "补充：先看 backend 目录")
+            # 默认关闭钉钉群进度刷屏，只发最终回复
+            self.assertEqual(len(ob.sent), 0)
+
+            # 依次回调两条 result
+            ex.sessions[0]._on_result(ExecutionResult(ok=True, text="第一条完成", session_id="live_sess_1"))
+            ex.sessions[0]._on_result(ExecutionResult(ok=True, text="已按补充优先看 backend", session_id="live_sess_1"))
+            self.assertTrue(self._wait_until(lambda: svc.get_active_turn() is None))
+            self.assertTrue(any("已按补充优先看 backend" in item["markdown"] for item in ob.sent))
+
+    def test_send_from_ui_works_without_group_and_persists_messages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ex = FakeExecutor([ExecutionResult(ok=True, text="本地回复 OK", session_id="s_ui")])
+            svc = GatewayService(
+                tmp,
+                executor=ex,
+                owner_loader=lambda _bin: {"user_id": "owner_1", "user_name": "主人"},
+            )
+            res = svc.send_from_ui("你好，测试本地对话", sync_to_group=True)
+            self.assertTrue(res["ok"])
+            self.assertFalse(res["synced"])
+            self.assertTrue(self._wait_until(lambda: len(svc.store.list_messages(10)) == 2))
+            msgs = svc.store.list_messages(10)
+            self.assertEqual(msgs[0]["role"], "user")
+            self.assertEqual(msgs[0]["source"], "ui")
+            self.assertEqual(msgs[1]["role"], "assistant")
+            self.assertIn("本地回复 OK", msgs[1]["text"])
+
+            svc.store.clear_messages()
+            self.assertEqual(svc.store.list_messages(10), [])
+
+    def test_clear_and_passthrough_claude_slash_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ex = FakeExecutor([ExecutionResult(ok=True, text="上下文已压缩", session_id="s_cli")])
+            svc, ob, _ = self._make_service(tmp, [(True, [], "")], executor=ex)
+            m1 = GatewayMessage("m1", "cid_gw", "owner_1", "主人", "/compact", 200.0)
+            svc.handle_message(m1, "/compact")
+            self.assertTrue(self._wait_until(lambda: len(ex.calls) == 1))
+            self.assertEqual(ex.calls[0]["prompt"], "/compact")
+
+            svc.store.set_active_session("s_cli", tmp, "sonnet", turns=3)
+            m2 = GatewayMessage("m2", "cid_gw", "owner_1", "主人", "/clear", 201.0)
+            svc.handle_message(m2, "/clear")
+            self.assertIsNone(svc.store.get_active_session())
+            self.assertEqual(len(svc.store.list_messages(10)), 1)
+            self.assertIn("已清空", svc.store.list_messages(10)[0]["text"])
+
+            m3 = GatewayMessage("m3", "cid_gw", "owner_1", "主人", "/effort max", 202.0)
+            svc.handle_message(m3, "/effort max")
+            self.assertEqual(svc.get_config()["default_effort"], "max")
+
+    def test_tables_to_lists_skips_code_fences(self):
+        md = (
+            "说明文字\n"
+            "| 文件 | 改动 | 状态 |\n"
+            "| --- | --- | --- |\n"
+            "| server.py | 新增上传接口 | 完成 |\n"
+            "| gateway.js | 支持粘贴截图 | 完成 |\n"
+            "\n```md\n"
+            "| a | b |\n"
+            "| - | - |\n"
+            "| 1 | 2 |\n"
+            "```\n"
+        )
+        out = formatter.tables_to_lists(md)
+        self.assertIn("**server.py**", out)
+        self.assertIn("- 改动：新增上传接口", out)
+        self.assertIn("- 状态：完成", out)
+        self.assertIn("**gateway.js**", out)
+        # 代码块里的管道表格必须原样保留
+        self.assertIn("```md\n| a | b |\n| - | - |\n| 1 | 2 |\n```", out)
+
+    def test_summarize_tool_use_and_live_activity(self):
+        from gateway.executor import _summarize_tool_use
+
+        self.assertEqual(_summarize_tool_use("Read", {"file_path": "/a/b/server.py"}), "Read server.py")
+        self.assertEqual(_summarize_tool_use("Edit", {"path": "/x/gateway.js"}), "Edit gateway.js")
+        self.assertTrue(_summarize_tool_use("Bash", {"command": "python3   -m   unittest"}).startswith("Bash python3 -m unittest"))
+        self.assertEqual(_summarize_tool_use("Grep", {"pattern": "tables_to_lists"}), "Grep tables_to_lists")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, _, _ = self._make_service(tmp, [(True, [], "")])
+            with svc._state_lock:
+                svc._active_turn = {"stage": "处理中", "steps": []}
+            for i in range(8):
+                svc._handle_live_activity(f"Read file_{i}.py")
+            # 重复相邻步骤不重复追加
+            svc._handle_live_activity("Read file_7.py")
+            turn = svc.get_active_turn()
+            self.assertEqual(len(turn["steps"]), 6)
+            self.assertEqual(turn["steps"][-1], "Read file_7.py")
+            self.assertEqual(turn["stage"], "Read file_7.py")
+
+    def test_budget_warning_text_thresholds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, _, _ = self._make_service(
+                tmp,
+                [(True, [], "")],
+                cfg_patch={"cost_warn_usd": 1.0, "daily_warn_usd": 5.0, "context_warn_tokens": 100000},
+            )
+            low_res = ExecutionResult(ok=True, text="ok", cost_usd=0.2, tokens={"input": 100, "output": 50, "cache_create": 0, "cache_read": 0, "total": 150})
+            self.assertEqual(svc._budget_warning_text(low_res, svc.get_config()), "")
+
+            svc.store.record_usage({"input": 1, "output": 1, "cache_create": 0, "cache_read": 0, "total": 2}, cost_usd=6.0, model="opus")
+            high_res = ExecutionResult(
+                ok=True,
+                text="ok",
+                cost_usd=1.5,
+                tokens={"input": 80000, "output": 5000, "cache_create": 0, "cache_read": 40000, "total": 125000},
+            )
+            warn = svc._budget_warning_text(high_res, svc.get_config())
+            self.assertIn("单次消耗", warn)
+            self.assertIn("125k tok", warn)
+            self.assertIn("今日累计", warn)
+
+    def test_save_uploaded_image_validation(self):
+        from gateway import media as gw_media
+
+        # 最小合法 PNG 头（1x1 透明 PNG）
+        png_bytes = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        data_url = "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
+        with tempfile.TemporaryDirectory() as tmp:
+            ok, name, err = gw_media.save_uploaded_image(tmp, data_base64=data_url, filename="shot.png")
+            self.assertTrue(ok, err)
+            self.assertTrue(name.endswith(".png"))
+            fp, ctype = gw_media.resolve_cached_file(tmp, name)
+            self.assertTrue(fp and os.path.isfile(fp))
+            self.assertEqual(ctype, "image/png")
+
+            ok2, _, _ = gw_media.save_uploaded_image(tmp, data_base64=base64.b64encode(b"not an image").decode("ascii"))
+            self.assertFalse(ok2)
+
+            ok3, _, _ = gw_media.save_uploaded_image(tmp, data_base64="   ")
+            self.assertFalse(ok3)
+
+            too_big = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"0" * (gw_media.MAX_IMAGE_BYTES + 16)).decode("ascii")
+            ok4, _, err4 = gw_media.save_uploaded_image(tmp, data_base64=too_big)
+            self.assertFalse(ok4)
+            self.assertIn("10 MB", err4)
+
+    def test_extract_files_and_voice(self):
+        from gateway import media as gw_media
+
+        f_refs = gw_media.extract_files(
+            "看下这个 [文件] report.pdf fileId: abc_123",
+            {
+                "messageType": "file",
+                "resourceRefs": [
+                    {"resourceId": "abc_123", "resourceIdType": "fileId", "name": "report.pdf"},
+                    {"resourceId": "xyz_789", "resourceIdType": "fileId", "name": "spec.docx"},
+                ],
+            },
+        )
+        self.assertEqual([r["id"] for r in f_refs], ["abc_123", "xyz_789"])
+        self.assertEqual(f_refs[0]["label"], "report.pdf")
+
+        v_with_text = gw_media.extract_voice("[语音消息](mediaId=$v1)", {"messageType": "audio", "recognition": "帮我看下日志"})
+        self.assertEqual(v_with_text["transcript"], "帮我看下日志")
+        self.assertEqual(v_with_text["media_id"], "$v1")
+
+        v_no_text = gw_media.extract_voice("[语音消息](mediaId=$v2)", {"messageType": "voice", "resourceRefs": [{"resourceId": "$v2"}]})
+        self.assertEqual(v_no_text["transcript"], "")
+        self.assertEqual(v_no_text["media_id"], "$v2")
+
+        self.assertIsNone(gw_media.extract_voice("普通文本", {"messageType": "text"}))
+
+
+if __name__ == "__main__":
+    unittest.main()

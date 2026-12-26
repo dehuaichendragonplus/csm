@@ -907,6 +907,9 @@ pre.code {
       <button class="nav-item" data-view="gm-review" title="资源审核（GM 正式服）">
         <span class="nav-ico">✓</span><span class="nav-lbl">资源审核</span><span class="nav-badge" id="nb-gm-review" hidden>0</span>
       </button>
+      <button class="nav-item" data-view="gateway" title="独立 Claude 网关助手">
+        <span class="nav-ico">⇄</span><span class="nav-lbl">AI 网关</span><span class="nav-badge" id="nb-gateway" hidden>ON</span>
+      </button>
       <button class="nav-item" data-view="system" title="状态与用量">
         <span class="nav-ico">◎</span><span class="nav-lbl">状态与用量</span><span class="nav-badge" id="nb-system">OK</span>
       </button>
@@ -1105,6 +1108,9 @@ pre.code {
       <!-- GM 正式服资源审核（渲染与交互在 gm-review.js） -->
       <section class="view" id="view-gm-review"></section>
 
+      <!-- 独立 Claude Agent 双向网关（渲染与交互在 gateway.js） -->
+      <section class="view" id="view-gateway"></section>
+
       <!-- 4. DAILY DIGEST, REMINDERS, CALENDAR & MINUTES -->
       <section class="view" id="view-daily">
         <div class="grid-2">
@@ -1221,6 +1227,7 @@ const VIEW_TITLES = {
   favorites: "智能收藏",
   release: "构建与出包",
   "gm-review": "资源审核 · GM 正式服",
+  gateway: "AI 网关 · Claude",
   system: "状态与用量",
 };
 const STATUS_LABEL = {
@@ -1300,6 +1307,7 @@ function switchView(v) {
   document.body.dataset.view = v;
   if (v === "favorites" && window.loadFavorites) loadFavorites();
   if (v === "gm-review" && window.loadGmReview) loadGmReview(false);
+  if (v === "gateway" && window.loadGateway) loadGateway();
 }
 $$(".nav-item[data-view]").forEach(b => b.onclick = () => switchView(b.dataset.view));
 $$("#relSeg button").forEach(b => b.onclick = () => {
@@ -1359,6 +1367,7 @@ function renderAll() {
   if (CUR_VIEW === "system") renderHealthPanels();
   if (window.syncFavorites) syncFavorites();
   if (window.syncGmReview) syncGmReview();
+  if (window.syncGatewayBadge) syncGatewayBadge();
 }
 
 function renderHealthChrome() {
@@ -3823,5 +3832,6 @@ setInterval(loadData, 15000);
 <script src="/csm-shell.js"></script>
 <script src="/favorites.js"></script>
 <script src="/gm-review.js"></script>
+<script src="/gateway.js"></script>
 </body>
 </html>

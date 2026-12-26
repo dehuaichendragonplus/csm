@@ -1,0 +1,196 @@
+"""网关独立配置管理（config.json）。"""
+from __future__ import annotations
+
+import copy
+import os
+from typing import Any
+
+from . import compat
+
+
+CONFIG_FILENAME = "config.json"
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    "enabled": False,
+    "group_id": "",
+    "group_name": "",
+    "poll_interval_sec": 4,
+    "sender_mode": "webhook",  # "webhook" | "dws_user"
+    "webhook_url": "",         # 完整 Webhook URL 或纯 access_token
+    "webhook_secret": "",      # 可选：加签密钥 SEC...
+    "webhook_keyword": "",     # 可选：自定义关键词
+    "notify_at_me": True,      # Webhook 回复时 @本人 userId 增强手机端提醒
+    "notify_progress": False,  # 默认关闭：避免每发一条消息就在钉钉群多刷一条进度消息
+    "bot_name": "Claude",      # 仅用于显示与自发过滤匹配
+    "allowed_sender_ids": [],
+    "allowed_sender_names": [],
+    "allow_self": True,
+    "default_cwd": "",
+    "default_model": "sonnet",
+    "default_effort": "high",    # "" | "low" | "medium" | "high" | "xhigh" | "max"
+    "task_model": "sonnet",      # 兼容旧配置字段，统一模式默认跟随 default_model
+    "task_effort": "high",       # 兼容旧配置字段，统一模式默认跟随 default_effort
+    "chat_tools": "edit",        # 默认任务模式：可自行判断讨论/查代码/动手执行（"edit" | "readonly" | "none"）
+    "task_tools": "edit",        # 兼容旧配置字段
+    "permission_mode": "acceptEdits",
+    "max_concurrent_tasks": 1,
+    "chat_timeout_sec": 300,
+    "task_timeout_sec": 1200,
+    "require_prefix": "",
+    "reply_with_prefix": True,
+    "max_msg_bytes": 18000,
+    "rate_limit_per_min": 18,
+    "cost_warn_usd": 1.0,
+    "daily_warn_usd": 10.0,
+    "context_warn_tokens": 400000,
+    "asr_cmd": "",             # 可选：自定义本地语音转文字命令（支持 {audio} 占位符）
+    "dws_bin": "",
+    "claude_bin": "",
+}
+
+_VALID_SENDER_MODES = {"webhook", "dws_user"}
+_VALID_CHAT_TOOLS = {"readonly", "none", "edit"}
+_VALID_TASK_TOOLS = {"edit", "readonly"}
+_VALID_PERM_MODES = {"acceptEdits", "auto", "bypassPermissions", "default"}
+_VALID_EFFORTS = {"", "low", "medium", "high", "xhigh", "max"}
+
+
+def config_path(data_dir: str) -> str:
+    return os.path.join(os.path.abspath(data_dir), CONFIG_FILENAME)
+
+
+def _clean_str_list(value: Any) -> list[str]:
+    if isinstance(value, str):
+        parts = [p.strip() for p in value.replace("，", ",").replace("\n", ",").split(",")]
+        return [p for p in parts if p]
+    if isinstance(value, (list, tuple)):
+        return [str(x).strip() for x in value if str(x).strip()]
+    return []
+
+
+def _clamp_int(value: Any, default: int, lo: int, hi: int) -> int:
+    try:
+        n = int(value)
+    except Exception:
+        n = default
+    return max(lo, min(hi, n))
+
+
+def normalize_config(raw: dict[str, Any] | None) -> dict[str, Any]:
+    cfg = copy.deepcopy(DEFAULT_CONFIG)
+    if isinstance(raw, dict):
+        for k in DEFAULT_CONFIG:
+            if k in raw:
+                cfg[k] = raw[k]
+    cfg["enabled"] = bool(cfg["enabled"])
+    cfg["allow_self"] = bool(cfg["allow_self"])
+    cfg["notify_at_me"] = bool(cfg["notify_at_me"])
+    cfg["notify_progress"] = bool(cfg["notify_progress"])
+    cfg["reply_with_prefix"] = bool(cfg["reply_with_prefix"])
+    for k in (
+        "group_id",
+        "group_name",
+        "webhook_url",
+        "webhook_secret",
+        "webhook_keyword",
+        "bot_name",
+        "default_cwd",
+        "default_model",
+        "default_effort",
+        "task_model",
+        "task_effort",
+        "require_prefix",
+        "asr_cmd",
+        "dws_bin",
+        "claude_bin",
+    ):
+        cfg[k] = str(cfg.get(k) or "").strip()
+    if cfg["sender_mode"] not in _VALID_SENDER_MODES:
+        cfg["sender_mode"] = "webhook"
+    if cfg["chat_tools"] not in _VALID_CHAT_TOOLS:
+        cfg["chat_tools"] = "edit"
+    if cfg["task_tools"] not in _VALID_TASK_TOOLS:
+        cfg["task_tools"] = "edit"
+    if cfg["permission_mode"] not in _VALID_PERM_MODES:
+        cfg["permission_mode"] = "acceptEdits"
+    if cfg["default_effort"] not in _VALID_EFFORTS:
+        cfg["default_effort"] = "high"
+    if cfg["task_effort"] not in _VALID_EFFORTS:
+        cfg["task_effort"] = "high"
+    cfg["allowed_sender_ids"] = _clean_str_list(cfg.get("allowed_sender_ids"))
+    cfg["allowed_sender_names"] = _clean_str_list(cfg.get("allowed_sender_names"))
+    cfg["poll_interval_sec"] = _clamp_int(cfg.get("poll_interval_sec"), 4, 2, 120)
+    cfg["max_concurrent_tasks"] = _clamp_int(cfg.get("max_concurrent_tasks"), 1, 1, 4)
+    cfg["chat_timeout_sec"] = _clamp_int(cfg.get("chat_timeout_sec"), 300, 30, 1800)
+    cfg["task_timeout_sec"] = _clamp_int(cfg.get("task_timeout_sec"), 1200, 60, 7200)
+    cfg["max_msg_bytes"] = _clamp_int(cfg.get("max_msg_bytes"), 18000, 2000, 19500)
+    cfg["rate_limit_per_min"] = _clamp_int(cfg.get("rate_limit_per_min"), 18, 1, 20)
+    cfg["context_warn_tokens"] = _clamp_int(cfg.get("context_warn_tokens"), 400000, 0, 5_000_000)
+    for fk, default_v in (("cost_warn_usd", 1.0), ("daily_warn_usd", 10.0)):
+        try:
+            fv = float(cfg.get(fk))
+        except Exception:
+            fv = default_v
+        cfg[fk] = round(max(0.0, min(1000.0, fv)), 4)
+    if not cfg["bot_name"]:
+        cfg["bot_name"] = "Claude"
+    return cfg
+
+
+def load_config(data_dir: str) -> dict[str, Any]:
+    path = config_path(data_dir)
+    raw = compat.read_json(path, {})
+    return normalize_config(raw if isinstance(raw, dict) else {})
+
+
+def save_config(data_dir: str, cfg: dict[str, Any]) -> dict[str, Any]:
+    norm = normalize_config(cfg)
+    compat.atomic_write_json(config_path(data_dir), norm)
+    return norm
+
+
+def merge_config_patch(
+    current: dict[str, Any],
+    patch: dict[str, Any],
+    *,
+    preserve_secrets: bool = True,
+) -> dict[str, Any]:
+    """合并配置补丁：秘密字段留空时默认保留旧值，除非显式传 clear_webhook_url/clear_webhook_secret。"""
+    merged = normalize_config(current)
+    if not isinstance(patch, dict):
+        return merged
+    for k in DEFAULT_CONFIG:
+        if k not in patch:
+            continue
+        if preserve_secrets and k in ("webhook_url", "webhook_secret"):
+            val = str(patch.get(k) or "").strip()
+            if val:
+                merged[k] = val
+            continue
+        if preserve_secrets and k in ("group_id", "group_name"):
+            val = str(patch.get(k) or "").strip()
+            if val:
+                merged[k] = val
+            continue
+        merged[k] = patch[k]
+    if patch.get("clear_webhook_url"):
+        merged["webhook_url"] = ""
+    if patch.get("clear_webhook_secret"):
+        merged["webhook_secret"] = ""
+    if patch.get("clear_group"):
+        merged["group_id"] = ""
+        merged["group_name"] = ""
+    return normalize_config(merged)
+
+
+def public_config(cfg: dict[str, Any]) -> dict[str, Any]:
+    """返回可安全暴露给前端/API 的脱敏配置。"""
+    norm = normalize_config(cfg)
+    out = dict(norm)
+    raw_url = out.pop("webhook_url", "")
+    raw_secret = out.pop("webhook_secret", "")
+    out["has_webhook_url"] = bool(raw_url)
+    out["webhook_url_masked"] = compat.mask_webhook_url(raw_url)
+    out["has_webhook_secret"] = bool(raw_secret)
+    out["webhook_secret_masked"] = compat.mask_secret(raw_secret)
+    return out

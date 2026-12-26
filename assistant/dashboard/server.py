@@ -53,6 +53,7 @@ import worktime
 import favorites
 import gm_mcp
 import gm_review
+import gateway_bridge
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -1229,6 +1230,39 @@ class Handler(BaseHTTPRequestHandler):
         if path_only == "/gm-review.js":
             with open(os.path.join(HERE, "gm-review.js"), "rb") as f:
                 return self.send(200, f.read(), "application/javascript; charset=utf-8")
+        if path_only == "/gateway.js":
+            with open(os.path.join(HERE, "gateway.js"), "rb") as f:
+                return self.send(200, f.read(), "application/javascript; charset=utf-8")
+        if path_only == "/api/gateway/status":
+            return self.send(200, json.dumps(gateway_bridge.status(), ensure_ascii=False))
+        if path_only == "/api/gateway/groups":
+            return self.send(200, json.dumps(gateway_bridge.groups(), ensure_ascii=False))
+        if path_only == "/api/gateway/messages":
+            qs = urllib.parse.parse_qs(parsed_req.query)
+            try:
+                lim = max(1, min(300, int((qs.get("limit") or ["120"])[0])))
+            except ValueError:
+                lim = 120
+            return self.send(200, json.dumps(gateway_bridge.messages(lim), ensure_ascii=False))
+        if path_only == "/api/gateway/media":
+            qs = urllib.parse.parse_qs(parsed_req.query)
+            fp, ctype, err = gateway_bridge.get_media_file(
+                filename=(qs.get("file") or [""])[0],
+                media_id=(qs.get("media_id") or [""])[0],
+                message_id=(qs.get("message_id") or [""])[0],
+                conversation_id=(qs.get("conversation_id") or [""])[0],
+            )
+            if not fp:
+                return self.send(404, json.dumps({"ok": False, "msg": err or "not found"}, ensure_ascii=False))
+            with open(fp, "rb") as f:
+                data = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "private, max-age=3600")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if path_only == "/api/gm/status":
             return self.send(200, json.dumps(gm_review.summary(), ensure_ascii=False))
         if path_only == "/api/gm/apps":
@@ -1492,6 +1526,7 @@ class Handler(BaseHTTPRequestHandler):
                 payload["jenkins"] = jk_perm
                 payload["identity"] = prof_snap
                 payload["gm_review"] = gm_review.summary()
+                payload["gateway"] = gateway_bridge.summary()
                 return self.send(200, json.dumps(payload, ensure_ascii=False))
         self.send(404, '{"error":"not found"}')
 
@@ -1558,6 +1593,35 @@ class Handler(BaseHTTPRequestHandler):
                 refine.learn(force=True)
                 return self.send(200, json.dumps({"ok": True, **learning.payload()}, ensure_ascii=False))
             return self.send(400, '{"ok":false,"msg":"未知操作"}')
+        if path_only == "/api/gateway/config":
+            return self.send(200, json.dumps(gateway_bridge.save_config(body or {}), ensure_ascii=False))
+        if path_only == "/api/gateway/toggle":
+            return self.send(200, json.dumps(gateway_bridge.toggle(bool((body or {}).get("enabled"))), ensure_ascii=False))
+        if path_only == "/api/gateway/test-webhook":
+            return self.send(200, json.dumps(gateway_bridge.test_webhook(), ensure_ascii=False))
+        if path_only == "/api/gateway/send":
+            b = body or {}
+            return self.send(200, json.dumps(gateway_bridge.send_message(str(b.get("title") or ""), str(b.get("markdown") or "")), ensure_ascii=False))
+        if path_only == "/api/gateway/reset-session":
+            return self.send(200, json.dumps(gateway_bridge.reset_session(), ensure_ascii=False))
+        if path_only == "/api/gateway/stop-task":
+            return self.send(200, json.dumps(gateway_bridge.stop_task(str((body or {}).get("task_id") or "")), ensure_ascii=False))
+        if path_only == "/api/gateway/chat":
+            b = body or {}
+            return self.send(200, json.dumps(gateway_bridge.chat(
+                str(b.get("text") or ""),
+                sync_to_group=bool(b.get("sync_to_group", True)),
+                quoted_tag=str(b.get("quoted_tag") or ""),
+                image_files=list(b.get("image_files") or []),
+            ), ensure_ascii=False))
+        if path_only == "/api/gateway/upload-image":
+            b = body or {}
+            return self.send(200, json.dumps(gateway_bridge.upload_image(
+                str(b.get("data_base64") or ""),
+                filename=str(b.get("filename") or ""),
+            ), ensure_ascii=False))
+        if path_only == "/api/gateway/clear-messages":
+            return self.send(200, json.dumps(gateway_bridge.clear_messages(), ensure_ascii=False))
         if path_only == "/api/gm/oauth/start":
             try:
                 res = gm_mcp.start_oauth(self._gm_redirect_uri())
@@ -2865,6 +2929,7 @@ def main():
                    ledger=autorun.ledger, add_reminder=extras.add_reminder)
     gm_review.init(projects_fn=lambda: list(CFG.get("projects") or []), notify_fn=agent.notify)
     threading.Thread(target=gm_review.loop, daemon=True).start()
+    gateway_bridge.start_if_enabled()
     port = int(os.environ.get("CSM_ASSISTANT_PORT") or CFG.get("port") or 8787)
     try:
         os.makedirs(os.path.join(DATA_DIR, "logs"), exist_ok=True)
