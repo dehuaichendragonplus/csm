@@ -15,7 +15,7 @@
   let SENDING = false;
   let PENDING_IMGS = []; // [{file, url}] 粘贴/拖拽待发送截图
   let MODAL_OPEN = false;
-  let SET_TAB = "model"; // "conn" | "model" | "adv"
+  let SET_TAB = "model"; // "conn" | "model" | "auth" | "usage" | "adv"
   let DRAFT = null;      // 弹窗内未保存的草稿，切 Tab 不丢数据
   let _msgSig = "";
   let _sideSig = "";
@@ -399,13 +399,14 @@
       /* 分段导航 Tab */
       .gw-tabs-wrap { padding: 0 20px 14px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
       .gw-tabs {
-        display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px;
+        display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 3px;
         padding: 3px; border-radius: 10px;
         background: var(--bg); border: 1px solid var(--border);
       }
       .gw-tab {
         height: 30px; border-radius: 7px; border: none; background: transparent;
         color: var(--ink-2); font-size: 12.5px; font-weight: 550; cursor: pointer;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 6px;
         transition: all .15s ease;
       }
       .gw-tab:hover { color: var(--ink); }
@@ -2021,7 +2022,7 @@
   };
   window._gwSetTab = tab => {
     syncDraftFromDom();
-    SET_TAB = (tab === "conn" || tab === "model" || tab === "usage" || tab === "adv") ? tab : "model";
+    SET_TAB = ["conn", "model", "auth", "usage", "adv"].includes(tab) ? tab : "model";
     renderSettingsModal();
   };
   function apEffective(cat, mode, overrides) {
