@@ -154,7 +154,7 @@ def format_help(cfg: dict[str, Any]) -> str:
         "- 定时任务：直接说「每天 10 点 x11 看下昨晚 Jenkins 构建」；`/schedule` 查看 / 删除；`/digest on 9:30` 每日简报，`/digest` 立即看\n"
         "- `/resume <项目>`：给出在电脑终端接着同一会话聊的命令\n"
         "- 回复太长时钉钉里只发结论，完整内容存成钉钉文档；Claude 可以把截图 / 文件直接发到群\n"
-        "- 带 `[来源消息 xxx]` 的需求（控制台「交给网关」）做完会自动引用原消息回复提需求的人\n"
+        "- 带 `[来源消息 xxx]` 的需求（控制台「交给智能会话」）做完会自动引用原消息回复提需求的人\n"
         "- **其他任意 `/命令`**（如 `/compact`、`/init`、`/review`、自定义 Skill/Command）：会**原样透传给 Claude CLI 执行**"
         f"{pf_hint}\n{smart}"
     )

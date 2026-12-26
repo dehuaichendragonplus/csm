@@ -426,7 +426,7 @@ class FeaturesMixin:
 
     # ================= 3. 需求闭环 =================
     def dispatch_demand(self, text: str, source_mid: str, *, source_label: str = "") -> dict[str, Any]:
-        """控制台「交给网关」：带来源消息的需求走智能分诊，做完自动回原群。"""
+        """控制台「交给智能会话」：带来源消息的需求走智能分诊，做完自动回原群。"""
         if not source_mid:
             return {"ok": False, "msg": "缺少来源消息 ID"}
         body = f"{text.strip()}\n\n[来源消息 {source_mid}]"
@@ -434,7 +434,7 @@ class FeaturesMixin:
         cfg = self.get_config()
         self.store.append_message(role="user", source="console", sender="控制台", text=body, msg_id=msg.message_id)
         self._enqueue_route(("msg", body, msg, cfg, None))
-        return {"ok": True, "msg": "已交给网关：分到项目后开始处理，做完会自动回复原群"}
+        return {"ok": True, "msg": "已交给智能会话：分到项目后开始处理，做完会自动回复原群"}
 
     @staticmethod
     def extract_source(text: str) -> str:

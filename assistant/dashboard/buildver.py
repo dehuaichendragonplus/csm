@@ -1,4 +1,4 @@
-"""构建与出包：每个包的版本号
+"""构建出包：每个包的版本号
 
 打包通知、Jenkins 构建参数里都没有版本号；ProjectSettings.asset 里是占位值（1.0.0），打包时才被 app_version.py 改写。
 所以按「构建号 → Jenkins 记录的提交 → 那个提交里的 app_version.py」来取，拿到的就是打进包里的版本。

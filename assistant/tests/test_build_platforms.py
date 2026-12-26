@@ -1,4 +1,4 @@
-"""构建与出包：每个平台分别给出结果；子文件夹里的任务不能混成一个"""
+"""构建出包：每个平台分别给出结果；子文件夹里的任务不能混成一个"""
 import unittest
 from datetime import datetime, timedelta
 from unittest import mock

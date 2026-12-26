@@ -966,7 +966,7 @@
     const n = OVERVIEW.length;
     return `
       <aside class="gw-side ${SIDE_OPEN ? "" : "collapsed"}" id="gw-side">
-        <div class="gw-side-hd"><span>AI 会话 <small>共 ${n} 个</small></span><small class="gw-side-stat" style="opacity:.7;margin-left:auto">${esc(routeTodayText())}</small></div>
+        <div class="gw-side-hd"><span>会话列表 <small>共 ${n} 个</small></span><small class="gw-side-stat" style="opacity:.7;margin-left:auto">${esc(routeTodayText())}</small></div>
         <div class="gw-side-list" id="gw-side-list">${renderSideItems()}</div>
       </aside>`;
   }
@@ -1100,7 +1100,7 @@
           <div class="gw-hd-r">
             <button class="gw-usage-pill" id="gw-usage-pill" type="button" title="查看 Token 用量统计" onclick="window._gwOpenUsage()">${esc(usagePillText())}</button>
             <button class="gw-ibtn" type="button" title="${SCOPE ? `清空「${esc(scopeName(SCOPE))}」的会话上下文` : "清空所有会话与聊天记录"}" onclick="window._gwResetSession()">${ICON.trash}</button>
-            <button class="gw-ibtn" type="button" title="网关设置" onclick="window._gwOpenSettings()">${ICON.gear}${bound ? "" : `<span class="wdot"></span>`}</button>
+            <button class="gw-ibtn" type="button" title="会话设置" onclick="window._gwOpenSettings()">${ICON.gear}${bound ? "" : `<span class="wdot"></span>`}</button>
           </div>
         </header>
 
@@ -1280,12 +1280,12 @@
           b.id = "gw-err-banner";
           b.className = "gw-alert";
           b.style.cssText = "margin:8px 16px 0;border-radius:8px;cursor:pointer;";
-          b.textContent = "网关异常：" + errText + "（点击打开设置）";
+          b.textContent = "智能会话异常：" + errText + "（点击打开设置）";
           b.onclick = () => window._gwOpenSettings();
           win.insertBefore(b, msgsEl);
         }
       } else {
-        errBanner.textContent = "网关异常：" + errText + "（点击打开设置）";
+        errBanner.textContent = "智能会话异常：" + errText + "（点击打开设置）";
       }
     } else if (errBanner) {
       errBanner.remove();
@@ -1843,12 +1843,12 @@
     }
 
     mask.innerHTML = `
-      <div class="gw-modal" role="dialog" aria-modal="true" aria-label="网关设置">
+      <div class="gw-modal" role="dialog" aria-modal="true" aria-label="会话设置">
         <div class="gw-modal-hd">
           <div class="gw-modal-title">
             <span class="gw-modal-ico">${ICON.gear}</span>
             <div>
-              <h3>网关设置</h3>
+              <h3>会话设置</h3>
               <p>配置钉钉群联动、Claude 模型与思考度</p>
             </div>
           </div>
@@ -1884,7 +1884,7 @@
     `;
   }
 
-  async function loadGateway() {
+  async function loadGateway(quiet) {
     try {
       const res = await api("/api/gateway/status");
       ST = res;
@@ -1903,12 +1903,13 @@
       else patchChat();
       if (MODAL_OPEN) renderSettingsModal();
     } catch (e) {
-      toast("加载 AI 网关状态失败：" + (e.message || e), 4200);
+      if (!quiet) toast("加载智能会话状态失败：" + (e.message || e), 4200);
     }
   }
 
   async function pollMessages() {
     if (CUR_VIEW !== "gateway") return;
+    if (!ST) return loadGateway(true);   // 首次加载失败（多半正赶上后台重启）：补拉一次，否则会一直显示「本地对话」、不能同步钉钉群
     try {
       const res = await api(`/api/gateway/messages?limit=${SCOPE ? 200 : 150}${SCOPE ? `&cwd=${encodeURIComponent(SCOPE)}` : ""}`);
       if (!res || !res.ok) return;
@@ -1962,7 +1963,7 @@
     ["/model ", "查看或切换模型（如 sonnet / opus）", false],
     ["/effort ", "查看或切换思考深度（low/medium/high/xhigh/max）", false],
     ["/cwd ", "查看或切换默认工作目录", false],
-    ["/status", "查看网关状态、模型与思考深度", true],
+    ["/status", "查看运行状态、模型与思考深度", true],
     ["/stop", "中止当前正在执行的任务", true],
     ["/help", "查看全部命令说明（支持任意 Claude CLI 命令）", true],
   ];

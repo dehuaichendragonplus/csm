@@ -1,4 +1,4 @@
-"""构建与出包的版本号：按构建提交读 app_version.py；上传取之前最近一次成功的 Release 包"""
+"""构建出包的版本号：按构建提交读 app_version.py；上传取之前最近一次成功的 Release 包"""
 import os
 import subprocess
 import tempfile

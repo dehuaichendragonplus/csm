@@ -782,7 +782,7 @@
           <strong>后台服务开机自启（无需打开 CSM）</strong>
           <span class="csm-badge" id="csm-svc-auto-badge">检测中…</span>
         </div>
-        <div class="csm-muted" style="margin-top:6px">登录系统后自动在后台运行钉钉助手服务（Windows / Mac 通用）：钉钉消息监听、AI 网关（钉钉群对话）、自动任务照常工作，不用打开 CSM 窗口；之后打开 CSM 会直接复用这个后台。</div>
+        <div class="csm-muted" style="margin-top:6px">登录系统后自动在后台运行钉钉助手服务（Windows / Mac 通用）：钉钉消息监听、智能会话（钉钉群对话）、自动任务照常工作，不用打开 CSM 窗口；之后打开 CSM 会直接复用这个后台。</div>
         <div class="csm-row" style="margin-top:12px;justify-content:flex-start;gap:16px">
           <label class="csm-muted"><input type="checkbox" id="csm-svc-autostart" disabled> 登录系统时自动启动后台服务</label>
         </div>

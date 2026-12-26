@@ -260,7 +260,7 @@ a:hover { text-decoration: underline; }
 .row-meta { font-size: 11px; color: var(--ink-3); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .row-acts { display: flex; align-items: center; gap: 5px; flex: none; flex-wrap: wrap; justify-content: flex-end; max-width: 300px; }
 
-/* 构建与出包：每个平台一行 */
+/* 构建出包：每个平台一行 */
 .plat-line { display: flex; align-items: center; gap: 6px; line-height: 1.4; }
 .plat-line + .plat-line { margin-top: 5px; }
 .plat-name { min-width: 46px; font-size: 11.5px; color: var(--ink-2); }
@@ -889,29 +889,30 @@ pre.code {
     </div>
 
     <nav class="nav" id="nav">
+      <!-- 按使用频率和用户指定的先后排；VIEW_TITLES 的顺序（⌘K 里的切换视图）跟这里一致 -->
       <button class="nav-item active" data-view="overview" title="今日待办">
         <span class="nav-ico">◈</span><span class="nav-lbl">今日待办</span><span class="nav-badge" id="nb-overview">0</span>
       </button>
-      <button class="nav-item" data-view="engine" title="AI 任务">
-        <span class="nav-ico">⚙</span><span class="nav-lbl">AI 任务</span><span class="nav-badge" id="nb-engine">0</span>
+      <button class="nav-item" data-view="engine" title="智能任务">
+        <span class="nav-ico">⚙</span><span class="nav-lbl">智能任务</span><span class="nav-badge" id="nb-engine">0</span>
+      </button>
+      <button class="nav-item" data-view="gateway" title="智能会话：每个项目一个 Claude 会话，在这里或钉钉群里直接聊">
+        <span class="nav-ico">⇄</span><span class="nav-lbl">智能会话</span><span class="nav-badge" id="nb-gateway" hidden>ON</span>
       </button>
       <button class="nav-item" data-view="favorites" title="智能收藏">
         <span class="nav-ico">☆</span><span class="nav-lbl">智能收藏</span><span class="nav-badge" id="nb-favorites" hidden>0</span>
       </button>
-      <button class="nav-item" data-view="daily" title="日程与日报">
-        <span class="nav-ico">◷</span><span class="nav-lbl">日程与日报</span><span class="nav-badge" id="nb-daily">0</span>
-      </button>
-      <button class="nav-item" data-view="release" title="构建与出包">
-        <span class="nav-ico">▸</span><span class="nav-lbl">构建与出包</span><span class="nav-badge" id="nb-release">0</span>
-      </button>
       <button class="nav-item" data-view="gm-review" title="资源审核（GM 正式服）">
         <span class="nav-ico">✓</span><span class="nav-lbl">资源审核</span><span class="nav-badge" id="nb-gm-review" hidden>0</span>
       </button>
-      <button class="nav-item" data-view="gateway" title="独立 Claude 网关助手">
-        <span class="nav-ico">⇄</span><span class="nav-lbl">AI 网关</span><span class="nav-badge" id="nb-gateway" hidden>ON</span>
+      <button class="nav-item" data-view="release" title="构建出包">
+        <span class="nav-ico">▸</span><span class="nav-lbl">构建出包</span><span class="nav-badge" id="nb-release">0</span>
       </button>
-      <button class="nav-item" data-view="system" title="状态与用量">
-        <span class="nav-ico">◎</span><span class="nav-lbl">状态与用量</span><span class="nav-badge" id="nb-system">OK</span>
+      <button class="nav-item" data-view="daily" title="日程日报">
+        <span class="nav-ico">◷</span><span class="nav-lbl">日程日报</span><span class="nav-badge" id="nb-daily">0</span>
+      </button>
+      <button class="nav-item" data-view="system" title="状态用量">
+        <span class="nav-ico">◎</span><span class="nav-lbl">状态用量</span><span class="nav-badge" id="nb-system">OK</span>
       </button>
     </nav>
 
@@ -1053,7 +1054,7 @@ pre.code {
       <section class="view" id="view-release">
         <div class="panel">
           <div class="panel-hd">
-            <h2>构建与出包 <span class="sub">构建 → 商店上传 → 可提审（按项目汇总）</span></h2>
+            <h2>构建出包 <span class="sub">构建 → 商店上传 → 可提审（按项目汇总）</span></h2>
             <div class="seg" id="relSeg">
               <button class="active" data-tab="pipeline">概览</button>
               <button data-tab="exports">导表结果</button>
@@ -1222,13 +1223,13 @@ let PREFLIGHT_CACHE = null;
 
 const VIEW_TITLES = {
   overview: "今日待办",
-  engine: "AI 任务",
-  daily: "日程与日报",
+  engine: "智能任务",
+  gateway: "智能会话 · Claude",
   favorites: "智能收藏",
-  release: "构建与出包",
   "gm-review": "资源审核 · GM 正式服",
-  gateway: "AI 网关 · Claude",
-  system: "状态与用量",
+  release: "构建出包",
+  daily: "日程日报",
+  system: "状态用量",
 };
 const STATUS_LABEL = {
   diagnosing: ["诊断中", "accent"],
@@ -1637,7 +1638,7 @@ const DESK_CLS = { opened: "", working: "accent", confirm: "amber" };
 function deskOf(source, refs) {
   return ((D.desk || {}).items || []).find(i => i.source === source && [i.ref, ...(i.ids || [])].some(x => refs.includes(x)));
 }
-// AI 任务队列里要单独列出的桌面处理：已经有对应自主任务在队列里的不重复列
+// 自主任务队列里要单独列出的桌面处理：已经有对应自主任务在队列里的不重复列
 function deskRows() {
   const tasks = ((D.auto || {}).tasks || []).filter(t => t.status !== "awaiting" && TASK_ACTIVE.includes(t.status));
   return ((D.desk || {}).items || []).filter(d => isMyProj(d.project) && !tasks.some(t => t.source === d.source && [d.ref, ...(d.ids || [])].includes(t.ref)));
@@ -1785,7 +1786,7 @@ function reqActs(g, reqTask, inModal = false) {
     liveDone && item("", `openApprove("${esc(live.id)}")`, "查看结果", "", false),
     runBusy && `<button class="btn sm" disabled title="${esc(run.started || '')} 开始">查证中…</button>`,
     !liveDone && !runBusy && handled,
-    !["reply", "promise"].includes(mode) && item("", `gwDemand(${I})`, "交给网关", "交给钉钉 AI 网关：自动分到项目会话处理，做完自动引用原消息回复提需求的人；进度在 AI 网关里看", false),
+    !["reply", "promise"].includes(mode) && item("", `gwDemand(${I})`, "交给智能会话", "自动分到对应项目的 Claude 会话处理，做完自动引用原消息回复提需求的人；进度在「智能会话」里看", false),
     !["reply", "promise"].includes(mode) && item("", `handleReq(${I})`, "桌面处理", "在桌面版 Claude 里新建会话，预填这条需求的上下文，自己动手处理；发送后这里会显示进度"),
     item("", `openHandlePick("${esc(root)}",${I},"${esc(l.message_id)}","${mode}",${!!l.handle_set},${canDev})`, "换种方式处理…", "选一种方式直接开始；选的会作为先例，下次同类消息照此判断", false),
     item("subtle-danger", `overrideReq("${esc(l.message_id)}",false)`, isAsk || !isMine ? "不是我的" : "不是需求", "移到已否决")]
@@ -2179,7 +2180,7 @@ function renderEngine() {
     ${moreHtml("wait:" + w.root, w.title || "这条需求", [dingtalkBtn(w.root, "sm"), `<button class="btn sm subtle-danger" onclick="waitAct('${esc(w.root)}', false)">不自动做</button>`])}
   </div></div>`).join("");
 
-  // 待确认开工的还不算 AI 任务，只在「今日待办 › 待你处理」里出现，确认后才进队列
+  // 待确认开工的还不算自主任务，只在「今日待办 › 待你处理」里出现，确认后才进队列
   const tasks = (auto.tasks || []).filter(t => t.status !== "awaiting" && isMyProj(t.project) && matchProj(t.project || ""));
   const isAct = t => ["diagnosing", "queued", "running", "desktop", "review", "applying", "error"].includes(t.status);
   const act = tasks.filter(isAct);
@@ -2315,7 +2316,7 @@ function renderReleaseTab() {
 function fillPfProjects() {
   const sel = $("#pfProject");
   const cur = sel.value || PROJ_FILTER;
-  const list = (D && D.my_projects) || [];      // 启动时停在「构建与出包」视图：数据还没到，先留空，renderAll 会再填
+  const list = (D && D.my_projects) || [];      // 启动时停在「构建出包」视图：数据还没到，先留空，renderAll 会再填
   sel.innerHTML = list.map(p => `<option value="${esc(p)}" ${p === cur ? 'selected' : ''}>${esc(p)}</option>`).join("");
 }
 function selectPreflight(p) {
@@ -2618,7 +2619,7 @@ function runHandle(mode, ids, leadId) {
 }
 async function gwDemand(ids) {
   const r = await post("/api/gateway/demand", { ids });
-  toast(r.msg || (r.ok ? "已交给网关" : "交给网关失败"), r.ok ? 3200 : 6000);
+  toast(r.msg || (r.ok ? "已交给智能会话" : "交给智能会话失败"), r.ok ? 3200 : 6000);
   if (r.ok) closeModal();
 }
 async function startVerify(ids) {
@@ -3574,7 +3575,7 @@ async function openManualTask() {
     if (!el) return;
     el.innerHTML = `<option value="">自动匹配推荐仓库</option>` + repos.map(r => `<option value="${esc(r.id)}">[${esc(r.type || 'code')}] ${esc(r.label || r.path)}</option>`).join("");
   };
-  openModal("新建 AI 任务", `
+  openModal("新建智能任务", `
     <div class="form-row">
       <div class="field"><label>项目</label><select class="select" id="mtProj">${projs}</select></div>
       <div class="field"><label>目标仓库</label><select class="select" id="mtRepo"><option value="">自动匹配推荐仓库</option></select></div>
@@ -3671,7 +3672,7 @@ function openHandledDrawer() {
       <div class="row-title">
         ${r.project ? `<span class="tag accent">${esc(r.project)}</span>` : ''}
         <span class="tag">${esc(r.chat)}</span>
-        ${t ? `<span class="tag ${tCls}" title="关联自主任务 ${esc(t.id)}">AI任务</span>` : ''}
+        ${t ? `<span class="tag ${tCls}" title="关联自主任务 ${esc(t.id)}">自主任务</span>` : ''}
         <span>${esc(reqTitle)}</span>
       </div>
       <div class="row-desc">${esc((r.clean_content || '').slice(0, 140))}</div>
@@ -3810,7 +3811,7 @@ function openPalette() {
     { lbl: "打开设置：身份", act: () => window.CSM_ASSISTANT_SHELL?.openTab("identity") },
     { lbl: "打开设置：桌面与外观", act: () => window.CSM_ASSISTANT_SHELL?.openTab("desktop") },
     { lbl: "打开设置：运行环境", act: () => window.CSM_ASSISTANT_SHELL?.openTab("env") },
-    { lbl: "新建 AI 任务", act: () => openManualTask() },
+    { lbl: "新建智能任务", act: () => openManualTask() },
     { lbl: "发起资源接力", act: () => openResRelay() },
     { lbl: "新建智能提醒", act: () => openReminderAdd() },
     { lbl: "查看 / 编辑项目规则", act: () => openRulesModal() },
