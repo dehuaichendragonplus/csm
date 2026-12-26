@@ -187,7 +187,7 @@
          <button class="fav-icon-btn danger" data-op="ask" data-id="${i.id}" title="${i.status === "pending" ? "不要这条" : "移除"}">${ICONS.trash}</button>`;
 
     const pendingBar = i.status === "pending" && !isAsking
-      ? `<div class="fav-pending-acts"><button class="btn sm ok" data-op="accept" data-id="${i.id}">${ICONS.check}收藏</button><button class="btn sm ghost" data-op="ask" data-id="${i.id}">不要</button></div>`
+      ? `<div class="fav-pending-acts"><button class="btn sm subtle-danger" data-op="ask" data-id="${i.id}">不要</button><button class="btn sm primary" data-op="accept" data-id="${i.id}">${ICONS.check}收藏</button></div>`
       : "";
 
     return `<article class="${cardCls}">
@@ -219,24 +219,24 @@
     const overdue = i.due && i.due < today();
     const isAsking = asking === i.id;
     const more = i.status === "pending"
-      ? [
-          `<button class="btn sm ok" onclick="favListOp('accept','${esc(i.id)}')">收藏</button>`,
-          `<button class="btn sm" onclick="favListOp('ask','${esc(i.id)}')">不要</button>`,
-        ]
+      ? [`<button class="btn sm subtle-danger" onclick="favListOp('ask','${esc(i.id)}')">不要</button>`]
       : i.status === "archived"
       ? [
           `<button class="btn sm" onclick="favListOp('restore','${esc(i.id)}')">恢复</button>`,
-          `<button class="btn sm" onclick="favListOp('ask','${esc(i.id)}')">移除</button>`,
+          `<button class="btn sm subtle-danger" onclick="favListOp('ask','${esc(i.id)}')">移除</button>`,
         ]
       : [
           `<button class="btn sm" onclick="favListOp('archive','${esc(i.id)}')">归档</button>`,
-          `<button class="btn sm" onclick="favListOp('ask','${esc(i.id)}')">移除</button>`,
+          `<button class="btn sm subtle-danger" onclick="favListOp('ask','${esc(i.id)}')">移除</button>`,
         ];
+    const main = i.status === "pending"
+      ? `<button class="btn sm primary" onclick="favListOp('accept','${esc(i.id)}')">收藏</button>`
+      : "";
     const acts = isAsking ? askBarHtml(i.id)
-      : `<button class="btn sm" data-op="detail" data-id="${i.id}">详情</button>${moreHtml("fav:" + i.id, i.title, more)}`;
+      : `${main}${moreIf("fav:" + i.id, i.title, more)}`;
 
     return `<div class="fav-list-row is-${cls} ${i.status === "pending" ? "is-pending" : ""} ${isAsking ? "is-asking" : ""}">
-      <div class="row-main open-detail" data-op="detail" data-id="${i.id}">
+      <div class="row-main open-detail" role="button" tabindex="0" title="点击或按 Enter 查看详情" data-op="detail" data-id="${i.id}" onkeydown="openOnEnter(event)">
         <div class="row-title">
           <span class="fav-type-chip ${cls}">${ICONS[cls] || ICONS.message}${name}</span>
           <span>${esc(i.title)}</span>
@@ -273,14 +273,12 @@
 
   function rejRowHtml(r) {
     return `<div class="fav-list-row is-rejected">
-      <div class="row-main ${r.can ? "open-detail" : ""}" ${r.can ? `data-op="detail" data-id="${r.id}"` : ""}>
+      <div class="row-main ${r.can ? "open-detail" : ""}" ${r.can ? `role="button" tabindex="0" title="点击或按 Enter 查看详情" data-op="detail" data-id="${r.id}" onkeydown="openOnEnter(event)"` : ""}>
         <div class="row-title"><span class="fav-type-chip">未收藏</span><span>${esc(r.title)}</span></div>
         <div class="row-desc">${esc(r.why)}</div>
         <div class="row-meta"><span>${esc(r.sender || "")}${r.chat ? ` · ${esc(r.chat)}` : ""}</span><span class="mono">${shortTime(r.when)}</span></div>
       </div>
-      <div class="row-acts">${r.can ? `<button class="btn sm" data-op="detail" data-id="${r.id}">详情</button>${moreHtml("fav-rej:" + r.id, r.title, [
-        `<button class="btn sm" onclick="favListOp('restore','${esc(r.id)}')">还是要收藏</button>`,
-      ])}` : ""}</div>
+      <div class="row-acts">${r.can ? `<button class="btn sm" onclick="favListOp('restore','${esc(r.id)}')">还是要收藏</button>` : ""}</div>
     </div>`;
   }
 
@@ -424,8 +422,8 @@
     const canMark = !dropped && bridge() && i.links.length && !i.bookmarked;
     const item = (op, label, tip) => `<button class="btn" title="${tip}" onclick="favDetailOp('${op}')">${label}</button>`;
     const foot = detailFoot(src.conversation_id ? `<button class="btn" id="favGo" title="在钉钉中定位到这条消息">在钉钉中定位</button>` : "", [
-      !dropped && item("remind", "提醒我", "到时间提醒我看这条"),
       canMark && item("mark", "转入收藏文档", "加到 CSM 的收藏文档"),
+      !dropped && item("remind", "提醒我", "到时间提醒我看这条"),
       src.conversation_id && item("copy", "复制原文片段", "钉钉里定位不到时，用这段文字搜索")],
       dropped ? `<button class="btn primary" id="favTake">还是要收藏</button>`
         : `<button class="btn ${pending ? "" : "primary"}" id="favSave">保存</button>${pending ? `<button class="btn primary" id="favTake">收藏</button>` : ""}`);

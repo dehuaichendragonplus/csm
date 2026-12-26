@@ -301,9 +301,12 @@ a:hover { text-decoration: underline; }
 .btn.danger { background: var(--red-bg); color: var(--red); border-color: var(--red-bd); }
 .btn.ghost { background: transparent; border-color: transparent; color: var(--ink-2); }
 .btn.ghost:hover { background: var(--surface-hover); color: var(--ink); }
+/* 破坏/放弃类次要按钮：平时中性不抢主操作焦点，悬停/聚焦时变红提示 */
+.btn.subtle-danger { color: var(--ink-2); }
+.btn.subtle-danger:hover:not(:disabled), .btn.subtle-danger:focus-visible { background: var(--red-bg); color: var(--red); border-color: var(--red-bd); }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
-/* 「⋯」更多：不常用的操作收进弹出菜单 */
+/* 「⋯」更多：不常用的操作收进弹出菜单，统一中性样式，破坏性操作 hover 时提示 */
 .btn.more { border-radius: 999px; padding: 0 10px; }
 .btn.more[aria-expanded="true"] { background: var(--accent-bg); border-color: var(--accent-bd); color: var(--accent); }
 .more-menu {
@@ -311,19 +314,24 @@ a:hover { text-decoration: underline; }
   border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface-2); color: var(--ink); box-shadow: var(--shadow);
 }
 .more-menu:popover-open { display: flex; flex-direction: column; gap: 2px; }
-.more-menu .btn { height: 28px; padding: 0 10px; border-color: transparent; background: transparent; font-size: 12px; }
-.more-menu .btn.primary { color: var(--accent); }
-.more-menu .btn.ok { color: var(--green); }
+.more-menu .btn { height: 28px; padding: 0 10px; border-color: transparent; background: transparent; font-size: 12px; color: var(--ink); }
+.more-menu .btn.subtle-danger { color: var(--ink-2); }
 .more-menu .btn:hover:not(:disabled), .more-menu .btn:focus-visible { background: var(--surface-hover); outline: none; filter: none; }
+.more-menu .btn.subtle-danger:hover:not(:disabled), .more-menu .btn.subtle-danger:focus-visible { background: var(--red-bg); color: var(--red); }
 .more-menu .btn:focus-visible { border-color: var(--accent-bd); }
 
 .empty { padding: 18px 14px; font-size: 12px; color: var(--ink-3); text-align: center; }
 .empty-slim { padding: 10px 14px; font-size: 12px; color: var(--ink-3); display: flex; align-items: center; justify-content: space-between; }
 
-/* 可点开看详情的行 */
+/* 可点开看详情的行和卡片（点击空白/文字或聚焦后按 Enter） */
 .row-main.open-detail { cursor: pointer; border-radius: 6px; }
 .row-main.open-detail:hover .row-title { color: var(--accent); }
 .row-main.open-detail:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.row.open-detail { cursor: pointer; }
+.row.open-detail:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.req-card.open-detail { cursor: pointer; }
+.req-card.open-detail:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.req-card.open-detail:hover .req-card-title { color: var(--accent); }
 .row-quote { font-size: 12px; color: var(--ink-2); line-height: 1.48; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 事项详情里的对话 */
@@ -1006,8 +1014,8 @@ pre.code {
             <div class="auth-strip" id="authStrip"></div>
             <div style="display:flex;gap:6px;flex-wrap:wrap">
               <button class="btn sm primary" onclick="openManualTask()">+ 手动派活</button>
-              <button class="btn sm warn" id="pauseBtn" onclick="togglePause()">暂停</button>
-              <button class="btn sm danger" onclick="stopAll()">全部停止</button>
+              <button class="btn sm" id="pauseBtn" onclick="togglePause()">暂停</button>
+              <button class="btn sm subtle-danger" onclick="stopAll()">全部停止</button>
             </div>
           </div>
           <div class="panel-bd" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--ink-2)">
@@ -1172,7 +1180,7 @@ pre.code {
           <div class="panel">
             <div class="panel-hd">
               <h2>本地缓存占用</h2>
-              <button class="btn sm warn" onclick="cleanupDisk()">安全清理过期缓存</button>
+              <button class="btn sm" onclick="cleanupDisk()">安全清理过期缓存</button>
             </div>
             <div class="panel-bd flush" id="diskList"></div>
           </div>
@@ -1629,7 +1637,7 @@ function openDesk(id) {
     <div class="row-meta mono" style="margin-top:8px"><span>打开 ${esc(shortTime(d.opened))}</span>${d.started ? `<span>开始 ${esc(shortTime(d.started))}</span>` : ''}${d.finished ? `<span>停下 ${esc(shortTime(d.finished))}</span>` : ''}</div>`,
     detailFoot(srcLink(d.source, d.ref), [
       `<button class="btn sm" onclick='closeModal();${again}'>另开一个会话</button>`,
-      `<button class="btn sm" title="不再跟踪这个会话，需求恢复原状" onclick="deskFinish('${d.id}',false)">不跟踪了</button>`],
+      `<button class="btn sm subtle-danger" title="不再跟踪这个会话，需求恢复原状" onclick="deskFinish('${d.id}',false)">不跟踪了</button>`],
       `<button class="btn primary" onclick="deskFinish('${d.id}',true)">处理完了</button>`));
 }
 async function deskFinish(id, done, ids = []) {
@@ -1655,44 +1663,61 @@ function jiraTaskBorderStyle(t) {
   return "border-left:3px solid var(--accent);background:linear-gradient(90deg,color-mix(in srgb,var(--accent-bg) 80%,transparent) 0%,transparent 65%)";
 }
 
-// 承诺 / 等待事项的可点区域：点标题或原话打开详情
-const detailMain = (o, inner) => `<div class="row-main open-detail" role="button" tabindex="0" title="点开看原消息和前后对话"
-    onclick="openPromiseDetail('${esc(o.id)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openPromiseDetail('${esc(o.id)}')}">${inner}
+// 点击卡片/行或聚焦后按 Enter / Space 打开详情（跳过内部按钮、链接、输入控件）
+function openOnEnter(e) {
+  if (e.target !== e.currentTarget) return;
+  if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.currentTarget.click(); }
+}
+function cardOpen(e, fn) {
+  if (e.target.closest("button, a, input, select, textarea, .req-card-acts, .row-acts, .media-strip, .media-chip")) return;
+  fn();
+}
+// 承诺 / 等待事项的可点区域：点击或按 Enter 打开详情
+const detailMain = (o, inner) => `<div class="row-main open-detail" role="button" tabindex="0" title="点击或按 Enter 查看原消息和前后对话"
+    onclick="openPromiseDetail('${esc(o.id)}')" onkeydown="openOnEnter(event)">${inner}
     ${o.excerpt ? `<div class="row-quote">「${esc(o.excerpt)}」</div>` : ''}</div>`;
-const detailBtn = o => `<button class="btn sm" onclick="openPromiseDetail('${esc(o.id)}')">详情</button>`;
 // 「⋯」按钮：菜单内容放在紧跟着的 <template> 里，点开时由 openMore 取用。key 在页面内要唯一
 const moreHtml = (key, name, items, cls = "sm ") => `<button class="btn ${cls}more" data-more="${esc(key)}" title="更多操作" aria-label="${esc(name)} 更多操作" aria-haspopup="menu" aria-expanded="false" onclick="openMore(this)">⋯</button><template>${items.filter(Boolean).join("")}</template>`;
-// 承诺 / 等待事项的「⋯」菜单：列表、待你处理、详情弹窗共用一套，操作和叫法保持一致
+// 承诺 / 等待事项的「⋯」菜单：统一只有主操作用 .primary，其余全部中性，放弃类沉底并标 subtle-danger
 const promActs = (o, inModal = false) => {
   const id = esc(o.id), b = sm => (cls, js, label, tip) =>
     `<button class="btn ${sm ? 'sm ' : ''}${cls}" title="${tip}" onclick="${inModal ? 'closeModal();' : ''}${js}">${label}</button>`;
   const main = b(!inModal), act = b(true), isIn = o.dir === "in", late = isIn && o.mid && dueMin(o.due) < 0;
-  const nudge = f => f("primary", `openNudge('${id}')`, "催一下", "引用原消息催办，发出前可以改内容");
-  const got = f => f("ok", `promAct('${id}','done')`, "已收到", "对方已经给了，移到已闭环记录");
-  const first = !isIn ? main("ok", `promAct('${id}','done')`, "已完成", "移到已闭环记录") : late ? nudge(main) : got(main);
+  const nudge = (f, cls = "") => f(cls, `openNudge('${id}')`, "催一下", "引用原消息催办，发出前可以改内容");
+  const got = (f, cls = "") => f(cls, `promAct('${id}','done')`, "已收到", "对方已经给了，移到已闭环记录");
+  const first = !isIn ? main("primary", `promAct('${id}','done')`, "已完成", "移到已闭环记录") : late ? nudge(main, "primary") : got(main, "primary");
   const items = isIn
-    ? [late ? got(act) : o.mid && nudge(act), act("", `promAct('${id}','drop')`, "不用等了", "不再跟踪这件事")]
-    : [act("", `promAct('${id}','snooze',60)`, "推迟 1 小时", "截止时间往后推 1 小时"),
-       o.project && act("", `promAi('${id}')`, "交给 AI", "派给 Claude 自主执行"),
-       act("", `promAct('${id}','drop')`, "不跟了", "不再跟踪这件事")];
+    ? [late ? got(act) : o.mid && nudge(act), act("subtle-danger", `promAct('${id}','drop')`, "不用等了", "不再跟踪这件事")]
+    : [o.project && act("", `promAi('${id}')`, "交给 AI", "派给 Claude 自主执行"),
+       act("", `promAct('${id}','snooze',60)`, "推迟 1 小时", "截止时间往后推 1 小时"),
+       act("subtle-danger", `promAct('${id}','drop')`, "不跟了", "不再跟踪这件事")];
   return { main: first, items };
 };
-const promBtns = o => { const a = promActs(o); return `${a.main}${moreHtml(o.id, o.what, a.items)}`; };
+const promBtns = o => { const a = promActs(o); return `${a.main}${moreIf(o.id, o.what, a.items)}`; };
 
-// 需求 / Jira 的操作规则（列表和详情弹窗共用）：只给「当前最该做的一步」+「⋯」里此刻用得上的几项。
-// 先看进行到哪了（桌面处理 → 自主任务 → 查证），都没有再按处理方式给第一步。
+// 需求 / Jira 的操作规则（列表和详情弹窗共用）：
+// 统一样式：只有「当前最主要需要做的事」用 .primary；其他按钮全部中性，放弃/终止类用 .subtle-danger（平时安静，hover 变红）。
+// 统一排序：菜单从上到下按重要度递减（推进 → 定位 → 放弃类沉底）；详情底部 acts 按高→低传入，渲染后主按钮在最右。
 const TASK_BUSY = ["running", "desktop", "review", "applying"];
-const actBtn = (inModal, sm) => (cls, js, label, tip = "") =>
-  `<button class="btn ${sm ? 'sm ' : ''}${cls}" title="${tip}" onclick='${inModal ? "closeModal();" : ""}${js}'>${label}</button>`;
-const deskMain = (b, d, ids = []) => d.status === "confirm" ? b("primary", `deskFinish("${d.id}",true,${JSON.stringify(ids)})`, "处理完了", "桌面端会话已经停下来了；还没做完就在那个会话里接着聊")
-  : b("", `openDesk("${d.id}")`, "桌面进度");
+const actBtn = (inModal, sm) => (cls, js, label, tip = "", autoClose = inModal) =>
+  `<button class="btn ${sm ? 'sm ' : ''}${cls}" title="${tip}" onclick='${autoClose ? "closeModal();" : ""}${js}'>${label}</button>`;
+const deskMain = (b, d, ids = []) => d.status === "confirm" ? b("primary", `deskFinish("${d.id}",true,${JSON.stringify(ids)})`, "处理完了", "桌面端会话已经停下来了；还没做完就在那个会话里接着聊", false)
+  : b("", `openDesk("${d.id}")`, "桌面进度", "", false);
 // 不等会话停下来也能收尾；已停下时主按钮就是「处理完了」，菜单不再重复
 const deskDone = (b, d, ids = []) => d.status !== "confirm" && b("", `deskFinish("${d.id}",true,${JSON.stringify(ids)})`, "已处理",
-  d.source === "jira" ? "已经处理完了，不再跟踪桌面端会话；Jira 状态以工单为准" : "已经处理完了，不再跟踪桌面端会话，需求移到「已处理」");
-const taskMain = (b, t) => t.status === "awaiting" ? b("primary", `openStartDetail("${esc(t.id)}")`, "确认开工", "先看清要做什么，再确认")
-  : t.status === "review" ? b("primary", `openApprove("${esc(t.id)}")`, "去审核")
-  : b("", `openApprove("${esc(t.id)}")`, TASK_ACTIVE.includes(t.status) ? "查看进度" : "查看结果");
+  d.source === "jira" ? "已经处理完了，不再跟踪桌面端会话；Jira 状态以工单为准" : "已经处理完了，不再跟踪桌面端会话，需求移到「已处理」", false);
+const deskAgainJs = d => d.source === "jira" ? `handleJira("${esc(d.ref)}")` : `handleReq(${JSON.stringify(d.ids || [])})`;
+const deskExtras = (b, d) => [
+  b("", deskAgainJs(d), "另开一个会话"),
+  b("subtle-danger", `deskFinish("${d.id}",false)`, "不跟踪了", "不再跟踪这个会话，恢复原状", false)];
+const taskMain = (b, t, inModal = false) => t.status === "awaiting"
+  ? b("primary", `startDecision("${esc(t.id)}",true,${inModal})`, "确认开工", "直接开工交给 AI", false)
+  : t.status === "review" ? b("primary", `openApprove("${esc(t.id)}")`, "去审核", "", false)
+  : t.status === "error" ? b("primary", `redoTask("${esc(t.id)}")`, "打回重做", "带上新信息让 AI 在原会话重做", false)
+  : b("", `openApprove("${esc(t.id)}")`, TASK_ACTIVE.includes(t.status) ? "查看进度" : "查看结果", "", false);
 const liveTask = t => t && !["rejected", "cancelled"].includes(t.status) ? t : null;      // 放弃 / 取消后可以重新派活
+const jiraExtLink = (url, cls = "sm") => url ? `<button class="btn ${cls}" onclick='window.open(${JSON.stringify(url)},"_blank")'>在 Jira 打开 ↗</button>` : "";
+const waitSettleOf = root => ((D.auto || {}).waiting || []).find(w => w.root === root);
 
 function reqActs(g, reqTask, inModal = false) {
   const l = g.lead, ids = g.items.map(x => x.message_id), I = JSON.stringify(ids);
@@ -1700,24 +1725,53 @@ function reqActs(g, reqTask, inModal = false) {
   const isMine = g.items.some(i => mineReqSet().has(i.message_id)), isAsk = g.items.some(i => i.ask && i.override == null);
   const task = ids.map(i => reqTask[i]).filter(Boolean).sort((a, b) => String(b.created || "").localeCompare(String(a.created || "")))[0];
   const live = liveTask(task), desk = deskOf("req", ids), run = (D.verify_runs || {})[root];
+  const ws = waitSettleOf(root);
   const main = actBtn(inModal, !inModal), item = actBtn(inModal, true);
   const handled = item("", `markHandled(${I},true)`, "已处理", "已经处理完了，移到已处理");
-  if (desk && !(live && TASK_BUSY.includes(live.status))) return { task, live, desk, main: deskMain(main, desk, ids), menu: [deskDone(item, desk, ids)] };
-  if (live && TASK_ACTIVE.includes(live.status))
-    return { task, live, desk, main: taskMain(main, live), menu: [live.status === "awaiting"
-      ? item("", `startHandled("${esc(live.id)}", this)`, "已处理", "我已经自己处理完了：不再开工，需求移到「已处理」") : handled] };
+  if (desk && !(live && TASK_BUSY.includes(live.status))) {
+    const first = desk.status === "confirm" ? main("primary", `deskFinish("${desk.id}",true,${I})`, "处理完了", "桌面端会话已经停下来了；还没做完就在那个会话里接着聊", false)
+      : inModal ? main("primary", `deskFinish("${desk.id}",true,${I})`, "已处理", "已经处理完了，不再跟踪桌面端会话，需求移到「已处理」", false)
+      : deskMain(main, desk, ids);
+    const menu = inModal ? deskExtras(item, desk) : [deskDone(item, desk, ids), ...deskExtras(item, desk)];
+    return { task, live, desk, main: first, menu };
+  }
+  if (live && TASK_ACTIVE.includes(live.status)) {
+    const isAwait = live.status === "awaiting";
+    const menu = isAwait
+      ? [item("", `startHandled("${esc(live.id)}", this${inModal ? ", true" : ""})`, "已处理", "我已经自己处理完了：不再开工，需求移到「已处理」", false),
+         item("subtle-danger", `startDecision("${esc(live.id)}",false${inModal ? ",true" : ""})`, "不做", "放弃开工", false)]
+      : [handled,
+         ["running", "queued"].includes(live.status) && item("subtle-danger", `cancelTask("${esc(live.id)}")`, "停止", "终止正在排队或执行的任务"),
+         ["review", "desktop", "error"].includes(live.status) && item("subtle-danger", `quickReject("${esc(live.id)}")`, "放弃", "放弃这次任务")];
+    return { task, live, desk, main: taskMain(main, live, inModal), menu };
+  }
+  if (ws && !live && !run) {
+    return { task, live, desk,
+      main: main("primary", `waitAct("${esc(ws.root)}",true)`, "不等了，派活", "不等讨论定稿，直接交给 AI"),
+      menu: [handled, item("subtle-danger", `waitAct("${esc(ws.root)}",false)`, "不自动做", "跳过这次自动派活")] };
+  }
   const canDev = isMine && !live;
-  const first = live ? taskMain(main, live)
-    : run ? (run.status === "running" ? `<button class="btn ${inModal ? '' : 'sm'}" disabled title="${esc(run.started || '')} 开始">查证中…</button>`
-      : main(run.status === "done" ? "primary" : "", `openVerify("${esc(root)}",${I})`, run.status === "done" ? "看结论" : "查证失败"))
-    : isAsk || !isMine ? main("ok", `overrideReq("${esc(l.message_id)}",true)`, "是我的", "确认是我的需求；确认后再选怎么处理")
-    : mode && mode !== "dev" ? main("primary", `runHandle("${mode}",${I},"${esc(l.message_id)}")`, HANDLE_ACT[mode], HANDLE_TIP[mode])
+  const runBusy = !live && run && run.status === "running";
+  const liveDone = live && !TASK_ACTIVE.includes(live.status);
+  const first = liveDone && inModal ? main("primary", `markHandled(${I},true)`, "已处理", "已经处理完了，移到已处理")
+    : live ? taskMain(main, live, inModal)
+    : runBusy && inModal ? main("primary", `markHandled(${I},true)`, "已处理", "已经处理完了，移到已处理")
+    : run ? (runBusy ? `<button class="btn ${inModal ? '' : 'sm'}" disabled title="${esc(run.started || '')} 开始">查证中…</button>`
+      : main(run.status === "done" ? "primary" : "", `openVerify("${esc(root)}",${I})`, run.status === "done" ? "看结论" : "查证失败", "", false))
+    : isAsk || !isMine ? main("primary", `overrideReq("${esc(l.message_id)}",true)`, "是我的", "确认是我的需求；确认后再选怎么处理")
+    : mode && mode !== "dev" ? main("primary", `runHandle("${mode}",${I},"${esc(l.message_id)}")`, HANDLE_ACT[mode], HANDLE_TIP[mode], false)
     : main("primary", `startReq(${I})`, task ? "重新交给 AI" : "交给 AI", HANDLE_TIP.dev);
-  const menu = [
+  const menu = inModal ? [
+    liveDone && item("", `openApprove("${esc(live.id)}")`, "查看结果", "", false),
+    runBusy && `<button class="btn sm" disabled title="${esc(run.started || '')} 开始">查证中…</button>`,
+    !liveDone && !runBusy && handled,
     !["reply", "promise"].includes(mode) && item("", `handleReq(${I})`, "桌面处理", "在桌面版 Claude 里新建会话，预填这条需求的上下文，自己动手处理；发送后这里会显示进度"),
-    item("", `openHandlePick("${esc(root)}",${I},"${esc(l.message_id)}","${mode}",${!!l.handle_set},${canDev})`, "换种方式处理…", "选一种方式直接开始；选的会作为先例，下次同类消息照此判断"),
+    item("", `openHandlePick("${esc(root)}",${I},"${esc(l.message_id)}","${mode}",${!!l.handle_set},${canDev})`, "换种方式处理…", "选一种方式直接开始；选的会作为先例，下次同类消息照此判断", false),
+    item("subtle-danger", `overrideReq("${esc(l.message_id)}",false)`, isAsk || !isMine ? "不是我的" : "不是需求", "移到已否决")]
+    : [
+    item("", `openHandlePick("${esc(root)}",${I},"${esc(l.message_id)}","${mode}",${!!l.handle_set},${canDev})`, "换种方式处理…", "选一种方式直接开始；选的会作为先例，下次同类消息照此判断", false),
     handled,
-    item("", `overrideReq("${esc(l.message_id)}",false)`, isAsk || !isMine ? "不是我的" : "不是需求", "移到已否决")];
+    item("subtle-danger", `overrideReq("${esc(l.message_id)}",false)`, isAsk || !isMine ? "不是我的" : "不是需求", "移到已否决")];
   return { task, live, desk, main: first, menu };
 }
 
@@ -1726,26 +1780,60 @@ function jiraActs(j, task, inModal = false) {
   const live = liveTask(task), desk = deskOf("jira", [j.key]), key = esc(j.key), more = j.key;
   const main = actBtn(inModal, !inModal), item = actBtn(inModal, true);
   const onDesk = desk && !(live && TASK_BUSY.includes(live.status));
-  const first = onDesk ? deskMain(main, desk) : live ? taskMain(main, live)
+  const canRes = mine && jiraCanResolve(j);
+  const resolveBtn = (cls = "") => canRes && `<button class="btn ${inModal && cls ? "" : "sm "}${cls}" title="直接把 Jira 状态流转为「已解决」" onclick="resolveJira('${key}', ${inModal ? "this" : `moreBtn('${esc(more)}')`}, ${inModal})">已解决</button>`;
+  if (onDesk) {
+    const first = desk.status === "confirm" ? main("primary", `deskFinish("${desk.id}",true)`, "处理完了", "桌面端会话已经停下来了；还没做完就在那个会话里接着聊", false)
+      : inModal ? main("primary", `deskFinish("${desk.id}",true)`, "已处理", "已经处理完了，不再跟踪桌面端会话；Jira 状态以工单为准", false)
+      : deskMain(main, desk);
+    const [againBtn, dropBtn] = deskExtras(item, desk);
+    const menu = [resolveBtn(), ...(inModal ? [] : [deskDone(item, desk)]), againBtn, !inModal && jiraExtLink(j.url), dropBtn];
+    return { task, live, desk, main: first, menu, more };
+  }
+  if (live && TASK_ACTIVE.includes(live.status)) {
+    const isAwait = live.status === "awaiting";
+    const menu = isAwait
+      ? [resolveBtn(),
+         item("", `startHandled("${esc(live.id)}", this${inModal ? ", true" : ""})`, "已处理", "我已经自己处理完了：不再开工", false),
+         !inModal && jiraExtLink(j.url),
+         item("subtle-danger", `startDecision("${esc(live.id)}",false${inModal ? ",true" : ""})`, "不做", "放弃开工", false)]
+      : [resolveBtn(),
+         !inModal && jiraExtLink(j.url),
+         ["running", "queued"].includes(live.status) && item("subtle-danger", `cancelTask("${esc(live.id)}")`, "停止", "终止正在排队或执行的任务"),
+         ["review", "desktop", "error"].includes(live.status) && item("subtle-danger", `quickReject("${esc(live.id)}")`, "放弃", "放弃这次任务")];
+    return { task, live, desk, main: taskMain(main, live, inModal), menu, more };
+  }
+  const liveDone = live && !TASK_ACTIVE.includes(live.status);
+  const first = liveDone && inModal && canRes ? resolveBtn("primary")
+    : live ? taskMain(main, live, inModal)
     : mine ? main("primary", `startJira("${key}", ${inModal ? "null" : "this"})`, task ? "重新交给 AI" : "交给 AI", "派给 Claude 自主执行") : "";      // 不在我名下的单子后端不接
-  const menu = [
-    onDesk && deskDone(item, desk),
-    !desk && !(live && TASK_ACTIVE.includes(live.status)) && item("", `handleJira("${key}")`, "桌面处理", "在桌面版 Claude 里新建会话，预填这张工单的上下文，自己动手处理；发送后这里会显示进度"),
-    mine && jiraInProgress(j) && `<button class="btn sm ok" title="直接把 Jira 状态流转为「已解决」" onclick="resolveJira('${key}', ${inModal ? "this" : `moreBtn('${esc(more)}')`}, ${inModal})">已解决</button>`];
+  const menu = inModal ? [
+    liveDone && canRes && item("", `openApprove("${esc(live.id)}")`, "查看结果", "", false),
+    !(liveDone && canRes) && resolveBtn(),
+    item("", `handleJira("${key}")`, "桌面处理", "在桌面版 Claude 里新建会话，预填这张工单的上下文，自己动手处理；发送后这里会显示进度")]
+    : [
+    item("", `handleJira("${key}")`, "桌面处理", "在桌面版 Claude 里新建会话，预填这张工单的上下文，自己动手处理；发送后这里会显示进度"),
+    resolveBtn(),
+    !inModal && jiraExtLink(j.url)];
   return { task, live, desk, main: first, menu, more };
 }
-// 详情弹窗的底部：来源链接靠左，操作全部摆出来（不收进「⋯」），越该先做的越靠右；acts 按优先级从高到低给
+// 详情弹窗的底部：来源链接靠左，操作全部摆出来（不收进「⋯」）。
+// 强制按重要度从左到右排列：放弃/终止类（subtle-danger）→ 禁用状态 → 普通操作（acts 按高→低传入，反转后越重要越靠右）→ 唯一主操作（最右）。
 const closeBtn = `<button class="btn primary" onclick="closeModal()">关闭</button>`;
 const jiraLink = key => `<button class="btn" onclick="openJiraDetail('${esc(key)}', true)">工单详情</button>`;
 const srcLink = (source, ref) => source === "req" ? dingtalkBtn(ref) : source === "jira" ? jiraLink(ref) : "";
 const detailFoot = (links, acts, main) => {
-  const btns = acts.filter(Boolean).reverse().map(h => h.replace('class="btn sm', 'class="btn'));
+  const norm = acts.filter(Boolean).map(h => h.replace('class="btn sm', 'class="btn'));
+  const danger = norm.filter(h => /\bsubtle-danger\b/.test(h));
+  const disabled = norm.filter(h => !/\bsubtle-danger\b/.test(h) && /\bdisabled\b/.test(h));
+  const mid = norm.filter(h => !/\bsubtle-danger\b/.test(h) && !/\bdisabled\b/.test(h)).reverse();
+  const btns = [...danger, ...disabled, ...mid];
   return `<div class="ft-links">${links}</div>${btns.join("")}${main || (btns.length ? "" : closeBtn)}`;
 };
 const closeAll = () => { while ($("#modalRoot .modal")) closeModal(); };
 const pendingReopen = (source, ref) => ((D.reopens || {}).items || []).find(x => x.state === "pending" && x.source === source && [x.ref, x.key].includes(ref));
 const reopenMain = o => `<button class="btn primary" onclick="closeModal();reopenAct('${esc(o.id)}', true)">续做</button>`;
-const reopenSkip = o => `<button class="btn sm" title="不处理这次打回" onclick="closeModal();reopenAct('${esc(o.id)}', false)">忽略打回</button>`;
+const reopenSkip = o => `<button class="btn sm subtle-danger" title="不处理这次打回" onclick="closeModal();reopenAct('${esc(o.id)}', false)">忽略打回</button>`;
 // 菜单里没有可用操作时不显示「⋯」
 const moreIf = (key, name, items, cls) => items.some(Boolean) ? moreHtml(key, name, items, cls) : "";
 
@@ -1775,59 +1863,63 @@ function renderOverview() {
     $("#decideList").innerHTML = dec.map(it => {
       const o = it.obj;
       if (it.type === "await") {
-        return `<div class="row"><div class="row-main open-detail" role="button" tabindex="0" title="点开看原消息和要做什么"
-            onclick="openStartDetail('${o.id}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openStartDetail('${o.id}')}">
+        return `<div class="row"><div class="row-main open-detail" role="button" tabindex="0" title="点击或按 Enter 查看原消息和要做什么"
+            onclick="openStartDetail('${o.id}')" onkeydown="openOnEnter(event)">
           <div class="row-title"><span class="tag amber">确认开工</span>${o.project ? `<span class="tag">${esc(o.project)}</span>` : ''}<span>${esc(o.title)}</span></div>
           <div class="row-desc">${esc(SRC_MAP[o.source] || o.source)} · 等待你在手机或此处确认后才开工</div>
         </div><div class="row-acts">
-          <button class="btn sm" onclick="openStartDetail('${o.id}')">详情</button>
           <button class="btn sm primary" onclick="startDecision('${o.id}', true)">确认开工</button>
           ${moreHtml("await:" + o.id, o.title, [
             `<button class="btn sm" title="我已经自己处理完了：不再开工，需求移到「已处理」" onclick="startHandled('${o.id}', this)">已处理</button>`,
-            `<button class="btn sm" onclick="startDecision('${o.id}', false)">不做</button>`,
+            `<button class="btn sm subtle-danger" onclick="startDecision('${o.id}', false)">不做</button>`,
           ])}
         </div></div>`;
       }
       if (it.type === "reopen") {
-        return `<div class="row"><div class="row-main">
+        const openJs = o.source === 'req' ? `openReqDetail('${esc(o.ref)}')` : `openJiraDetail('${esc(o.key)}', false)`;
+        return `<div class="row"><div class="row-main open-detail" role="button" tabindex="0" title="点击或按 Enter 查看详情"
+            onclick="${openJs}" onkeydown="openOnEnter(event)">
           <div class="row-title"><span class="tag red">QA 打回</span>${o.project ? `<span class="tag">${esc(o.project)}</span>` : ''}<span>${esc(o.source === 'req' ? (o.summary || o.key || '群需求返工') : `${o.key || ''} ${o.summary || ''}`.trim())}</span></div>
           <div class="row-desc">${esc(o.who || '未知')} ${esc((o.at || '').slice(5, 16))} 打回${o.said ? `：「${esc(o.said.slice(0, 80))}」` : ''}</div>
           ${o.comment ? `<div class="row-desc">要改的：${esc(o.comment.slice(0, 160))}</div>` : ''}
         </div><div class="row-acts">
-          <button class="btn sm" onclick="${o.source === 'req' ? `openReqDetail('${esc(o.ref)}')` : `openJiraDetail('${esc(o.key)}', false)`}">详情</button>
           <button class="btn sm primary" onclick="reopenAct('${o.id}', true)">续做</button>
-          ${moreHtml("reopen:" + o.id, o.summary || o.key || "这次打回", [`<button class="btn sm" onclick="reopenAct('${o.id}', false)">忽略</button>`])}
+          ${moreHtml("reopen:" + o.id, o.summary || o.key || "这次打回", [`<button class="btn sm subtle-danger" onclick="reopenAct('${o.id}', false)">忽略</button>`])}
         </div></div>`;
       }
       if (it.type === "review") {
         const cfail = (o.compile || {}).status === "fail";
-        return `<div class="row"><div class="row-main">
+        return `<div class="row"><div class="row-main open-detail" role="button" tabindex="0" title="点击或按 Enter 查看审批与 Diff"
+            onclick="openApprove('${o.id}')" onkeydown="openOnEnter(event)">
           <div class="row-title"><span class="tag amber">待审核</span>${cfail ? '<span class="tag red">编译失败</span>' : ''}${o.project ? `<span class="tag">${esc(o.project)}</span>` : ''}<span>${esc(o.title)}</span></div>
           <div class="row-desc">${esc((o.final || {}).summary || '')}</div>
         </div><div class="row-acts">
-          <button class="btn sm primary" onclick="openApprove('${o.id}')">审批 / Diff</button>
+          <button class="btn sm primary" onclick="openApprove('${o.id}')">去审核</button>
           ${moreHtml("review:" + o.id, o.title, [
-            `<button class="btn sm" onclick="quickReject('${o.id}')">放弃</button>`,
+            `<button class="btn sm subtle-danger" onclick="quickReject('${o.id}')">放弃</button>`,
           ])}
         </div></div>`;
       }
       if (it.type === "desk") {
-        return `<div class="row"><div class="row-main">
+        return `<div class="row"><div class="row-main open-detail" role="button" tabindex="0" title="点击或按 Enter 查看桌面进度"
+            onclick="openDesk('${o.id}')" onkeydown="openOnEnter(event)">
           <div class="row-title">${deskTag(o)}${o.project ? `<span class="tag">${esc(o.project)}</span>` : ''}<span>${esc(o.title)}</span></div>
           <div class="row-desc">桌面端会话 ${esc(shortTime(o.finished))} 停下来了，处理完了吗？</div>
         </div><div class="row-acts">
-          <button class="btn sm" onclick="openDesk('${o.id}')">详情</button>
           <button class="btn sm primary" onclick="deskFinish('${o.id}',true)">处理完了</button>
+          ${moreHtml("desk:" + o.id, o.title, deskExtras(actBtn(false, true), o))}
         </div></div>`;
       }
       if (it.type === "worktime") {
-        return `<div class="row"><div class="row-main">
+        return `<div class="row"><div class="row-main open-detail" role="button" tabindex="0" title="点击或按 Enter 查看"
+            onclick="openWorktime('${esc(o.id)}')" onkeydown="openOnEnter(event)">
           <div class="row-title"><span class="tag ${WT_STATE[o.status][1]}">${esc(WT_STATE[o.status][0])}</span><span>月度工作时间分配统计</span></div>
           <div class="row-desc">${esc(o.error || (o.rows || []).map(r => `${r.project} ${r.ratio}%`).join("、"))}</div>
         </div><div class="row-acts"><button class="btn sm primary" onclick="openWorktime('${esc(o.id)}')">${o.status === "draft" ? "核对并提交" : "查看"}</button></div></div>`;
       }
       if (it.type === "collision") {
-        return `<div class="row"><div class="row-main">
+        return `<div class="row"><div class="row-main open-detail" role="button" tabindex="0" title="点击或按 Enter 查看流水线"
+            onclick="switchView('release')" onkeydown="openOnEnter(event)">
           <div class="row-title"><span class="tag red">versionCode 撞号</span>${o.project ? `<span class="tag">${esc(o.project)}</span>` : ''}<span>${esc(o.target)}</span></div>
           <div class="row-desc">${esc(o.suggest || o.summary)}</div>
         </div><div class="row-acts">
@@ -1840,7 +1932,6 @@ function renderOverview() {
         return `<div class="row">${detailMain(o, `
           <div class="row-title"><span class="tag ${m < 0 ? 'red' : 'amber'}">${m < 0 ? `承诺逾期 ${-m}m` : `${m}m 后到期`}</span><span>${esc(o.what)}</span></div>
           <div class="row-desc">对 ${esc(o.to)} · ${esc(o.chat || '')}</div>`)}<div class="row-acts">
-          ${detailBtn(o)}
           ${promBtns(o)}
         </div></div>`;
       }
@@ -1849,16 +1940,16 @@ function renderOverview() {
         return `<div class="row">${detailMain(o, `
           <div class="row-title"><span class="tag red">等待超时</span><span>${esc(o.what)}</span></div>
           <div class="row-desc">等 ${esc(o.to)} · 原定 ${shortTime(o.due)}</div>`)}<div class="row-acts">
-          ${detailBtn(o)}
           ${promBtns(o)}
         </div></div>`;
       }
-      return `<div class="row"><div class="row-main">
+      return `<div class="row"><div class="row-main open-detail" role="button" tabindex="0" title="点击或按 Enter 查看任务详情"
+          onclick="openApprove('${o.id}')" onkeydown="openOnEnter(event)">
         <div class="row-title"><span class="tag red">任务出错</span>${o.project ? `<span class="tag">${esc(o.project)}</span>` : ''}<span>${esc(o.title)}</span></div>
         <div class="row-desc">${esc((o.error || '').slice(0, 140))}</div>
       </div><div class="row-acts">
-        <button class="btn sm" onclick="openApprove('${o.id}')">查看</button>
-        <button class="btn sm" onclick="quickReject('${o.id}')">关闭</button>
+        <button class="btn sm primary" onclick="redoTask('${o.id}')">打回重做</button>
+        ${moreHtml("err:" + o.id, o.title, [`<button class="btn sm subtle-danger" onclick="quickReject('${o.id}')">放弃</button>`])}
       </div></div>`;
     }).join("");
   }
@@ -1878,9 +1969,9 @@ function renderOverview() {
   const askHtml = asks.length ? `<div class="row" style="background:rgba(245,158,11,.06)"><div class="row-main">
       <div class="row-title"><span class="tag amber">AI 拿不准 · 请你确认 ${asks.length}</span><span class="row-desc" style="margin:0">你的每次确认都会成为以后同类消息的判断先例</span></div>
       ${asks.slice(0, 5).map(r => `<div class="row-desc" style="display:flex;gap:6px;align-items:center;margin-top:6px">
-        <span style="flex:1;min-width:0;cursor:pointer" role="button" tabindex="0" title="点开看完整消息、前后对话和 AI 的判断" onkeydown="if(event.key==='Enter'){this.click()}" onclick="openReqDetail('${esc(r.message_id)}')">${r.project ? `<span class="tag">${esc(r.project)}</span>` : ''}${esc(r.chat)} · ${esc(r.sender)}：${esc((r.clean_content || '').slice(0, 70))}${(r.ai || {}).why ? ` <span class="mono" style="opacity:.7">（${esc(r.ai.why)}）</span>` : ''}${r.ask_more ? ` <span class="tag" title="同一段讨论里还有 ${r.ask_more} 条拿不准的消息，你确认这一条，它们跟着走">同一讨论 +${r.ask_more}</span>` : ''}</span>
-        <button class="btn sm" title="不是我的需求，移到已否决" onclick="overrideReq('${esc(r.message_id)}',false)">不是</button>
-        <button class="btn sm ok" title="确认是我的需求" onclick="overrideReq('${esc(r.message_id)}',true)">是我的</button></div>`).join("")}
+        <span style="flex:1;min-width:0;cursor:pointer" role="button" tabindex="0" title="点击或按 Enter 查看完整消息、前后对话和 AI 的判断" onkeydown="openOnEnter(event)" onclick="openReqDetail('${esc(r.message_id)}')">${r.project ? `<span class="tag">${esc(r.project)}</span>` : ''}${esc(r.chat)} · ${esc(r.sender)}：${esc((r.clean_content || '').slice(0, 70))}${(r.ai || {}).why ? ` <span class="mono" style="opacity:.7">（${esc(r.ai.why)}）</span>` : ''}${r.ask_more ? ` <span class="tag" title="同一段讨论里还有 ${r.ask_more} 条拿不准的消息，你确认这一条，它们跟着走">同一讨论 +${r.ask_more}</span>` : ''}</span>
+        <button class="btn sm primary" title="确认是我的需求" onclick="overrideReq('${esc(r.message_id)}',true)">是我的</button>
+        ${moreHtml("ask:" + r.message_id, r.clean_content || "这条消息", [dingtalkBtn(r.message_id, "sm"), `<button class="btn sm subtle-danger" title="不是我的需求，移到已否决" onclick="overrideReq('${esc(r.message_id)}',false)">不是我的</button>`])}</div>`).join("")}
     </div></div>` : "";
   if (!reqs.length) {
     $("#reqList").innerHTML = askHtml + `<div class="empty">暂无待处理的指派需求</div>`;
@@ -1906,7 +1997,8 @@ function renderOverview() {
       const cardCls = isHigh ? 'is-high' : isAsk ? 'is-ask' : isMine ? 'is-mine' : 'is-other';
       const descText = ai.action || ai.summary || (l.clean_content || '').slice(0, 120);
       const hasAction = Boolean(ai.action);
-      return `<div class="req-card ${cardCls}">
+      return `<div class="req-card ${cardCls} open-detail" role="button" tabindex="0" title="点击或按 Enter 查看完整消息、前后对话和全部操作"
+        onclick="cardOpen(event, () => openReqDetail('${esc(l.message_id)}'))" onkeydown="openOnEnter(event)">
         <div class="req-card-hd">
           <div class="req-card-tags">
             ${l.project ? `<span class="tag accent">${esc(l.project)}</span>` : ''}
@@ -1928,9 +2020,13 @@ function renderOverview() {
         <div class="req-card-ft">
           <div class="req-card-meta">${esc(l.chat)} · ${esc(l.sender)}</div>
           <div class="req-card-acts">
-            <button class="btn sm" title="看完整消息、前后对话和 AI 的判断" onclick="openReqDetail('${esc(l.message_id)}')">详情</button>
             ${acts.main}
-            ${moreIf("req:" + l.message_id, ai.title || "这条需求", [dingtalkBtn(l.message_id, "sm"), ...acts.menu])}
+            ${moreIf("req:" + l.message_id, ai.title || "这条需求", (() => {
+              const dt = dingtalkBtn(l.message_id, "sm");
+              const m = acts.menu.filter(Boolean);
+              const tail = m.length && /subtle-danger/.test(m[m.length - 1]) ? m.pop() : "";
+              return [...m, dt, tail];
+            })())}
           </div>
         </div>
       </div>`;
@@ -1949,11 +2045,11 @@ function renderOverview() {
         const [tLbl, tCls] = task ? (STATUS_LABEL[task.status] || [task.status, ""]) : ["", ""];
         const isRunning = tActive && ["running", "desktop"].includes(task.status);
         const styleAttr = tActive ? ` style="${jiraTaskBorderStyle(task)}"` : "";
-        return `<div class="row"${styleAttr}><div class="row-main">
+        return `<div class="row"${styleAttr}><div class="row-main open-detail" role="button" tabindex="0" title="点击或按 Enter 查看工单详情"
+            onclick="cardOpen(event, () => openJiraDetail('${esc(j.key)}', false))" onkeydown="openOnEnter(event)">
           <div class="row-title"><a class="mono" href="${esc(j.url)}" target="_blank">${esc(j.key)}</a><span class="tag">${esc(j.mapped_project || j.project || '')}</span><span class="tag">${esc(j.status)}</span>${tActive ? `<span class="tag ${tCls}" title="自主任务 ${esc(task.id)}">${isRunning ? '<span class="req-pulse"></span>' : ''}自主·${tLbl}</span>` : ''}${deskTag(desk)}</div>
           <div class="row-desc">${esc(j.summary)}</div>
         </div><div class="row-acts">
-          <button class="btn sm" onclick="openJiraDetail('${esc(j.key)}', false)">详情</button>
           ${acts.main}
           ${moreIf(acts.more, j.key, acts.menu)}
         </div></div>`;
@@ -1967,7 +2063,6 @@ function renderOverview() {
     : proms.map(p => { const warn = dueWarn(p.due); return `<div class="row${warn.row}">${detailMain(p, `
         <div class="row-title">${esc(p.what)}</div>
         <div class="row-meta"><span>对 ${esc(p.to)}</span><span class="mono">截止 ${shortTime(p.due)}</span>${warn.tag}</div>`)}<div class="row-acts">
-        ${detailBtn(p)}
         ${promBtns(p)}
       </div></div>`; }).join("");
 
@@ -1987,7 +2082,6 @@ function renderOverview() {
     : waits.map(w => { const warn = dueWarn(w.due); return `<div class="row${warn.row}">${detailMain(w, `
         <div class="row-title">${esc(w.what)}</div>
         <div class="row-meta"><span>等 ${esc(w.to)}</span><span class="mono">期望 ${shortTime(w.due)}</span>${warn.tag}</div>`)}<div class="row-acts">
-        ${detailBtn(w)}
         ${promBtns(w)}
       </div></div>`; }).join("");
   const wClosed = ((D.waits || {}).closed || []).filter(w => !w.project || (isMyProj(w.project) && matchProj(w.project)));
@@ -2055,13 +2149,13 @@ function renderEngine() {
   const ws = (auto.waiting || []).filter(w => isMyProj(w.project) && matchProj(w.project || "") && !deskOf("req", [w.root]));      // 桌面端在处理的列在下面的任务队列里
   $("#waitSettlePanel").hidden = !ws.length;
   $("#waitSettleCount").textContent = ws.length;
-  $("#waitSettleList").innerHTML = ws.map(w => `<div class="row"><div class="row-main">
+  $("#waitSettleList").innerHTML = ws.map(w => `<div class="row"><div class="row-main open-detail" role="button" tabindex="0" title="点击或按 Enter 查看详情"
+      onclick="openReqDetail('${esc(w.root)}')" onkeydown="openOnEnter(event)">
     <div class="row-title"><span class="tag amber">等待定稿</span><span class="tag">${esc(w.project || '')}</span><span>${esc(w.title || w.root)}</span></div>
     <div class="row-desc">${esc(w.reason || w.missing || '等待会话安静后由 AI 判断是否定稿')}</div>
   </div><div class="row-acts">
-    <button class="btn sm" onclick="openReqDetail('${esc(w.root)}')">详情</button>
     <button class="btn sm primary" onclick="waitAct('${esc(w.root)}', true)">不等了，派活</button>
-    ${moreHtml("wait:" + w.root, w.title || "这条需求", [`<button class="btn sm" onclick="waitAct('${esc(w.root)}', false)">不自动做</button>`])}
+    ${moreHtml("wait:" + w.root, w.title || "这条需求", [dingtalkBtn(w.root, "sm"), `<button class="btn sm subtle-danger" onclick="waitAct('${esc(w.root)}', false)">不自动做</button>`])}
   </div></div>`).join("");
 
   // 待确认开工的还不算 AI 任务，只在「今日待办 › 待你处理」里出现，确认后才进队列
@@ -2080,20 +2174,28 @@ function renderEngine() {
 
 function renderDeskRow(d) {
   const say = { opened: "草稿已在桌面版 Claude 里打开，还没点发送", working: "正在桌面版 Claude 里处理", confirm: "桌面端会话已经停下来了，处理完了吗？" }[d.status];
-  return `<div class="row"><div class="row-main" style="cursor:pointer" onclick="openDesk('${d.id}')" title="点击查看桌面进度">
+  const act = actBtn(false, true);
+  return `<div class="row"><div class="row-main open-detail" role="button" tabindex="0" onclick="openDesk('${d.id}')" onkeydown="openOnEnter(event)" title="点击或按 Enter 查看桌面进度">
     <div class="row-title">${deskTag(d)}<span class="tag">${esc(SRC_MAP[d.source] || d.source)}</span>${d.project ? `<span class="tag accent">${esc(d.project)}</span>` : ''}<span>${esc(d.title)}</span></div>
     <div class="row-desc">${say}</div>
     <div class="row-meta mono"><span>${d.started ? `开始 ${esc(shortTime(d.started))}` : `打开 ${esc(shortTime(d.opened))}`}</span></div>
   </div><div class="row-acts">
     ${d.status === "confirm" ? `<button class="btn sm primary" onclick="deskFinish('${d.id}',true)">处理完了</button>` : ''}
-    <button class="btn sm" onclick="openDesk('${d.id}')">桌面进度</button>
+    ${moreIf("qdesk:" + d.id, d.title, [deskDone(act, d), ...deskExtras(act, d)])}
   </div></div>`;
 }
 
 function renderTaskRow(t) {
   const [lbl, cls] = STATUS_LABEL[t.status] || [t.status, ""];
   const comp = (t.compile || {}).status;
-  return `<div class="row"><div class="row-main" style="cursor:pointer" onclick="openApprove('${t.id}')" title="点击查看执行详情和结果">
+  const main = t.status === "review" ? `<button class="btn sm primary" onclick="openApprove('${t.id}')">去审核</button>`
+    : t.status === "error" ? `<button class="btn sm primary" onclick="redoTask('${t.id}')">打回重做</button>` : "";
+  const menu = [
+    ["done", "rejected"].includes(t.status) && `<button class="btn sm" onclick="redoTask('${t.id}')">打回重做</button>`,
+    ["running", "queued"].includes(t.status) && `<button class="btn sm subtle-danger" onclick="cancelTask('${t.id}')">停止</button>`,
+    ["review", "desktop", "error"].includes(t.status) && `<button class="btn sm subtle-danger" onclick="quickReject('${t.id}')">放弃</button>`,
+  ];
+  return `<div class="row"><div class="row-main open-detail" role="button" tabindex="0" onclick="openApprove('${t.id}')" onkeydown="openOnEnter(event)" title="点击或按 Enter 查看执行详情和结果">
     <div class="row-title">
       <span class="tag ${cls}">${lbl}</span>
       <span class="tag">${esc(SRC_MAP[t.source] || t.source)}</span>
@@ -2104,8 +2206,8 @@ function renderTaskRow(t) {
     <div class="row-desc">${esc(((t.status === 'queued' && t.wait_reason) || (t.final || {}).summary || t.error || '').slice(0, 160))}</div>
     <div class="row-meta mono"><span>${esc(t.id)}</span><span>${shortTime(t.created)}</span>${t.branch ? `<span>${esc(t.branch)}</span>` : ''}${(t.token_totals || {}).total ? `<span title="输入 ${t.token_totals.input} / 输出 ${t.token_totals.output} / 缓存创建 ${t.token_totals.cache_create} / 缓存读取 ${t.token_totals.cache_read}">${fmtTok(t.token_totals.total)} tok</span>` : ''}</div>
   </div><div class="row-acts">
-    <button class="btn sm ${['review', 'error'].includes(t.status) ? 'primary' : ''}" onclick="openApprove('${t.id}')">${t.status === 'review' ? '审批 / 详情' : '详情'}</button>
-    ${['running', 'queued'].includes(t.status) ? `<button class="btn sm danger" onclick="cancelTask('${t.id}')">停止</button>` : ''}
+    ${main}
+    ${moreIf("task:" + t.id, t.title, menu)}
   </div></div>`;
 }
 
@@ -2273,8 +2375,8 @@ function renderDailyPanels() {
         <div class="row-title"><span class="tag ${r.status === 'triggered' ? 'red' : r.status === 'done' ? 'green' : 'accent'}">${r.status === 'triggered' ? '已触发' : r.status === 'done' ? '已完成' : '等待中'}</span>${r.project ? `<span class="tag">${esc(r.project)}</span>` : ''}<span>${esc(r.title)}</span></div>
         <div class="row-meta">${r.kind === 'time' ? `定时 ${esc(r.due_at)}` : `事件 ${esc(r.event_type)} ${esc(r.match || '')}`}${r.triggered_detail ? ` · ${esc(r.triggered_detail)}` : ''}</div>
       </div><div class="row-acts">
-        ${r.status !== 'done' ? `<button class="btn sm ok" onclick="remAct('${r.id}','done')">完成</button>` : ''}
-        <button class="btn sm ghost" onclick="remAct('${r.id}','delete')">删</button>
+        ${r.status !== 'done' ? `<button class="btn sm primary" onclick="remAct('${r.id}','done')">完成</button>` : ''}
+        <button class="btn sm subtle-danger" onclick="remAct('${r.id}','delete')">删</button>
       </div></div>`).join("");
 
   // Calendar + Todos
@@ -2298,7 +2400,7 @@ function renderDailyPanels() {
         <div class="row-meta"><span>${esc(m.meeting)}</span><span class="mono">${esc(m.time)}</span></div>
       </div><div class="row-acts">
         <button class="btn sm" onclick="minToPromiseIdx(${idx})">转承诺</button>
-        <button class="btn sm ok" onclick="minAct('${esc(m.id)}','done')">✓</button>
+        <button class="btn sm primary" onclick="minAct('${esc(m.id)}','done')">✓</button>
       </div></div>`).join("");
 }
 
@@ -2441,9 +2543,12 @@ async function startHandled(tid, btn, inModal) {
   loadData();
 }
 async function startDecision(tid, go, inModal) {
-  const a = await askText(go ? "开工" : "不做", go ? "补充给 Claude 的意见（可留空）" : "不做理由（可留空，将提炼为项目规则）", { okLabel: go ? "开工" : "不做" });
-  if (!a) return;
-  const text = a.text;
+  let text = "";
+  if (!go) {
+    const a = await askText("不做", "不做理由（可留空，将提炼为项目规则）", { okLabel: "不做" });
+    if (!a) return;
+    text = a.text;
+  }
   const r = await post(`/api/auto/${go ? 'start_go' : 'start_no'}`, { id: tid, text });
   toast(r.msg || (r.ok ? "已处理" : "失败"));
   if (r.ok && inModal) closeModal();
@@ -2505,26 +2610,34 @@ function openVerify(root, ids) {
   _vf = { root, ids, draft: run.draft || "" };
   const line = (label, html) => html ? `<div class="field"><label>${label}</label><div style="font-size:12.5px;line-height:1.6">${html}</div></div>` : "";
   const meta = `<div class="row-meta"><span>${esc(run.project || "")}</span><span class="mono">${esc(run.finished || run.started || "")}</span>${typeof run.cost === "number" ? `<span class="mono">$${run.cost.toFixed(2)}</span>` : ""}</div>`;
-  const again = `<button class="btn ghost" onclick="closeModal();startVerify(_vf.ids)">重新查证</button>`;
+  const srcId = (ids && ids[0]) || root;
+  const again = `<button class="btn" onclick="closeModal();startVerify(_vf.ids)">重新查证</button>`;
+  const handledBtn = `<button class="btn" onclick="closeModal();markHandled(_vf.ids,true)">已处理</button>`;
   if (run.status !== "done") {
     return openModal("查证失败", `${meta}
       ${line("原因", esc(run.error || "未知错误"))}
       ${run.raw ? `<div class="field"><label>AI 的原始输出（末尾部分）</label><pre class="vf-raw">${esc(run.raw)}</pre></div>` : ""}`,
-      `${again}<button class="btn primary" onclick="closeModal()">关闭</button>`, "wide");
+      detailFoot(dingtalkBtn(srcId), [handledBtn], `<button class="btn primary" onclick="closeModal();startVerify(_vf.ids)">重新查证</button>`), "wide");
   }
   const [oLbl, oCls] = VERIFY_OUTCOME[run.outcome] || [run.outcome, ""];
   const ev = (run.evidence || []).map(e => `<div class="vf-ev"><span class="mono">${esc(e.path)}${e.line ? ":" + e.line : ""}</span>${e.note ? `<span>${esc(e.note)}</span>` : ""}</div>`).join("");
   const draftBtn = cls => run.draft ? `<button class="btn ${cls}" onclick="verifyReply()">${run.outcome === "unclear" ? "用草稿追问" : "用草稿回复"}</button>` : "";
+  const hasDraft = Boolean(run.draft);
   openModal("查证结论", `
     <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"><span class="tag ${oCls}">${oLbl}</span></div>
     ${meta}
     ${line("结论", esc(run.conclusion || ""))}
     ${line("还缺什么", esc(run.missing || ""))}
     ${ev ? `<div class="field"><label>依据</label><div class="vf-evs">${ev}</div></div>` : line("依据", "没有给出可定位的依据，结论请自己再核对一下")}
-    ${run.draft ? `<div class="field"><label>回复草稿（不会自动发，点下面的按钮后还能改）</label><div class="vf-draft">${esc(run.draft)}</div></div>` : ""}`,
-    again + (run.outcome === "needs_change"
-      ? `${draftBtn("")}<button class="btn primary" title="把这次查证的结论带给执行的 AI，不用重查" onclick="closeModal();startReq(_vf.ids)">转成开发任务</button>`
-      : draftBtn("primary") || `<button class="btn primary" onclick="closeModal()">关闭</button>`), "wide");
+    ${hasDraft ? `<div class="field"><label>回复草稿（不会自动发，点下面的按钮后还能改）</label><div class="vf-draft">${esc(run.draft)}</div></div>` : ""}`,
+    detailFoot(dingtalkBtn(srcId),
+      run.outcome === "needs_change" ? [draftBtn(""), again, handledBtn]
+        : hasDraft ? [again, handledBtn]
+        : [again],
+      run.outcome === "needs_change"
+        ? `<button class="btn primary" title="把这次查证的结论带给执行的 AI，不用重查" onclick="closeModal();startReq(_vf.ids)">转成开发任务</button>`
+        : hasDraft ? draftBtn("primary")
+        : `<button class="btn primary" onclick="closeModal();markHandled(_vf.ids,true)">已处理</button>`), "wide");
 }
 async function verifyReply() {
   const ctx = _vf;
@@ -2646,7 +2759,7 @@ async function startJira(key, btn) {
     toast("派活失败：" + (e.message || e));
   }
 }
-const jiraInProgress = j => ["处理中", "in progress"].includes(String(j.status || "").trim().toLowerCase());
+const jiraCanResolve = j => !["已解决", "resolved", "qa review", "已关闭", "closed", "done"].includes(String(j.status || "").trim().toLowerCase());
 async function resolveJira(key, btn, inModal) {
   const task = buildJiraTaskMap()[String(key).toUpperCase()];
   if (task && ["awaiting", "queued", "running", "desktop", "review", "error"].includes(task.status) &&
@@ -2876,13 +2989,18 @@ async function openReqDetail(id) {
     <div class="field"><label>原消息与前后对话</label><div class="talk">${talkHtml(r, it.conversation_id, 5)}</div></div>`;
   const mid = esc(it.message_id), g = it.handled ? null : groupReqs().find(x => x.items.some(i => i.message_id === it.message_id));
   const reqTask = buildReqTaskMap(), task = reqTask[it.message_id], ro = pendingReopen("req", it.message_id);
-  const claim = `<button class="btn ok" title="确认是我的需求" onclick="closeAll();overrideReq('${mid}',true)">是我的</button>`;
+  const ws = !it.handled ? waitSettleOf(it.req_root || it.message_id) : null;
+  const claim = `<button class="btn primary" title="确认是我的需求" onclick="closeAll();overrideReq('${mid}',true)">是我的</button>`;
   const acts = g ? reqActs(g, reqTask, true)
-    : it.handled || it.show ? { main: ro ? reopenMain(ro) : "", menu: [ro && reopenSkip(ro),
+    : ws ? { main: `<button class="btn primary" onclick="closeModal();waitAct('${esc(ws.root)}',true)">不等了，派活</button>`,
+        menu: [`<button class="btn sm" title="已经处理完了，移到已处理" onclick="closeModal();markHandled(['${mid}'],true)">已处理</button>`,
+               `<button class="btn sm subtle-danger" onclick="closeModal();waitAct('${esc(ws.root)}',false)">不自动做</button>`] }
+    : it.handled || it.show ? { main: ro ? reopenMain(ro) : "", menu: [
         task && `<button class="btn sm" onclick="openApprove('${esc(task.id)}')">任务详情</button>`,
-        it.handled && `<button class="btn sm" title="放回待处理需求" onclick="closeAll();markHandled(['${mid}'],false)">恢复</button>`] }
-    : { main: it.ask ? claim : "", menu: [it.ask ? `<button class="btn sm" title="移到已否决" onclick="closeModal();overrideReq('${mid}',false)">不是我的</button>`
-        : claim.replace('class="btn ok"', 'class="btn sm ok"')] };
+        it.handled && `<button class="btn sm" title="放回待处理需求" onclick="closeAll();markHandled(['${mid}'],false)">恢复</button>`,
+        ro && reopenSkip(ro)] }
+    : { main: it.ask ? claim : "", menu: [it.ask ? `<button class="btn sm subtle-danger" title="移到已否决" onclick="closeModal();overrideReq('${mid}',false)">不是我的</button>`
+        : claim.replace('class="btn primary"', 'class="btn sm primary"')] };
   const foot = detailFoot(dingtalkBtn(it.message_id), acts.menu, acts.main);
   replaceModal(`消息详情 · ${it.sender}`, body, foot, "wide");
 }
@@ -2913,7 +3031,7 @@ async function openStartDetail(tid) {
   const awaiting = it.status === "awaiting", cur = (r.messages || []).find(m => m.current) || {};
   const foot = detailFoot(it.source === "jira" ? jiraLink(it.ref) : dingtalkBtn(cur.message_id), awaiting ? [
     `<button class="btn sm" title="我已经自己处理完了：不再开工，需求移到「已处理」" onclick="startHandled('${esc(it.id)}', this, true)">已处理</button>`,
-    `<button class="btn sm" onclick="startDecision('${esc(it.id)}', false, true)">不做</button>`] : [],
+    `<button class="btn sm subtle-danger" onclick="startDecision('${esc(it.id)}', false, true)">不做</button>`] : [],
     awaiting ? `<button class="btn primary" onclick="startDecision('${esc(it.id)}', true, true)">确认开工</button>` : "");
   replaceModal(it.title, body, foot, "wide");
 }
@@ -3031,11 +3149,12 @@ async function renderApprove(tid) {
     ${rounds ? `<div class="field"><label>Claude 执行过程（每一轮的完整输出）</label>${rounds}</div>` : ''}
     ${timeline ? `<details class="field"><summary style="cursor:pointer;font-size:12px">执行时间线（${(t.log || []).length} 条）</summary><div style="margin-top:6px">${timeline}</div></details>` : ''}
   `, detailFoot(srcLink(t.source, t.ref), [
+    t.status === 'review' && `<button class="btn" onclick="feedbackTask('${tid}')">打回接着改</button>`,
     t.status !== 'desktop' && takeoverBtn,
-    ['done', 'rejected', 'error'].includes(t.status) && `<button class="btn sm" title="结果有问题时，带上新信息让它在原会话里重做；已合并的内容会在其基础上修正" onclick="redoTask('${tid}')">打回重做</button>`,
-    ['running', 'queued'].includes(t.status) && `<button class="btn sm danger" onclick="closeModal();cancelTask('${tid}')">停止</button>`,
-    ['review', 'desktop', 'error'].includes(t.status) && `<button class="btn sm danger" onclick="closeModal();quickReject('${tid}')">放弃</button>`],
-    t.status === 'review' ? `<button class="btn" onclick="feedbackTask('${tid}')">打回接着改</button>${okBtns}`
+    ['running', 'queued'].includes(t.status) && `<button class="btn sm subtle-danger" onclick="closeModal();cancelTask('${tid}')">停止</button>`,
+    ['review', 'desktop', 'error'].includes(t.status) && `<button class="btn sm subtle-danger" onclick="closeModal();quickReject('${tid}')">放弃</button>`],
+    t.status === 'review' ? okBtns
+    : ['done', 'rejected', 'error'].includes(t.status) ? `<button class="btn primary" title="结果有问题时，带上新信息让它在原会话里重做；已合并的内容会在其基础上修正" onclick="redoTask('${tid}')">打回重做</button>`
     : t.status === 'desktop' ? `${takeoverBtn}<button class="btn primary" title="不等自动判断，马上核对改动、重写结论并回到待审核。会话还在执行时请先在桌面端停掉它" onclick="takeoverDone('${tid}')">续接完了，重新审核</button>` : ""), "wide");
 }
 async function redoTask(tid) {
@@ -3519,9 +3638,10 @@ function openHandledDrawer() {
       </div>
     </div>` : '';
     const taskBtn = t
-      ? `<button class="btn sm ${t.status === 'review' ? 'primary' : 'ok'}" title="打开 AI 自主任务详情 ${esc(t.id)}" onclick="openApprove('${esc(t.id)}')">${t.status === 'review' ? '去审核' : '任务详情'}</button>`
+      ? `<button class="btn sm ${t.status === 'review' ? 'primary' : ''}" title="打开 AI 自主任务详情 ${esc(t.id)}" onclick="openApprove('${esc(t.id)}')">${t.status === 'review' ? '去审核' : '任务详情'}</button>`
       : '';
-    return `<div class="row"><div class="row-main">
+    return `<div class="row"><div class="row-main open-detail" role="button" tabindex="0" title="点击或按 Enter 查看详情"
+        onclick="openReqDetail('${esc(r.message_id)}')" onkeydown="openOnEnter(event)">
       <div class="row-title">
         ${r.project ? `<span class="tag accent">${esc(r.project)}</span>` : ''}
         <span class="tag">${esc(r.chat)}</span>
@@ -3531,31 +3651,33 @@ function openHandledDrawer() {
       <div class="row-desc">${esc((r.clean_content || '').slice(0, 140))}</div>
       ${taskBox}
       <div class="row-meta mono"><span>${esc(r.sender)}</span><span>${shortTime(r.when)}</span><span>处理于 ${esc(r.handled)}</span></div>
-    </div><div class="row-acts"><button class="btn sm" onclick="openReqDetail('${esc(r.message_id)}')">详情</button>${moreHtml("done:" + r.message_id, reqTitle, [
-      taskBtn,
+    </div><div class="row-acts">${t && t.status === 'review' ? taskBtn : ''}${moreHtml("done:" + r.message_id, reqTitle, [
+      dingtalkBtn(r.message_id, "sm"),
+      t && t.status !== 'review' ? taskBtn : '',
       `<button class="btn sm" title="放回待处理需求" onclick="markHandled(['${esc(r.message_id)}'],false);closeModal()">恢复</button>`])}</div></div>`;
   }).join("") || `<div class="empty">暂无已处理需求</div>`, "", "wide");
 }
 
 function openVetoDrawer() {
   const veto = (D.requirements || []).filter(r => !r.show && !r.handled && isMyProj(r.project));
-  openModal(`AI 判定非需求（${veto.length}）`, veto.slice(0, 30).map(r => `<div class="row"><div class="row-main">
+  openModal(`AI 判定非需求（${veto.length}）`, veto.slice(0, 30).map(r => `<div class="row"><div class="row-main open-detail" role="button" tabindex="0" title="点击或按 Enter 查看详情"
+      onclick="openReqDetail('${esc(r.message_id)}')" onkeydown="openOnEnter(event)">
     <div class="row-title"><span class="tag">${esc(r.chat)}</span><span>${esc(r.sender)}</span></div>
     <div class="row-desc">${esc((r.clean_content || '').slice(0, 120))}</div>
-  </div><div class="row-acts"><button class="btn sm" onclick="openReqDetail('${esc(r.message_id)}')">详情</button>${moreHtml("veto:" + r.message_id, "这条消息", [
-    `<button class="btn sm ok" title="纠正为我的需求" onclick="overrideReq('${esc(r.message_id)}',true);closeModal()">其实是需求</button>`])}</div></div>`).join("") || `<div class="empty">暂无被否决消息</div>`, "", "wide");
+  </div><div class="row-acts"><button class="btn sm primary" title="纠正为我的需求" onclick="overrideReq('${esc(r.message_id)}',true);closeModal()">是我的</button>${moreIf("veto:" + r.message_id, "这条消息", [
+    dingtalkBtn(r.message_id, "sm")])}</div></div>`).join("") || `<div class="empty">暂无被否决消息</div>`, "", "wide");
 }
 
 function openJiraPool() {
   const qa = ((D.jira || {}).qa || []).filter(j => isMyProj(j.mapped_project) && matchProj(j.mapped_project || ""));
   const pool = ((D.jira || {}).fresh_active || []).filter(j => isMyProj(j.mapped_project) && matchProj(j.mapped_project || ""));
-  const row = j => `<div class="row" style="cursor:pointer" onclick="openJiraDetail('${esc(j.key)}', true)"><div class="row-main">
-    <div class="row-title"><a class="mono" href="${esc(j.url)}" target="_blank" onclick="event.stopPropagation()">${esc(j.key)}</a><span class="tag accent">${esc(j.mapped_project || j.project)}</span><span class="tag">${esc(j.status)}</span>${j.priority ? `<span class="tag">${esc(j.priority)}</span>` : ''}<span class="tag">${esc(j.assignee || '未指派')}</span></div>
+  const row = j => `<div class="row open-detail" role="button" tabindex="0" title="点击或按 Enter 查看工单详情"
+      onclick="cardOpen(event, () => openJiraDetail('${esc(j.key)}', true))" onkeydown="openOnEnter(event)"><div class="row-main">
+    <div class="row-title"><a class="mono" href="${esc(j.url)}" target="_blank">${esc(j.key)}</a><span class="tag accent">${esc(j.mapped_project || j.project)}</span><span class="tag">${esc(j.status)}</span>${j.priority ? `<span class="tag">${esc(j.priority)}</span>` : ''}<span class="tag">${esc(j.assignee || '未指派')}</span></div>
     <div class="row-desc">${esc(j.summary)}</div>
     <div class="row-meta mono">${j.reporter ? `<span>报告人 ${esc(j.reporter)}</span>` : ''}${j.created ? `<span>创建 ${esc(j.created)}</span>` : ''}${j.updated ? `<span>更新 ${esc(j.updated)}</span>` : ''}</div>
-  </div><div class="row-acts" onclick="event.stopPropagation()">
-    <button class="btn sm" onclick="openJiraDetail('${esc(j.key)}', true)">详情</button>
-    <button class="btn sm ghost" onclick="window.open('${esc(j.url)}','_blank')">打开 Jira ↗</button>
+  </div><div class="row-acts">
+    ${moreIf("pool:" + j.key, j.key, [jiraExtLink(j.url)])}
   </div></div>`;
   openModal(`全部 Jira 与待验证（QA ${qa.length} / 活跃 ${pool.length}）`,
     `<div style="font-size:12px;font-weight:600;color:var(--accent)">近期活跃（${pool.length}）</div>` +
@@ -3621,7 +3743,7 @@ async function openJiraDetail(key, fromPool) {
     ${cmtHtml}`;
   const ro = pendingReopen("jira", j.key);
   const foot = detailFoot(`${backBtn}<a class="btn" href="${esc(j.url)}" target="_blank">在 Jira 打开 ↗</a>`,
-    [ro && reopenSkip(ro), ...jActs.menu], ro ? reopenMain(ro) : jActs.main);
+    [...jActs.menu, ro && reopenSkip(ro)], ro ? reopenMain(ro) : jActs.main);
   replaceModal(`${esc(j.key)} · Jira 详情`, body, foot, "wide");
 }
 
