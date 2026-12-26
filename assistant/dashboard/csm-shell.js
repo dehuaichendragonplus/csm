@@ -1730,7 +1730,6 @@
           <div class="csm-shell-hd">
             <h3>周报总结</h3>
             <div style="display:flex;gap:8px;align-items:center">
-              <button class="csm-btn" id="csm-weekly-reload">↻ 刷新</button>
               <button class="csm-btn" id="csm-weekly-close">✕ 关闭</button>
             </div>
           </div>
@@ -1740,10 +1739,6 @@
       const close = () => ov.classList.add('hidden');
       ov.querySelector('#csm-weekly-close').onclick = close;
       ov.onclick = e => { if (e.target === ov) close(); };
-      ov.querySelector('#csm-weekly-reload').onclick = () => {
-        const fr = ov.querySelector('#csm-weekly-frame');
-        if (fr) fr.src = `/weekly?t=${Date.now()}`;
-      };
       document.addEventListener('keydown', e => {
         if (e.key === 'Escape' && !ov.classList.contains('hidden')) close();
       });
