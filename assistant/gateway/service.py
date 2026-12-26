@@ -86,7 +86,7 @@ class _LiveSlot:
         self.cfg: dict[str, Any] = {}
         self.last_used = time.time()
         self.turn: dict[str, Any] | None = None
-        # 每条在途消息的回执信息（按发送顺序与 result 一一对应）
+        # 每条在途消息的回执信息（按发送顺序；一个 result 可能一次消费多条，见 ExecutionResult.consumed）
         self.pending: deque[dict[str, Any]] = deque()
 
     def alive(self) -> bool:
@@ -97,6 +97,25 @@ class _LiveSlot:
 
 
 _ROUTE_PENDING_TTL = 900.0
+_PROGRESS_KEEP = 20  # 进度窗每个项目最多保留多少条节点说明
+
+
+def _act_kind(step: str) -> str:
+    tool = step.split(" ", 1)[0]
+    if tool == "Bash":
+        return "cmd"
+    if tool in ("Edit", "MultiEdit", "Write", "NotebookEdit"):
+        return "edit"
+    if tool in ("Read", "Grep", "Glob"):
+        return "read"
+    return "other"
+
+
+def _msg_ts(m: dict[str, Any]) -> float:
+    try:
+        return time.mktime(time.strptime(str(m.get("ts") or ""), "%Y-%m-%d %H:%M:%S"))
+    except ValueError:
+        return 0.0
 
 
 class GatewayService(FeaturesMixin):
@@ -178,6 +197,7 @@ class GatewayService(FeaturesMixin):
             model=cfg.get("route_model") or "haiku",
             cwd=self.data_dir,
             on_usage=lambda res: self.store.record_usage(res.tokens, cost_usd=res.cost_usd, model=cfg.get("route_model") or "haiku"),
+            on_error=lambda err, final: self.store.append_history("route_ai_error", error=err[:200], final=final),
         )
 
     def get_config(self) -> dict[str, Any]:
@@ -917,6 +937,14 @@ class GatewayService(FeaturesMixin):
             out.append({**r, "ago": f"{ago // 60}分钟" if ago >= 60 else f"{ago}秒"})
         return out
 
+    def _replies_for_ai(self) -> list[dict[str, Any]]:
+        """各会话最近的回复摘要：「这个单子」「分错了」这类指代，线索常常只在上一条回复里。"""
+        out = []
+        for m in self.store.list_messages(20):
+            if m.get("role") == "assistant" and time.time() - _msg_ts(m) <= 1800:
+                out.append({"project": m.get("project") or "", "text": str(m.get("text") or "")})
+        return out[-3:]
+
     def _enqueue_route(self, item: tuple) -> None:
         with self._live_lock:
             if self._route_worker is None or not self._route_worker.is_alive():
@@ -1005,13 +1033,16 @@ class GatewayService(FeaturesMixin):
         return f"{held['text']}\n\n{text}".strip()
 
     def _flush_held_media(self, hid: str) -> None:
-        """暂存的图片等不到文字说明：单独按通用问题处理，绝不丢弃。"""
+        """暂存的图片等不到文字说明：跟随最近聊的项目，没有就按通用问题处理，绝不丢弃。"""
         with self._route_lock:
             held = self._held_media
             if not held or held["id"] != hid:
                 return
             self._held_media = None
-            decision = self._dispatch_decision(None, held["text"], "")
+            p, age = self._sticky(held["cfg"])
+            if age is None or age > held["hold"] + float(held["cfg"].get("route_sticky_sec") or 600):
+                p = None
+            decision = self._dispatch_decision(p, held["text"], "跟随上一条消息（仅图片/文件）" if p else "")
             decision["extra_msg_ids"] = held["msg_ids"][:-1]
             self._absorb_pending(decision)
         self._launch_turn(decision, held["msg"], held["cfg"], held["text"])
@@ -1093,24 +1124,21 @@ class GatewayService(FeaturesMixin):
                 return self._dispatch_decision(p, text, f"{_source_label(kind)}：{why}")
             return self._dispatch_decision(pinned_p, text, "固定项目")
 
-        # 5.5) 只有图片 / 文件、没有文字（常见：先发截图再发语音说明）：跟随上一条的分配，不单独追问
+        # 5.5) 只有图片 / 文件、没有文字（常见：先发截图再发语音说明）：先等说明，合起来按内容分配
         if media_only:
             if pending:
                 # 有消息在等选项目：图片并进去，选完一起处理
                 self._merge_into_pending(pending, text, msg, [], reply_to)
                 return None
-            recent = self.store.route_recent()
-            last = recent[-1] if recent else None
-            window = float(cfg.get("route_sticky_sec") or 600)
-            if last and time.time() - float(last.get("ts") or 0) <= window:
-                p = self.registry.find_by_path(str(last.get("cwd") or "")) if last.get("cwd") else None
-                return self._dispatch_decision(p, text, "跟随上一条消息（仅图片/文件）" if p else "")
-            # 没有可承接的对话：先暂存，等后面的文字说明一起分配；等不到再单独处理
+            # 刚聊过某个项目也不直接塞过去：截图很可能属于接下来要说的另一件事
             hold = float(cfg.get("route_media_hold_sec") or 0)
             if hold <= 0:
-                return self._dispatch_decision(None, text, "")
+                p, age = self._sticky(cfg)
+                if age is None or age > float(cfg.get("route_sticky_sec") or 600):
+                    p = None
+                return self._dispatch_decision(p, text, "跟随上一条消息（仅图片/文件）" if p else "")
             hid = _new_tag()
-            self._held_media = {"id": hid, "text": text, "msg_ids": [msg.message_id], "msg": msg, "cfg": cfg}
+            self._held_media = {"id": hid, "hold": hold, "text": text, "msg_ids": [msg.message_id], "msg": msg, "cfg": cfg}
             t = threading.Timer(hold, lambda: self._enqueue_route(("flush_media", hid)))
             t.daemon = True
             t.start()
@@ -1126,6 +1154,7 @@ class GatewayService(FeaturesMixin):
         a: Assignment = self.assigner.assign(
             text,
             recent=self._recent_for_ai(),
+            replies=self._replies_for_ai(),
             examples=self.store.route_examples(),
             active=self._active_for_ai(),
             sticky=sticky,
@@ -1160,13 +1189,15 @@ class GatewayService(FeaturesMixin):
         if a.project is not None and a.confidence >= ask_th:
             why = f"{_source_label(a.source)}：{a.reason}" if a.reason else _source_label(a.source)
             return self._dispatch_decision(a.project, text, f"{why}（{fix_hint}）")
+        # 新需求却认不出项目（或 AI 暂时不可用）：不能因为「刚聊过 / 正在忙」就塞过去，直接问
+        unknown_new = a.project is None and (a.source == "ai_failed" or a.kind == "new")
         # AI 拿不准，但只有一个项目正在干活、且 AI 没指向别的项目：多半是在补充 / 纠正它的当前任务
         active = [x["project"] for x in self._active_for_ai()]
-        if len(active) == 1 and (a.project is None or a.project.path == active[0].path):
+        if not unknown_new and len(active) == 1 and (a.project is None or a.project.path == active[0].path):
             return self._dispatch_decision(active[0], text, f"补充正在进行的任务（{fix_hint}）")
         # AI 拿不准，但几分钟内刚在某个项目里聊过、且 AI 没有指向别的项目：承接上文
         sticky_live = sticky is not None and sticky_age is not None and sticky_age <= float(cfg.get("route_sticky_sec") or 600)
-        if sticky_live and (a.project is None or a.project.path == sticky.path):
+        if not unknown_new and sticky_live and (a.project is None or a.project.path == sticky.path):
             return self._dispatch_decision(sticky, text, f"承接上文（{fix_hint}）")
         # 置信度不足：问一句
         options: list[Project] = []
@@ -1175,8 +1206,14 @@ class GatewayService(FeaturesMixin):
         for c in a.candidates:
             if all(c.path != o.path for o in options):
                 options.append(c)
-        if sticky is not None and all(sticky.path != o.path for o in options):
-            options.append(sticky)
+        extra = [sticky] if sticky is not None else []
+        if unknown_new:  # 线索少：把正在忙的、最近聊过的项目也列出来供选择
+            extra += active + [
+                p for r in reversed(self.store.route_recent()) if r.get("cwd") and (p := self.registry.find_by_path(str(r["cwd"])))
+            ]
+        for c in extra:
+            if all(c.path != o.path for o in options):
+                options.append(c)
         options = options[:4]
         if pending:
             # 上一条还在等你选项目：这条并进去，绝不覆盖（否则前面的消息会丢）
@@ -1565,6 +1602,12 @@ class GatewayService(FeaturesMixin):
                 steps.append(s)
             turn["steps"] = steps[-6:]
             turn["stage"] = s
+            # 工具操作只按类别计数，挂在最近一条说明下面，进度窗显示成「执行了 3 条命令」
+            notes = turn.get("notes") or [{"at": time.strftime("%H:%M"), "text": ""}]
+            acts = dict(notes[-1].get("acts") or {})
+            kind = _act_kind(s)
+            acts[kind] = acts.get(kind, 0) + 1
+            turn["notes"] = [*notes[:-1], {**notes[-1], "acts": acts}]
 
         if key is None:
             with self._state_lock:
@@ -1574,6 +1617,14 @@ class GatewayService(FeaturesMixin):
             slot = self._slots.get(key)
             if slot is not None:
                 _apply(slot.turn)
+
+    def _handle_live_progress(self, note: str, key: str) -> None:
+        """进度窗：记下 Claude 的节点说明（只在内存里，做完即丢）。"""
+        with self._live_lock:
+            slot = self._slots.get(key)
+            if slot is not None and slot.turn is not None:
+                notes = slot.turn.get("notes") or []
+                slot.turn["notes"] = [*notes, {"at": time.strftime("%H:%M"), "text": note}][-_PROGRESS_KEEP:]
 
     def _budget_warning_text(self, res: ExecutionResult, cfg: dict[str, Any]) -> str:
         warns: list[str] = []
@@ -1623,15 +1674,18 @@ class GatewayService(FeaturesMixin):
         with self._live_lock:
             slot = self._slots.get(key)
             if slot is None:
-                info: dict[str, Any] = {}
+                infos: list[dict[str, Any]] = []
+                keep = 0
                 cfg = self.get_config()
                 remaining = 0
                 project = ""
                 hb = None
             else:
-                info = slot.pending.popleft() if slot.pending else {}
-                slot.in_flight = max(0, slot.in_flight - 1)
+                consumed = max(1, int(getattr(res, "consumed", 1) or 1))
+                infos = [slot.pending.popleft() for _ in range(min(consumed, len(slot.pending)))]
+                slot.in_flight = max(0, slot.in_flight - consumed)
                 remaining = slot.in_flight
+                keep = sum(1 for x in slot.pending if x.get("resumable", True))
                 cfg = dict(slot.cfg or self.get_config())
                 project = slot.project
                 slot.last_used = time.time()
@@ -1643,6 +1697,7 @@ class GatewayService(FeaturesMixin):
                     slot.turn["stage"] = f"Claude 正在处理（剩余 {remaining} 条）…"
         if hb is not None:
             hb.set()
+        info = infos[0] if infos else {}
         reply_to = str(info.get("reply_to") or "")
         model = cfg.get("default_model") or ""
         if res.tokens or res.cost_usd is not None:
@@ -1653,17 +1708,18 @@ class GatewayService(FeaturesMixin):
             self.store.set_session(res.session_id, key, model, turns=turns, project=project)
 
         label = f"【{project}】" if project else ""
-        meta = info.get("meta") or {}
         try:
             if not res.ok:
                 self.push(f"{label}Claude 对话出错", f"{label}执行失败：{res.error}", reply_to=reply_to, scope={"cwd": key, "project": project})
             else:
                 self._push_live_reply(key, res, info, cfg, project, label, reply_to)
-                self._closeloop_after(info, res, project, key)
-            self._fanout_done(str(meta.get("fanout") or ""), key, bool(res.ok), res.text if res.ok else res.error)
+                for x in infos:
+                    self._closeloop_after(x, res, project, key)
+            for x in infos:
+                self._fanout_done(str((x.get("meta") or {}).get("fanout") or ""), key, bool(res.ok), res.text if res.ok else res.error)
         finally:
+            self._inflight_keep(key, keep if remaining else 0)
             if remaining == 0:
-                self._inflight_clear(key)
                 self._dequeue_next(key)
 
     def _push_live_reply(self, key: str, res: ExecutionResult, info: dict[str, Any], cfg: dict[str, Any], project: str, label: str, reply_to: str) -> None:
@@ -1819,6 +1875,7 @@ class GatewayService(FeaturesMixin):
                                 project=_p,
                             ),
                             on_activity=lambda st, _k=key: self._handle_live_activity(st, _k),
+                            on_progress=lambda it, _k=key: self._handle_live_progress(it, _k),
                             on_exit=lambda c, e, _k=key: self._handle_live_exit(_k, c, e),
                             extra_args=self.approval_args(cfg),
                         )
@@ -1852,7 +1909,7 @@ class GatewayService(FeaturesMixin):
                 in_flight = slot.in_flight
                 slot.cfg = dict(cfg)
                 slot.last_used = time.time()
-                slot.pending.append({"reply_to": reply_to, "note": route_note, "prompt": text, "meta": meta})
+                slot.pending.append({"reply_to": reply_to, "note": route_note, "prompt": text, "meta": meta, "resumable": not is_slash})
                 if not is_slash:
                     self._inflight_add(key, pname, text, reply_to, meta)
                 if not was_busy:
@@ -1872,6 +1929,7 @@ class GatewayService(FeaturesMixin):
                     "title": short_title,
                     "stage": stage,
                     "steps": list((slot.turn or {}).get("steps") or []) if injected else [],
+                    "notes": list((slot.turn or {}).get("notes") or []) if injected else [],
                     "started_ts": prev_started if injected else started_ts,
                     "started_at": _now_str(),
                     "model": model,

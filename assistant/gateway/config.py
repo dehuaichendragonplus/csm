@@ -56,7 +56,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "route_auto_threshold": 0.85,  # ≥ 此置信度直接派发
     "route_ask_threshold": 0.5,    # 介于两者之间：问一句（回数字确认）；低于：列候选反问
     "route_sticky_sec": 600,       # 多久内的短消息默认承接上一条的项目
-    "route_media_hold_sec": 20,    # 单独发来、没有可承接对话的图片：等多久后面的文字说明再一起分配
+    "route_media_hold_sec": 45,    # 单独发来的图片：等多久后面的文字说明再一起分配（实测语音说明常隔 20 多秒）
     "approval_enabled": True,      # 高风险操作（推送 / 发版 / Jenkins / GM 正式服写操作…）先在钉钉审批
     "approval_timeout_sec": 600,   # 审批等待时长，超时自动拒绝
     "approval_extra_bash": [],     # 额外需要审批的 Bash 正则
@@ -132,7 +132,9 @@ def normalize_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     cfg["route_auto_threshold"] = _clamp_float(cfg.get("route_auto_threshold"), 0.85, 0.3, 1.0)
     cfg["route_ask_threshold"] = min(_clamp_float(cfg.get("route_ask_threshold"), 0.5, 0.0, 1.0), cfg["route_auto_threshold"])
     cfg["route_sticky_sec"] = _clamp_int(cfg.get("route_sticky_sec"), 600, 0, 86400)
-    cfg["route_media_hold_sec"] = _clamp_int(cfg.get("route_media_hold_sec"), 20, 0, 300)
+    cfg["route_media_hold_sec"] = _clamp_int(cfg.get("route_media_hold_sec"), 45, 0, 300)
+    if cfg["route_media_hold_sec"] == 20:  # 旧默认值已落盘，且界面上改不了：跟着升到新默认值
+        cfg["route_media_hold_sec"] = 45
     cfg["approval_timeout_sec"] = _clamp_int(cfg.get("approval_timeout_sec"), 600, 30, 3600)
     cfg["approval_extra_bash"] = _clean_str_list(cfg.get("approval_extra_bash"))
     _mode = str(cfg.get("approval_mode") or "high").strip()

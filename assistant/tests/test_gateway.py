@@ -684,6 +684,78 @@ class GatewayServiceTests(unittest.TestCase):
         self.assertIsNone(gw_media.extract_voice("普通文本", {"messageType": "text"}))
 
 
+class LiveSessionProtocolTests(unittest.TestCase):
+    """用假 CLI 验证：result 带上本轮真正吸收的消息条数；路由调用失败会重试并留下原因。"""
+
+    FAKE = """#!/usr/bin/env python3
+import json, sys
+def out(d): print(json.dumps(d), flush=True)
+def replay(m): out({"type": "user", "isReplay": True, "uuid": m["uuid"], "message": m["message"]})
+ms = [json.loads(sys.stdin.readline()) for _ in range(3)]
+out({"type": "user", "uuid": "history", "isReplay": True, "message": {"content": "old"}})
+replay(ms[0]); replay(ms[1])
+out({"type": "result", "result": "ab", "session_id": "s"})
+replay(ms[2])
+out({"type": "result", "result": "c", "session_id": "s"})
+sys.stdin.readline()
+"""
+
+    def test_progress_notes_only_keep_narration(self):
+        from gateway.executor import progress_notes
+
+        blocks = [{"type": "text", "text": "先看日志"}, {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "tail x"}}]
+        self.assertEqual(progress_notes({"type": "assistant", "message": {"content": blocks}}), ["先看日志"])  # 命令不进进度窗
+        self.assertEqual(progress_notes({"type": "assistant", "parent_tool_use_id": "p", "message": {"content": blocks}}), [])
+        self.assertEqual(progress_notes({"type": "user", "message": {"content": [{"type": "tool_result", "content": "输出"}]}}), [])
+
+    def test_progress_notes_in_active_turn(self):
+        from gateway import service as gw_service
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = GatewayService(tmp, executor=FakeExecutor(), owner_loader=lambda _b: {})
+            slot = gw_service._LiveSlot(tmp, "P")
+            slot.in_flight, slot.turn = 1, {"id": "chat", "started_ts": 1}
+            svc._slots[tmp] = slot
+            svc._handle_live_activity("Read a.py", tmp)  # 还没说话就先动手
+            svc._handle_live_progress("开始改", tmp)
+            for st in ("Bash ls", "Bash ls", "Edit a.py", "mcp__x"):
+                svc._handle_live_activity(st, tmp)
+            first, second = svc.active_turns()[0]["notes"]
+            self.assertEqual((first["text"], first["acts"]), ("", {"read": 1}))
+            self.assertEqual(second["acts"], {"cmd": 2, "edit": 1, "other": 1})
+            for i in range(50):
+                svc._handle_live_progress(str(i), tmp)
+            notes = svc.active_turns()[0]["notes"]
+            self.assertEqual((len(notes), notes[-1]["text"]), (gw_service._PROGRESS_KEEP, "49"))
+
+    @unittest.skipIf(os.name == "nt", "假 CLI 用 shebang 脚本")
+    def test_result_reports_absorbed_count(self):
+        from gateway.executor import PersistentClaudeSession
+
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = os.path.join(tmp, "claude")
+            with open(exe, "w", encoding="utf-8") as f:
+                f.write(self.FAKE)
+            os.chmod(exe, 0o755)
+            got = []
+            s = PersistentClaudeSession(exe=exe, cwd=tmp, on_result=got.append)
+            for t in "abc":
+                self.assertTrue(s.send(t))
+            end = time.monotonic() + 10
+            while len(got) < 2 and time.monotonic() < end:
+                time.sleep(0.02)
+            s.stop()
+            self.assertEqual([r.consumed for r in got], [2, 1])
+
+    def test_route_call_retries_and_reports_error(self):
+        from gateway.assign import make_cli_ai_call
+
+        errs = []
+        ex = FakeExecutor([ExecutionResult(ok=False, text="", status="error", error="未检测到本机 claude CLI"), ExecutionResult(ok=True, text="{}")])
+        self.assertEqual(make_cli_ai_call(ex, retry_delays=(0,), on_error=lambda e, final: errs.append((e, final)))("p"), "{}")
+        self.assertEqual(errs, [("未检测到本机 claude CLI", False)])
+
+
 # ======================= 智能项目分配 =======================
 from gateway.assign import ProjectAssigner  # noqa: E402
 from gateway.projects import ProjectRegistry, derive_short_aliases, normalize_text  # noqa: E402
@@ -912,7 +984,7 @@ class SmartRoutingServiceTests(unittest.TestCase):
             return '{"project": "MergeX11", "confidence": 0.6, "reason": "猜的"}'
 
         with tempfile.TemporaryDirectory() as tmp:
-            svc, ex, ob, paths = self._svc(tmp, ai=ai)
+            svc, ex, ob, paths = self._svc(tmp, ai=ai, cfg={"route_media_hold_sec": 1})
             svc.handle_message(self._msg("m1", "cooking3 出个测试包"), "cooking3 出个测试包")
             self.assertTrue(self._wait(lambda: len(ex.by_cwd(paths["MergeCooking3"])) == 1))
             img = "[图片]\n\n[已下载图片到本地，可用 Read 工具直接查看]\n- /tmp/a.jpg"
@@ -1048,6 +1120,80 @@ class SmartRoutingServiceTests(unittest.TestCase):
             ex.sessions[0]._on_result(ExecutionResult(ok=True, text="看过了", session_id="s1"))
             self.assertTrue(self._wait(lambda: len(ob.sent) == 1))
             self.assertIn("改派", ob.sent[0]["markdown"])
+
+    def test_merged_followups_clear_busy_state(self):
+        """追加消息被并进当前任务、只回一个 result：在途数归零，重启也不会重跑。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self._svc(tmp)
+            x11 = paths["MergeX11"]
+            svc.handle_message(self._msg("m1", "x11 看下引导"), "x11 看下引导")
+            self.assertTrue(self._wait(lambda: len(ex.sessions) == 1 and len(ex.sessions[0].sent) == 1))
+            for i, t in ((2, "还有 x11 的按钮"), (3, "另外 x11 的颜色")):
+                svc.handle_message(self._msg(f"m{i}", t), t)
+                self.assertTrue(self._wait(lambda: len(ex.sessions[0].sent) == i))
+            ex.sessions[0]._on_result(ExecutionResult(ok=True, text="都改好了", session_id="s1", consumed=3))
+            self.assertEqual(svc._slots[x11].in_flight, 0)
+            self.assertEqual(len(svc._slots[x11].pending), 0)
+            self.assertIsNone(svc.get_active_turn())
+            self.assertNotIn(x11, svc.store.get_kv("inflight", {}))
+
+    def test_partly_consumed_keeps_only_the_rest(self):
+        """并了一条、还剩一条单独成轮：续接记录里只留没做的那条。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self._svc(tmp)
+            x11 = paths["MergeX11"]
+            for i, t in ((1, "x11 看下引导"), (2, "还有 x11 的按钮"), (3, "另外 x11 的颜色")):
+                svc.handle_message(self._msg(f"m{i}", t), t)
+                self.assertTrue(self._wait(lambda: len(ex.sessions) == 1 and len(ex.sessions[0].sent) == i))
+            ex.sessions[0]._on_result(ExecutionResult(ok=True, text="前两条好了", session_id="s1", consumed=2))
+            self.assertEqual(svc._slots[x11].in_flight, 1)
+            self.assertEqual(svc.store.get_kv("inflight", {})[x11]["prompts"], ["另外 x11 的颜色"])
+
+    def test_ai_failure_asks_instead_of_gluing_to_last_project(self):
+        """AI 判断暂时失败（如 CLI 正在升级）：新需求不能默默塞进上一条的项目，补充口吻的才承接。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self._svc(tmp, ai=lambda _p: "")
+            svc.handle_message(self._msg("m1", "x11 看下引导"), "x11 看下引导")
+            self.assertTrue(self._wait(lambda: len(ex.sessions) == 1 and len(ex.sessions[0].sent) == 1))
+            t = "导出按钮点了没反应，需要修一下"
+            svc.handle_message(self._msg("m2", t), t)
+            self.assertTrue(self._wait(lambda: any("交给哪个项目" in o["markdown"] for o in ob.sent)))
+            self.assertEqual(len(ex.sessions[0].sent), 1)
+            svc.store.set_route_pending(None)
+            svc.handle_message(self._msg("m3", "顺便把颜色也改了"), "顺便把颜色也改了")
+            self.assertTrue(self._wait(lambda: len(ex.sessions[0].sent) == 2))
+
+    def test_ai_says_new_but_unknown_project_asks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ai = lambda _p: '{"project": "", "confidence": 0.3, "reason": "像是一件新事务", "kind": "new"}'
+            svc, ex, ob, paths = self._svc(tmp, ai=ai)
+            svc.handle_message(self._msg("m1", "x11 看下引导"), "x11 看下引导")
+            self.assertTrue(self._wait(lambda: len(ex.sessions) == 1 and len(ex.sessions[0].sent) == 1))
+            svc.handle_message(self._msg("m2", "整理一份新的报表"), "整理一份新的报表")
+            self.assertTrue(self._wait(lambda: any("交给哪个项目" in o["markdown"] for o in ob.sent)))
+            self.assertEqual(len(ex.sessions[0].sent), 1)
+
+    def test_ai_sees_replies_and_image_waits_for_text(self):
+        """刚聊过 x11 也不先把截图塞过去：和后面的文字一起按内容分到 cooking3；AI 能看到最近的回复。"""
+        prompts = []
+
+        def ai(p):
+            prompts.append(p)
+            return '{"project": "MergeCooking3", "confidence": 0.9, "reason": "订单", "kind": "new"}'
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self._svc(tmp, ai=ai, cfg={"route_media_hold_sec": 30})
+            svc.handle_message(self._msg("m1", "x11 看下引导"), "x11 看下引导")
+            self.assertTrue(self._wait(lambda: len(ex.sessions) == 1))
+            ex.sessions[0]._on_result(ExecutionResult(ok=True, text="这张单其实是 MC3-174", session_id="s1"))
+            svc.handle_message(self._msg("m2", "[图片]"), "[图片]")
+            svc.handle_message(self._msg("m3", "这里显示不对"), "这里显示不对")
+            self.assertTrue(self._wait(lambda: len(ex.by_cwd(paths["MergeCooking3"])) == 1))
+            sent = ex.by_cwd(paths["MergeCooking3"])[0].sent[0]
+            self.assertIn("[图片]", sent)
+            self.assertIn("这里显示不对", sent)
+            self.assertEqual(len(ex.by_cwd(paths["MergeX11"])[0].sent), 1)
+            self.assertIn("MC3-174", prompts[-1])
 
     def test_general_question_goes_to_default_cwd(self):
         with tempfile.TemporaryDirectory() as tmp:

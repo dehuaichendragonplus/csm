@@ -629,16 +629,17 @@
       }
       .gw-lightbox-close:hover { background: rgba(40, 48, 62, 0.9); }
 
-      /* 粘贴/拖拽待发送图片条 & 文件附件胶囊 & 实时步骤流 */
+      /* 粘贴/拖拽待发送图片条 & 文件附件胶囊 & 进度节点 */
       .gw-win.drag-over { outline: 2px dashed #007FFF; outline-offset: -4px; }
       .gw-pending-imgs { display: flex; gap: 8px; flex-wrap: wrap; padding: 4px 0 6px; flex-shrink: 0; }
       .gw-pimg { position: relative; width: 58px; height: 58px; border-radius: 8px; overflow: hidden; border: 1px solid var(--border-strong); background: var(--bg); }
       .gw-pimg img { width: 100%; height: 100%; object-fit: cover; display: block; }
       .gw-pimg button { position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; border-radius: 999px; border: none; background: rgba(0,0,0,.68); color: #fff; font-size: 12px; line-height: 1; cursor: pointer; padding: 0; }
       .gw-file-chip { display: inline-flex; align-items: center; gap: 5px; margin-top: 4px; padding: 4px 9px; border-radius: 7px; border: 1px solid var(--border-strong); background: var(--surface); font-size: 11.5px; color: var(--ink-2); }
-      .gw-steps { display: flex; flex-direction: column; gap: 2px; margin-top: 2px; padding-top: 4px; border-top: 1px dashed var(--border); }
-      .gw-step-line { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 10.5px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .gw-step-line.cur { color: var(--dt-blue); }
+      .gw-notes { display: flex; flex-direction: column; gap: 7px; margin-top: 4px; padding-top: 8px; border-top: 1px dashed var(--border); max-height: 180px; overflow-y: auto; overscroll-behavior: contain; }
+      .gw-note { flex-shrink: 0; font-size: 13px; line-height: 1.6; color: var(--ink); overflow-wrap: anywhere; }
+      .gw-note p { margin: 0; }
+      .gw-acts { flex-shrink: 0; font-size: 11.5px; line-height: 1.5; color: var(--ink-3); }
 
       /* 斜杠命令补全浮层 */
       .gw-input-pane { position: relative; }
@@ -928,7 +929,7 @@
     for (const it of OVERVIEW) {
       const run = it.in_flight > 0;
       const sub = run
-        ? (it.stage || `处理中（${it.in_flight} 条）`)
+        ? (it.stage ? stageLabel(it.stage) : `处理中（${it.in_flight} 条）`)
         : (it.last_text ? `${it.last_role === "user" ? "我：" : ""}${it.last_text}` : (it.kind === "general" ? "天气、闲聊等与项目无关的问题" : "暂无消息"));
       const subQ = it.queued ? `${sub} · 排队 ${it.queued} 条` : sub;
       const k = encodeJsArg(it.key);
@@ -1050,10 +1051,7 @@
 
     for (const job of runningJobs()) {
       const meta = [job.model, job.effort].filter(Boolean).join(" · ");
-      const steps = Array.isArray(job.steps) ? job.steps : [];
-      const stepsHtml = steps.length
-        ? `<div class="gw-steps">${steps.map((st, idx) => `<div class="gw-step-line ${idx === steps.length - 1 ? "cur" : ""}">${idx === steps.length - 1 ? "▸ " : "✓ "}${esc(st)}</div>`).join("")}</div>`
-        : "";
+      const notesHtml = renderJobNotes(job);
       const stopJs = job._task
         ? `window._gwStopTask('${esc(job.id)}')`
         : `window._gwSessionAction('stop', decodeURIComponent('${encodeJsArg(job._scope || "__general__")}'))`;
@@ -1061,14 +1059,14 @@
       html += `
         <div class="gw-thinking">
           <div class="gw-think-top">
-            <span class="gw-think-l"><span class="gw-dots"><i></i><i></i><i></i></span>${projLabel}${esc(job.stage || "Claude 正在处理…")}</span>
+            <span class="gw-think-l"><span class="gw-dots"><i></i><i></i><i></i></span>${projLabel}${esc(stageLabel(job.stage))}</span>
             <span style="display:inline-flex;align-items:center;gap:8px">
               <span class="gw-think-time" data-started="${esc(String(job.started_ts || ""))}">${esc(fmtElapsed(job.started_ts))}</span>
               <button class="gw-think-stop" type="button" onclick="${stopJs}">中止</button>
             </span>
           </div>
           ${(job.title || meta) ? `<div class="gw-think-sub">${esc(job.title || "")}${meta ? ` · ${esc(meta)}` : ""}</div>` : ""}
-          ${stepsHtml}
+          ${notesHtml}
           <div class="gw-think-bar"><i></i></div>
         </div>
       `;
@@ -1180,6 +1178,7 @@
     }
     const msgs = $("#gw-msgs");
     if (msgs) {
+      restoreLogScroll({});
       msgs.scrollTop = msgs.scrollHeight;
       msgs.addEventListener("scroll", () => {
         const b = $("#gw-to-bot");
@@ -1190,9 +1189,46 @@
     _msgSig = calcSig();
   }
 
+  /* 进度窗只讲节点：Claude 的过程说明；命令 / 工具只归纳成一句「在做什么」 */
+  function stageLabel(stage) {
+    const st = String(stage || "");
+    const m = st.match(/^(Bash|Read|Grep|Glob|Edit|MultiEdit|Write|NotebookEdit|WebSearch|WebFetch|Task|Agent|Skill|ToolSearch|mcp__\S+|[A-Z][A-Za-z]+)(?:\s|$)/);
+    if (!m || m[1] === "Claude") return st || "Claude 正在处理…";
+    const t = m[1];
+    if (/^(Edit|MultiEdit|Write|NotebookEdit)$/.test(t)) return "正在修改文件…";
+    if (/^(Read|Grep|Glob)$/.test(t)) return "正在查看代码…";
+    if (/^Web/.test(t)) return "正在查资料…";
+    if (t === "Bash") return "正在执行…";
+    return "正在处理…";
+  }
+  function renderJobNotes(job) {
+    const notes = Array.isArray(job.notes) ? job.notes : [];
+    if (!notes.length) return "";
+    // 和桌面版会话一样：说明是正文，中间的操作折成一行概括，不展示命令和输出
+    const actText = a => [["cmd", "执行了", "条命令"], ["edit", "修改了", "次文件"], ["read", "查看了", "次代码"], ["other", "用了", "次其他工具"]]
+      .filter(x => a && a[x[0]]).map(x => `${x[1]} ${a[x[0]]} ${x[2]}`).join(" · ");
+    return `<div class="gw-notes" data-log="${esc(`${job.cwd || ""}@${job.started_ts || ""}`)}">${notes.map(n =>
+      (n.text ? `<div class="gw-note" title="${esc(n.at || "")}">${renderMd(n.text)}</div>` : "") +
+      (actText(n.acts) ? `<div class="gw-acts">${actText(n.acts)}</div>` : "")).join("")}</div>`;
+  }
+  /* 卡片会整体重绘：记住每个详情区的滚动位置；原来在底部的继续跟到最新 */
+  function captureLogScroll() {
+    const m = {};
+    document.querySelectorAll(".gw-notes[data-log]").forEach(el => {
+      m[el.getAttribute("data-log")] = el.scrollHeight - el.scrollTop - el.clientHeight < 40 ? -1 : el.scrollTop;
+    });
+    return m;
+  }
+  function restoreLogScroll(m) {
+    document.querySelectorAll(".gw-notes[data-log]").forEach(el => {
+      const v = m[el.getAttribute("data-log")];
+      el.scrollTop = v === undefined || v < 0 ? el.scrollHeight : v;
+    });
+  }
+
   function calcSig() {
     const last = MSGS[MSGS.length - 1];
-    const jobSig = runningJobs().map(j => [j.id, j.cwd || "", j.started_ts, j.stage || "", Array.isArray(j.steps) ? j.steps.join("|") : ""].join(":")).join(";");
+    const jobSig = runningJobs().map(j => [j.id, j.cwd || "", j.started_ts, stageLabel(j.stage), JSON.stringify(j.notes || [])].join(":")).join(";");
     return `${SCOPE}:${MSGS.length}:${last ? last.id + ":" + (last.text || "").length : ""}:${jobSig}`;
   }
 
@@ -1261,7 +1297,11 @@
     const msgs = $("#gw-msgs");
     if (!msgs) return;
     const nearBot = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 110;
+    const logPos = captureLogScroll();
+    const top = msgs.scrollTop;
     msgs.innerHTML = renderMsgsHtml();
+    restoreLogScroll(logPos);
+    if (!nearBot) msgs.scrollTop = top;
     if (nearBot) {
       msgs.scrollTop = msgs.scrollHeight;
       const b = $("#gw-to-bot");

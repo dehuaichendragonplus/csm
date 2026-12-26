@@ -8,6 +8,7 @@ import re
 import subprocess
 import threading
 import time
+import uuid
 from typing import Any
 
 from . import compat
@@ -48,6 +49,7 @@ class ExecutionResult:
     questions: list[str] = dataclasses.field(default_factory=list)
     changes: list[str] = dataclasses.field(default_factory=list)
     error: str = ""
+    consumed: int = 1  # 本次 result 处理了几条用户消息（执行中追加的会被并进当前轮，只回一个 result）
 
 
 def _friendly_error(msg: str) -> str:
@@ -176,7 +178,8 @@ class ClaudeExecutor:
         if effort in ("low", "medium", "high", "xhigh", "max"):
             cmd += ["--effort", effort]
         if tool_mode == "none":
-            cmd += ["--tools", ""]
+            # 纯文本判定：--tools 只关内置工具，MCP 不关掉会多带几十万 token，还会诱使模型去调工具
+            cmd += ["--tools", "", "--strict-mcp-config"]
         elif tool_mode == "edit":
             pm = permission_mode if permission_mode in ("acceptEdits", "auto", "bypassPermissions") else "acceptEdits"
             if pm == "bypassPermissions":
@@ -206,6 +209,7 @@ class ClaudeExecutor:
                 compat.wrap_cmd(cmd),
                 cwd=work_dir,
                 env=compat.build_utf8_env(base=compat.clean_child_env()),
+                stdin=subprocess.DEVNULL,  # 否则 CLI 会先等 3 秒 stdin
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -297,6 +301,7 @@ class ClaudeExecutor:
         on_result=None,
         on_session=None,
         on_activity=None,
+        on_progress=None,
         on_exit=None,
         extra_args: list[str] | None = None,
     ) -> "PersistentClaudeSession":
@@ -314,6 +319,7 @@ class ClaudeExecutor:
             on_result=on_result,
             on_session=on_session,
             on_activity=on_activity,
+            on_progress=on_progress,
             on_exit=on_exit,
             extra_args=extra_args,
         )
@@ -339,6 +345,15 @@ def _summarize_tool_use(name: str, inp: Any) -> str:
     elif d.get("description"):
         target = str(d.get("description")).strip()[:36]
     return f"{n} {target}".strip()
+
+
+def progress_notes(ev: dict[str, Any]) -> list[str]:
+    """取出 Claude 边做边说的节点说明，供进度窗显示；命令、工具输出和子代理里的话都不要。"""
+    msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
+    blocks = msg.get("content")
+    if ev.get("type") != "assistant" or ev.get("parent_tool_use_id") or not isinstance(blocks, list):
+        return []
+    return [str(b["text"]).strip()[:600] for b in blocks if isinstance(b, dict) and b.get("type") == "text" and str(b.get("text") or "").strip()]
 
 
 def _append_permission_args(
@@ -386,6 +401,7 @@ class PersistentClaudeSession:
         on_result=None,
         on_session=None,
         on_activity=None,
+        on_progress=None,
         on_exit=None,
         extra_args: list[str] | None = None,
     ):
@@ -398,10 +414,13 @@ class PersistentClaudeSession:
         self._on_result = on_result
         self._on_session = on_session
         self._on_activity = on_activity
+        self._on_progress = on_progress
         self._on_exit = on_exit
         self._write_lock = threading.Lock()
         self._closed = False
         self._stderr_lines: list[str] = []
+        self._sent_ids: set[str] = set()  # 已写入 stdin、尚未被吸收的消息
+        self._absorbed = 0  # 上一个 result 之后被吸收的条数
 
         cmd = [
             exe,
@@ -411,6 +430,7 @@ class PersistentClaudeSession:
             "--output-format",
             "stream-json",
             "--verbose",
+            "--replay-user-messages",  # 消息真正被吸收时回显（带原 uuid），用来数每个 result 处理了几条
         ]
         if self.session_id:
             cmd += ["--resume", self.session_id]
@@ -460,16 +480,19 @@ class PersistentClaudeSession:
     def send(self, prompt: str) -> bool:
         if not self.is_alive() or self._proc.stdin is None:
             return False
+        mid = str(uuid.uuid4())
         payload = json.dumps(
-            {"type": "user", "message": {"role": "user", "content": prompt}},
+            {"type": "user", "uuid": mid, "message": {"role": "user", "content": prompt}},
             ensure_ascii=False,
         )
         try:
             with self._write_lock:
+                self._sent_ids.add(mid)
                 self._proc.stdin.write(payload + "\n")
                 self._proc.stdin.flush()
             return True
         except Exception:
+            self._sent_ids.discard(mid)
             return False
 
     def stop(self) -> None:
@@ -520,8 +543,15 @@ class PersistentClaudeSession:
                                 step = _summarize_tool_use(blk.get("name") or "", blk.get("input"))
                                 if step:
                                     self._on_activity(step)
+                    if self._on_progress:
+                        for note in progress_notes(ev):
+                            self._on_progress(note)
+                    if ev.get("type") == "user" and ev.get("uuid") in self._sent_ids:
+                        self._sent_ids.discard(ev["uuid"])
+                        self._absorbed += 1
                     if ev.get("type") != "result":
                         continue
+                    consumed, self._absorbed = max(1, self._absorbed), 0
                     dur = float(ev.get("duration_ms") or 0) / 1000.0
                     cost = ev.get("total_cost_usd")
                     tokens = extract_tokens(ev)
@@ -554,6 +584,7 @@ class PersistentClaudeSession:
                             questions=[str(q).strip() for q in (tail.get("questions") or []) if str(q).strip()],
                             changes=[str(c).strip() for c in (tail.get("changes") or []) if str(c).strip()],
                         )
+                    res.consumed = consumed
                     if self._on_result:
                         self._on_result(res)
             except Exception:

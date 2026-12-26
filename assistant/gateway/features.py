@@ -326,6 +326,22 @@ class FeaturesMixin:
 
         self.store.update_kv("inflight", _f, {})
 
+    def _inflight_keep(self, cwd: str, keep: int) -> None:
+        """只保留最后 keep 条还没做的消息（前面的已随上一个 result 处理完，重启后不能重跑）。"""
+        if keep <= 0:
+            self._inflight_clear(cwd)
+            return
+
+        def _f(st):
+            st = st if isinstance(st, dict) else {}
+            e = st.get(cwd)
+            if e:
+                e["prompts"] = (e.get("prompts") or [])[-keep:]
+                e["metas"] = (e.get("metas") or [])[-keep:]
+            return st
+
+        self.store.update_kv("inflight", _f, {})
+
     def _resume_inflight(self) -> None:
         cfg = self.get_config()
         if not cfg.get("resume_on_restart", True):

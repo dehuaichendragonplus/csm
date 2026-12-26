@@ -39,7 +39,7 @@ GENERAL = "__general__"  # AI 判定为与任何项目无关的通用问题（�
 class Assignment:
     project: Project | None = None
     confidence: float = 0.0
-    source: str = ""          # jira | path | alias | ai | sticky | general | none
+    source: str = ""          # jira | path | alias | ai | sticky | general | ai_failed | none
     reason: str = ""
     candidates: list[Project] = dataclasses.field(default_factory=list)
     general: bool = False     # True：通用问题，走默认目录会话
@@ -151,6 +151,7 @@ class ProjectAssigner:
         sticky: Project | None = None,
         sticky_age_sec: float | None = None,
         sticky_window_sec: float = 600.0,
+        replies: list[dict[str, Any]] | None = None,
     ) -> Assignment:
         projects = self.registry.projects()
         if not projects:
@@ -171,7 +172,8 @@ class ProjectAssigner:
         candidates = [h[0] for h in hits] if len(hits) > 1 else []
         if self.ai_call is not None:
             ai = self._ai_assign(
-                text, projects, candidates, kw, recent or [], examples or [], sticky if sticky_live else None, active or []
+                text, projects, candidates, kw, recent or [], examples or [], sticky if sticky_live else None, active or [],
+                replies or [],
             )
             if ai is not None:
                 if not ai.candidates:
@@ -184,6 +186,9 @@ class ProjectAssigner:
         busy = [x["project"] for x in (active or [])]
         if len(busy) == 1 and is_followup(text):
             return Assignment(project=busy[0], confidence=0.85, source="active", reason="补充 / 纠正正在进行的任务")
+        if self.ai_call is not None and not is_followup(text):
+            # AI 本该判断却失败了：沿用上一条等于瞎猜（曾把工具自身的需求塞进游戏项目），交给上层去问
+            return Assignment(confidence=0.3, source="ai_failed", reason="AI 判断暂时不可用", candidates=[k[0] for k in kw[:2]])
         if sticky_live and sticky is not None:
             return Assignment(project=sticky, confidence=0.7, source="sticky", reason="沿用上一条消息的项目")
         if kw:
@@ -210,6 +215,7 @@ class ProjectAssigner:
         examples: list[dict[str, Any]],
         sticky: Project | None,
         active: list[dict[str, Any]] | None = None,
+        replies: list[dict[str, Any]] | None = None,
     ) -> str:
         kw_map = {p.path: words for p, _s, words in kw}
         lines = []
@@ -242,6 +248,9 @@ class ProjectAssigner:
             tasks = "；".join(str(t).replace("\n", " ")[:80] for t in (x.get("tasks") or []) if t) or "（未知）"
             active_lines.append(f"- {ap.name}（已进行 {mins} 分钟）：{tasks}")
         active_txt = "\n".join(active_lines) or "（无）"
+        reply_txt = "\n".join(
+            f"- [{r.get('project') or '通用'}] {' '.join(str(r.get('text') or '').split())[:300]}" for r in replies or []
+        ) or "（无）"
         return (
             "你是消息路由器。用户在钉钉里给本机多个项目（游戏项目和内部工具）派活，请判断下面这条消息应该交给哪个项目处理。\n"
             "只输出一个 JSON，不要调用任何工具，不要输出其他文字：\n"
@@ -252,6 +261,10 @@ class ProjectAssigner:
             "- 用户不希望每条消息都被追问归属，请像熟悉他手头所有项目的同事一样果断判断；\n"
             "- 承接上文的消息（「再改一下」「那个按钮往左挪」「Build 并重启」、截图、对上一条回复的追问/反馈）"
             "且最近几分钟有对话的项目，直接归给该项目，confidence 给 0.85~0.95；\n"
+            "- 先看这条消息本身说的是什么，再看上下文：每条都要重新判断，不能只因为某项目刚聊过或正在忙就归给它；"
+            "内容明显是另一个产品的功能 / 界面（例如在说网关、会话窗口、任务进度显示这类工具本身）→ 归给那个产品，kind=new；\n"
+            "- 「最近的回复」里出现的 Jira 单号前缀 / 项目名是重要线索；用户说「分错了」时，不要再选被否定的项目，"
+            "从回复里找真正的归属；\n"
             "- 结合项目简介判断消息说的是哪个产品的功能 / 界面 / 模块，能对上唯一一个项目时 confidence ≥ 0.85；\n"
             "- 用户经常边看边说：对「正在处理中的任务」的纠正、补充、追加要求（「不对」「还有」「另外」「也要」「我的意思是」"
             "，或内容明显在说某个进行中任务的细节）→ 归给那个正在处理的项目，confidence 给 0.85~0.95，"
@@ -264,12 +277,13 @@ class ProjectAssigner:
             f"## 正在处理中的任务（可以接收纠正 / 补充）\n{active_txt}\n\n"
             f"## 最近对话所在项目\n{sticky_txt}\n\n"
             f"## 最近路由记录\n{recent_txt}\n\n"
+            f"## 最近的回复（方括号里是回复所在会话，不一定是正确归属）\n{reply_txt}\n\n"
             f"## 用户纠正过的样本\n{ex_txt}\n\n"
             f"## 待判定消息\n{text.strip()[:1500]}"
         )
 
-    def _ai_assign(self, text, projects, candidates, kw, recent, examples, sticky, active=None) -> Assignment | None:
-        prompt = self.build_ai_prompt(text, projects, candidates, kw, recent, examples, sticky, active)
+    def _ai_assign(self, text, projects, candidates, kw, recent, examples, sticky, active=None, replies=None) -> Assignment | None:
+        prompt = self.build_ai_prompt(text, projects, candidates, kw, recent, examples, sticky, active, replies)
         try:
             raw = self.ai_call(prompt) if self.ai_call else ""
         except Exception:
@@ -327,10 +341,30 @@ def _parse_json_obj(raw: str) -> dict[str, Any] | None:
     return obj if isinstance(obj, dict) else None
 
 
-def make_cli_ai_call(executor: Any, *, model: str = "haiku", cwd: str = "", timeout_sec: int = 60, on_usage=None) -> Callable[[str], str]:
-    """用网关现有 ClaudeExecutor 以无工具模式调用小模型做路由判定。"""
+def make_cli_ai_call(executor: Any, *, model: str = "haiku", cwd: str = "", timeout_sec: int = 60, on_usage=None, on_error=None,
+                     retry_delays: tuple[float, ...] = (3, 8, 15)) -> Callable[[str], str]:
+    """用网关现有 ClaudeExecutor 以无工具模式调用小模型做路由判定。
+
+    CLI 自动升级时会有几十秒找不到命令，所以失败要等一会儿重试；原因通过 on_error(错误, 是否已放弃) 上报。"""
 
     def _call(prompt: str) -> str:
+        deadline = time.monotonic() + timeout_sec
+        for delay in (*retry_delays, None):
+            res = _once(prompt)
+            if getattr(res, "ok", False):
+                return res.text
+            final = delay is None or time.monotonic() + delay > deadline
+            if on_error is not None:
+                try:
+                    on_error(str(getattr(res, "error", "") or "未知错误"), final)
+                except Exception:
+                    pass
+            if final:
+                break
+            time.sleep(delay)
+        return ""
+
+    def _once(prompt: str) -> Any:
         res = executor.run(
             prompt,
             cwd=cwd,
@@ -345,6 +379,6 @@ def make_cli_ai_call(executor: Any, *, model: str = "haiku", cwd: str = "", time
                 on_usage(res)
             except Exception:
                 pass
-        return res.text if getattr(res, "ok", False) else ""
+        return res
 
     return _call
