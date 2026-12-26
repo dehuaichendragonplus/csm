@@ -72,6 +72,8 @@ _state = {
     "apps_fetched_at": 0.0,
     "items_by_app": {},   # app -> [normalized publish dict]
     "inaccessible_apps": {},  # app -> {reason, at, short}
+    "user_hidden_apps": [],   # 用户手动从资源审核移除/隐藏的 GM app slug
+    "app_labels": {},         # app -> 自定义显示名称（仅影响资源审核，不改动 CSM projects.json）
     "upload_timings": {},     # "app:id" -> {approved_at, finished_at, upload_duration_sec}
     "alerted_ids": [],
     "last_sync": "",
@@ -263,6 +265,10 @@ def load_state():
                     _state["items_by_app"] = saved["items_by_app"]
                 if isinstance(saved.get("inaccessible_apps"), dict):
                     _state["inaccessible_apps"] = saved["inaccessible_apps"]
+                if isinstance(saved.get("user_hidden_apps"), list):
+                    _state["user_hidden_apps"] = [str(x).strip() for x in saved["user_hidden_apps"] if str(x).strip()]
+                if isinstance(saved.get("app_labels"), dict):
+                    _state["app_labels"] = {str(k).strip(): str(v).strip() for k, v in saved["app_labels"].items() if str(k).strip() and str(v).strip()}
                 if isinstance(saved.get("upload_timings"), dict):
                     _state["upload_timings"] = saved["upload_timings"]
                 if isinstance(saved.get("alerted_ids"), list):
@@ -285,6 +291,8 @@ def _save_state():
             "apps_fetched_at": _state["apps_fetched_at"],
             "items_by_app": _state["items_by_app"],
             "inaccessible_apps": _state["inaccessible_apps"],
+            "user_hidden_apps": _state["user_hidden_apps"],
+            "app_labels": _state["app_labels"],
             "upload_timings": _state["upload_timings"],
             "alerted_ids": _state["alerted_ids"][-MAX_ALERTED_IDS:],
             "last_sync": _state["last_sync"],
@@ -308,6 +316,8 @@ def reset_runtime_cache():
             "apps_fetched_at": 0.0,
             "items_by_app": {},
             "inaccessible_apps": {},
+            "user_hidden_apps": [],
+            "app_labels": {},
             "upload_timings": {},
             "alerted_ids": [],
             "last_sync": "",
@@ -587,7 +597,37 @@ def _compute_rev(items_by_app, last_error=""):
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
 
 
-def list_apps(force_refresh=False, include_inaccessible=False):
+def set_app_label(app, label=""):
+    """设置 GM 项目在「资源审核」里的自定义显示名（不修改 CSM 项目配置）。"""
+    slug = str(app or "").strip()
+    if not slug:
+        raise ValueError("app 不能为空")
+    lbl = str(label or "").strip()
+    with _lock:
+        if lbl:
+            _state["app_labels"][slug] = lbl
+        else:
+            _state["app_labels"].pop(slug, None)
+        _state["rev"] = _compute_rev(_state["items_by_app"], _state["last_error"] + ":" + json.dumps(_state["app_labels"], sort_keys=True, ensure_ascii=False))
+    _save_state()
+    return {"ok": True, "app": slug, "label": lbl}
+
+
+def set_app_hidden(app, hidden=True):
+    slug = str(app or "").strip()
+    if not slug:
+        raise ValueError("app 不能为空")
+    with _lock:
+        cur = [x for x in _state["user_hidden_apps"] if x != slug]
+        if hidden:
+            cur.append(slug)
+        _state["user_hidden_apps"] = cur
+        _state["rev"] = _compute_rev(_state["items_by_app"], _state["last_error"] + ":" + ",".join(sorted(cur)))
+    _save_state()
+    return {"ok": True, "app": slug, "hidden": bool(hidden)}
+
+
+def list_apps(force_refresh=False, include_inaccessible=False, include_hidden=False):
     if not _loaded:
         load_state()
     csm_projects = _hooks["projects"]() or []
@@ -605,11 +645,15 @@ def list_apps(force_refresh=False, include_inaccessible=False):
         raw_apps = list(_state["apps"])
         items_by_app = dict(_state["items_by_app"])
         inacc = dict(_state["inaccessible_apps"])
+        user_hidden = set(_state["user_hidden_apps"])
+        labels = dict(_state["app_labels"])
 
     out = []
     for item in raw_apps:
         slug = item["app"]
         if not include_inaccessible and slug in inacc:
+            continue
+        if not include_hidden and slug in user_hidden:
             continue
         m = match_project(item, csm_projects)
         its = items_by_app.get(slug) or []
@@ -618,9 +662,12 @@ def list_apps(force_refresh=False, include_inaccessible=False):
             (_fmt_local_time(x.get("updated_at") or x.get("created_at") or "") for x in its),
             default="",
         )
+        custom_label = labels.get(slug) or ""
         entry = {
             "app": slug,
             "name": item["name"],
+            "label": custom_label,
+            "display_name": custom_label or m["project"] or item["name"] or slug,
             "project": m["project"],
             "mapped_by": m["mapped_by"],
             "unmapped": m["unmapped"],
@@ -630,6 +677,7 @@ def list_apps(force_refresh=False, include_inaccessible=False):
             "total": len(its),
             "latest_updated_at": latest_ts,
             "accessible": slug not in inacc,
+            "user_hidden": slug in user_hidden,
         }
         if slug in inacc:
             entry["inaccessible_reason"] = inacc[slug].get("short") or "不可访问"
@@ -676,10 +724,24 @@ def _matches_filters(it, *, platform="", status=None, code_num=None, applicant="
 
 
 def query_publishes(*, app="", project="", platform="", status=None, code_num=None,
-                    applicant="", approver="", page=1, limit=20):
-    """查询发布申请。指定 app 时直连查分页；聚合全部/项目时优先走本地缓存（秒开），自动跳过不可访问项目。"""
+                    applicant="", approver="", page=1, limit=20, live=False):
+    """查询发布申请。优先走本地缓存并统一附加 CDN 上传耗时/进度，确保全部与单项目视图字段一致且秒开。"""
     app = str(app or "").strip()
+    with _lock:
+        cache_snapshot = {k: list(v) for k, v in _state["items_by_app"].items()}
+        has_cache = bool(_state["last_sync"])
+
     if app:
+        if has_cache and not live and app in cache_snapshot and int(page or 1) == 1:
+            proj = _project_for_app(app)
+            items = []
+            for raw_it in cache_snapshot.get(app) or []:
+                it = normalize_publish(raw_it.get("raw") or raw_it, app=app, project=proj)
+                _attach_timing(it, app, it["id"])
+                if _matches_filters(it, platform=platform, status=status, code_num=code_num, applicant=applicant, approver=approver):
+                    items.append(it)
+            items.sort(key=lambda x: str(x.get("updated_at") or x.get("created_at") or ""), reverse=True)
+            return {"ok": True, "env": "prod", "app": app, "items": items, "total": len(items), "page": 1, "limit": int(limit or 20), "source": "cache"}
         raw = gm_mcp.list_resource_publishes(
             app,
             platform=platform or None,
@@ -691,7 +753,11 @@ def query_publishes(*, app="", project="", platform="", status=None, code_num=No
             limit=limit,
         )
         proj = _project_for_app(app)
-        items = [normalize_publish(x, app=app, project=proj) for x in _extract_list(raw)]
+        items = []
+        for x in _extract_list(raw):
+            it = normalize_publish(x, app=app, project=proj)
+            _attach_timing(it, app, it["id"])
+            items.append(it)
         total = raw.get("total") if isinstance(raw, dict) and isinstance(raw.get("total"), int) else len(items)
         return {"ok": True, "env": "prod", "app": app, "items": items, "total": total, "page": int(page or 1), "limit": int(limit or 20), "source": "live"}
 
@@ -702,11 +768,7 @@ def query_publishes(*, app="", project="", platform="", status=None, code_num=No
     else:
         target_apps = [a["app"] for a in apps]
 
-    with _lock:
-        cache_snapshot = {k: list(v) for k, v in _state["items_by_app"].items()}
-        has_cache = bool(_state["last_sync"])
-
-    if has_cache:
+    if has_cache and not live:
         merged = []
         for slug in target_apps:
             proj = _project_for_app(slug)
@@ -927,8 +989,10 @@ def summary():
     ast = gm_mcp.auth_status()
     with _lock:
         inacc = set(_state["inaccessible_apps"].keys())
-        accessible_apps = [a for a in _state["apps"] if a.get("app") not in inacc]
-        all_items = [it for app, its in _state["items_by_app"].items() if app not in inacc for it in its]
+        uhid = set(_state["user_hidden_apps"])
+        excluded = inacc | uhid
+        accessible_apps = [a for a in _state["apps"] if a.get("app") not in excluded]
+        all_items = [it for app, its in _state["items_by_app"].items() if app not in excluded for it in its]
         pending, failed, in_prog = _counts_for_items(all_items)
         # 兼容旧状态文件里残留的「不可访问项目」文案，不在顶部误报系统故障
         raw_err = _state["last_error"] or ast.get("last_error") or ""
@@ -942,6 +1006,7 @@ def summary():
             "needs_reauth": ast["needs_reauth"],
             "apps_count": len(accessible_apps),
             "hidden_apps_count": len(inacc),
+            "user_hidden_count": len(uhid),
             "last_sync": _state["last_sync"],
             "last_error": raw_err,
             "syncing": _state["syncing"],

@@ -233,6 +233,53 @@ class TestGmReview(unittest.TestCase):
         gm_review._attach_timing(it9, "custom_bw_slug", "up1")
         self.assertNotIn("progress", it9)
 
+    def test_single_app_query_matches_aggregate_cache_and_timings(self):
+        with open(self.events_file, "w", encoding="utf-8") as f:
+            f.write(json.dumps({
+                "time": "2026-12-25 20:34:49",
+                "chat": "ProjectASMR2开发",
+                "content": "动态资源发布结果通知：custombwslug/android/v1_0_7/上传成功，cdn缓存清理成功！",
+            }, ensure_ascii=False) + "\n")
+        pub_raw = {
+            "id": "same1", "platform": "android", "code_num": 21, "scene": "normal",
+            "status": 9, "status_text": "上传成功", "apply_remark": "安卓 v1.0.7版本",
+            "updated_at": "2026-12-25T11:58:05.959Z", "created_at": "2026-12-25T11:55:53.197Z",
+        }
+        with mock.patch.object(gm_mcp, "list_my_apps", return_value=[{"app": "custom_bw_slug", "name": "BubbleWord3"}]), \
+             mock.patch.object(gm_mcp, "list_resource_publishes", side_effect=lambda app, **kw: [] if kw.get("status") == 0 else [pub_raw]) as m_list:
+            gm_review.sync_once(force=True, force_apps=True)
+            calls_after_sync = m_list.call_count
+            all_res = gm_review.query_publishes()
+            one_res = gm_review.query_publishes(app="custom_bw_slug")
+            # 单项目查询也走缓存，字段与 CDN 耗时完全一致
+            self.assertEqual(m_list.call_count, calls_after_sync)
+            self.assertEqual(all_res["source"], "cache")
+            self.assertEqual(one_res["source"], "cache")
+            self.assertEqual(all_res["items"][0]["upload_duration_sec"], 2204)
+            self.assertEqual(one_res["items"][0]["upload_duration_sec"], 2204)
+
+    def test_user_hide_and_restore_app(self):
+        with mock.patch.object(gm_mcp, "list_my_apps", return_value=[{"app": "custom_bw_slug", "name": "BW3"}, {"app": "find_tm3", "name": "FT3"}]):
+            gm_review.list_apps(force_refresh=True)
+            gm_review.set_app_hidden("find_tm3", True)
+            self.assertEqual([a["app"] for a in gm_review.list_apps()], ["custom_bw_slug"])
+            all_inc = gm_review.list_apps(include_hidden=True)
+            self.assertEqual(len(all_inc), 2)
+            self.assertTrue(next(a for a in all_inc if a["app"] == "find_tm3")["user_hidden"])
+            self.assertEqual(gm_review.summary()["user_hidden_count"], 1)
+            gm_review.set_app_hidden("find_tm3", False)
+            self.assertEqual(len(gm_review.list_apps()), 2)
+            self.assertEqual(gm_review.summary()["user_hidden_count"], 0)
+
+            # 自定义显示名独立于 CSM 项目配置
+            gm_review.set_app_label("find_tm3", "寻宝3")
+            ft3 = next(a for a in gm_review.list_apps() if a["app"] == "find_tm3")
+            self.assertEqual(ft3["label"], "寻宝3")
+            self.assertEqual(ft3["display_name"], "寻宝3")
+            gm_review.set_app_label("find_tm3", "")
+            ft3 = next(a for a in gm_review.list_apps() if a["app"] == "find_tm3")
+            self.assertEqual(ft3["label"], "")
+
 
 if __name__ == "__main__":
     unittest.main()

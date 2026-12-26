@@ -6,7 +6,8 @@
   let ST = null;          // /api/gm/status
   let APPS = [];          // 仅可访问的 GM 项目
   let HIDDEN_APPS = 0;    // 自动隐藏的不可访问项目数
-  let ITEMS = [];         // 当前筛选后的全量列表（按项目模式在前端即时切片）
+  let ALL_ITEMS = [];     // 全量缓存记录（切换页签/项目/模式全部前端即时过滤，零等待且字段完全一致）
+  let ITEMS = [];         // 当前筛选后的列表
   let LAST_REV = "";
   let STATUS_TAB = localStorage.getItem("gm_status_tab") || "all"; // 默认 all 或按用户上次选择
   let GROUP_MODE = localStorage.getItem("gm_group_mode") || "project"; // project | time
@@ -375,8 +376,8 @@
         _lastGlobalProj = gp;
         SEL_APP = "";
         localStorage.removeItem("gm_sel_app");
+        applyLocalFilters();
         render();
-        loadList(true);
       }
     }
   }
@@ -415,33 +416,38 @@
     await loadList(true);
   }
 
+  function applyLocalFilters() {
+    const gp = (typeof PROJ_FILTER === "string" ? PROJ_FILTER : "");
+    const codeQ = F_CODE.trim();
+    const appQ = F_APPLICANT.trim().toLowerCase();
+    const platQ = F_PLAT.trim().toLowerCase();
+    ITEMS = ALL_ITEMS.filter(it => {
+      if (gp && gp !== "ALL" && it.project !== gp) return false;
+      if (GROUP_MODE === "time" && SEL_APP && SEL_APP !== "__ALL__" && it.app !== SEL_APP) return false;
+      const st = Number(it.status);
+      if (STATUS_TAB === "pending" && st !== 0) return false;
+      if (STATUS_TAB === "failed" && ![3, 11, 17].includes(st)) return false;
+      if (STATUS_TAB === "in_progress" && ![7, 13].includes(st)) return false;
+      if (platQ && String(it.platform || "").toLowerCase() !== platQ) return false;
+      if (codeQ && String(it.code_num ?? "") !== codeQ) return false;
+      if (appQ && !String(it.applicant || "").toLowerCase().startsWith(appQ)) return false;
+      return true;
+    }).sort((a, b) => tsMs(b.updated_at || b.created_at) - tsMs(a.updated_at || a.created_at));
+  }
+
   async function loadList(quiet) {
     if (!ST || !ST.auth_ok) return;
-    LOADING = !quiet;
+    LOADING = !quiet && !ALL_ITEMS.length;
     LAST_ERR = "";
     if (!quiet) renderListOnly();
-    const qs = new URLSearchParams();
-    const gp = (typeof PROJ_FILTER === "string" ? PROJ_FILTER : "");
-    // 按项目模式拉取全部缓存数据，左侧项目切换毫秒级响应
-    if (GROUP_MODE === "time" && SEL_APP && SEL_APP !== "__ALL__") {
-      qs.set("app", SEL_APP);
-    } else if (gp && gp !== "ALL") {
-      qs.set("project", gp);
-    }
-    if (STATUS_TAB === "pending") qs.set("status", "0");
-    if (F_PLAT) qs.set("platform", F_PLAT);
-    if (F_CODE.trim()) qs.set("code_num", F_CODE.trim());
-    if (F_APPLICANT.trim()) qs.set("applicant", F_APPLICANT.trim());
-    qs.set("limit", "50");
     try {
-      const r = await api("/api/gm/publishes?" + qs.toString());
-      let list = r.items || [];
-      if (STATUS_TAB === "failed") list = list.filter(x => [3, 11, 17].includes(Number(x.status)));
-      if (STATUS_TAB === "in_progress") list = list.filter(x => [7, 13].includes(Number(x.status)));
-      ITEMS = list;
+      // 一次拉取全部缓存记录，所有页签 / 模式 / 项目切换 0ms 本地过滤，字段 100% 一致
+      const r = await api("/api/gm/publishes?limit=50");
+      ALL_ITEMS = r.items || [];
       if (r.errors && r.errors.length) {
         LAST_ERR = r.errors.map(e => `${e.app}: ${e.error}`).slice(0, 2).join("；");
       }
+      applyLocalFilters();
     } catch (e) {
       LAST_ERR = e.message;
       if (/重新授权|尚未授权/.test(e.message)) {
@@ -496,6 +502,7 @@
     ST = await api("/api/gm/status");
     APPS = [];
     HIDDEN_APPS = 0;
+    ALL_ITEMS = [];
     ITEMS = [];
     toast("已退出 GM 正式服授权");
     render();
@@ -525,7 +532,7 @@
     const cdnDur = it.upload_duration_sec != null ? fmtSec(it.upload_duration_sec) : "";
     const appEsc = esc(it.app);
     const idEsc = esc(it.id);
-    const projName = it.project || it.app;
+    const projName = appDisplayName(it.app, it.project, "");
 
     const meta = [];
     meta.push(`<span><strong>${esc(it.applicant || "未知")}</strong>${it.approver ? `<span class="gm-arrow-sep">→</span><strong>${esc(it.approver)}</strong>${approveRemark ? `（${esc(approveRemark)}）` : ""}` : ""}</span>`);
@@ -637,6 +644,13 @@
     return list;
   }
 
+  function appDisplayName(appSlug, fallbackProj, fallbackName) {
+    const meta = APPS.find(a => a.app === appSlug);
+    if (meta && meta.label) return meta.label;
+    if (meta && meta.display_name) return meta.display_name;
+    return fallbackProj || fallbackName || appSlug;
+  }
+
   function renderSplitByProject(box) {
     const groups = buildProjectList();
     if (!groups.length) {
@@ -665,9 +679,9 @@
         </div>
         <div class="gm-proj-row-sub"><span>共 ${groups.length} 个可访问项目</span></div>
       </button>` + groups.map(g => {
-        const title = g.project || g.app;
-        const showSlug = !g.project || g.project.toLowerCase() !== g.app.replace(/[^a-z0-9]/gi, "").toLowerCase();
-        const subLeft = g.project ? (showSlug ? g.app : "") : "未绑定本地项目";
+        const title = appDisplayName(g.app, g.project, g.name);
+        const showSlug = title.toLowerCase().replace(/[^a-z0-9]/gi, "") !== g.app.replace(/[^a-z0-9]/gi, "").toLowerCase();
+        const subLeft = showSlug ? g.app : "";
         const subRight = g.latest ? fmtTime(g.latest).slice(0, 5) : "";
         return `<button class="gm-proj-row ${activeKey === g.app ? "active" : ""}" title="${esc((g.name || g.app) + " (" + g.app + ")")}" onclick="gmPickApp('${esc(g.app)}')">
           <div class="gm-proj-row-top">
@@ -681,7 +695,7 @@
         </button>`;
       }).join("");
 
-    const rightTitle = curGroup ? (curGroup.project || curGroup.app) : "全部项目";
+    const rightTitle = curGroup ? appDisplayName(curGroup.app, curGroup.project, curGroup.name) : "全部项目";
     const rightSlug = curGroup ? curGroup.app : `${groups.length} 个项目汇总`;
     const rPending = curGroup ? curGroup.pending : curItems.filter(x => Number(x.status) === 0).length;
     const rFailed = curGroup ? curGroup.failed : curItems.filter(x => [3, 11, 17].includes(Number(x.status))).length;
@@ -699,7 +713,7 @@
       <aside class="gm-split-left">
         <div class="gm-split-lhd">
           <span>可访问项目 (${groups.length})</span>
-          <button class="btn sm ghost" style="height:22px;padding:0 7px;font-size:11px" onclick="gmMapModal()" title="绑定本地 CSM 项目">映射</button>
+          <button class="btn sm ghost" style="height:22px;padding:0 7px;font-size:11px" onclick="gmMapModal()" title="管理已授权的 GM 项目">项目管理</button>
         </div>
         <div class="gm-proj-nav">${leftRows}</div>
       </aside>
@@ -796,16 +810,16 @@
       ? `<div class="gm-apps-row">
           <button class="gm-app-chip ${!SEL_APP || SEL_APP === "__ALL__" ? "active" : ""}" onclick="gmPickApp('')">全部 (${sortedApps.length})</button>
           ${sortedApps.map(a => {
-            const label = a.project || a.app;
+            const label = appDisplayName(a.app, a.project, a.name);
             const cnt = (a.pending || 0) + (a.failed || 0);
             const cntCls = a.failed ? "cnt red" : "cnt";
-            const tip = `${a.name || a.app} (${a.app})${a.unmapped ? " · 未绑定本地 CSM 项目" : ` · 已绑定 ${a.project}`}`;
-            return `<button class="gm-app-chip ${SEL_APP === a.app ? "active" : ""} ${a.unmapped ? "unmapped" : ""}" title="${esc(tip)}" onclick="gmPickApp('${esc(a.app)}')">
+            const tip = `${a.name || a.app} (${a.app})`;
+            return `<button class="gm-app-chip ${SEL_APP === a.app ? "active" : ""}" title="${esc(tip)}" onclick="gmPickApp('${esc(a.app)}')">
               <span>${esc(label)}</span>${cnt ? `<span class="${cntCls}">${cnt}</span>` : ""}
             </button>`;
           }).join("")}
           <span class="gm-apps-end">
-            <button class="btn sm ghost" onclick="gmMapModal()" title="配置 GM app 与本地项目的绑定关系">项目映射</button>
+            <button class="btn sm ghost" onclick="gmMapModal()" title="管理已授权的 GM 项目">项目管理</button>
           </span>
         </div>`
       : "";
@@ -911,7 +925,7 @@
     const diffUrl = safeHttpUrl(pub.diff_url || (rootD && rootD.diff_url));
     const failReason = String(pub.fail_reason || (rootD && rootD.fail_reason) || "").trim();
     const appMeta = APPS.find(a => a.app === appSlug) || {};
-    const projTitle = appMeta.project || appSlug;
+    const projTitle = appDisplayName(appSlug, appMeta.project, appMeta.name);
 
     const hasCdnDur = uploadTiming && uploadTiming.upload_duration_sec != null;
     const isDingTalk = uploadTiming && uploadTiming.source === "dingtalk_cdn";
@@ -1261,45 +1275,147 @@
     loadGmReview(false);
   }
 
-  async function openMapModal() {
-    const projs = (D && D.my_projects) || [];
-    const rows = APPS.map(a => `<tr>
-      <td class="mono">${esc(a.app)}</td>
-      <td>${esc(a.name)}</td>
-      <td>
-        <select class="select gm-map-sel" data-app="${esc(a.app)}" style="height:26px;width:180px">
-          <option value="">（未绑定）</option>
-          ${projs.map(p => `<option value="${esc(p)}" ${a.project === p ? "selected" : ""}>${esc(p)}</option>`).join("")}
-        </select>
-      </td>
-      <td>${a.mapped_by === "gm_app" ? `<span class="gm-pill accent">手动绑定</span>` : a.mapped_by === "exact" ? `<span class="gm-pill green">同名匹配</span>` : `<span class="gm-pill">未绑定</span>`}</td>
-    </tr>`).join("");
-    openModal("GM 项目与本地 CSM 项目映射", `
-      <div style="font-size:12px;color:var(--ink-2);margin-bottom:10px">仅列出当前可访问的 ${APPS.length} 个 GM 正式服项目${HIDDEN_APPS ? `（已自动隐藏 ${HIDDEN_APPS} 个不可访问项目）` : ""}。</div>
-      <table class="tbl"><thead><tr><th>GM app</th><th>名称</th><th>绑定到 CSM 项目</th><th>来源</th></tr></thead><tbody>${rows}</tbody></table>`,
-      `<button class="btn" onclick="closeModal()">取消</button><button class="btn primary" onclick="gmSaveMaps()">保存映射</button>`,
+  let _mapApps = [];
+  let _hiddenFoldOpen = false;
+
+  function renderMapModal() {
+    const visibleApps = _mapApps.filter(a => !a.user_hidden);
+    const hiddenApps = _mapApps.filter(a => a.user_hidden);
+
+    const rows = visibleApps.map(a => {
+      const appEsc = esc(a.app);
+      const shown = a.label || a.display_name || a.name || a.app;
+      const latestTxt = a.latest_updated_at ? fmtTime(a.latest_updated_at) : "—";
+      return `<tr>
+        <td>
+          <div style="font-weight:600;color:var(--ink)">${esc(shown)}</div>
+          <div class="mono" style="font-size:11px;color:var(--ink-3)">${appEsc}${a.label && a.name && a.name !== a.label ? ` · 原名 ${esc(a.name)}` : ""}</div>
+        </td>
+        <td class="mono" style="color:var(--ink-2)">${Number(a.total || 0)} 条</td>
+        <td class="mono" style="color:var(--ink-3)">${esc(latestTxt)}</td>
+        <td style="white-space:nowrap;text-align:right">
+          <button class="btn sm ghost" onclick="gmEditProjectModal('${appEsc}')">编辑</button>
+          <button class="btn sm subtle-danger" onclick="gmSetAppHidden('${appEsc}', true)">移除</button>
+        </td>
+      </tr>`;
+    }).join("");
+
+    const hiddenHtml = hiddenApps.length
+      ? `<details class="fold" id="gmHiddenFold" style="margin-top:12px" ${_hiddenFoldOpen ? "open" : ""}>
+          <summary>已移除的项目（${hiddenApps.length}）</summary>
+          <table class="tbl" style="margin-top:6px"><tbody>${hiddenApps.map(a => `<tr>
+            <td>
+              <div style="font-weight:500">${esc(a.label || a.display_name || a.name || a.app)}</div>
+              <div class="mono" style="font-size:11px;color:var(--ink-3)">${esc(a.app)}</div>
+            </td>
+            <td style="text-align:right"><button class="btn sm" onclick="gmSetAppHidden('${esc(a.app)}', false)">恢复显示</button></td>
+          </tr>`).join("")}</tbody></table>
+        </details>`
+      : "";
+
+    replaceModal(
+      "GM 项目管理",
+      `<div style="font-size:12px;color:var(--ink-2);margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <span>当前显示 ${visibleApps.length} 个已授权的 GM 正式服项目${HIDDEN_APPS ? `（已自动过滤 ${HIDDEN_APPS} 个不可访问项目）` : ""}。</span>
+        <button class="btn sm" onclick="gmRefreshAuthApps()">刷新授权目录</button>
+      </div>
+      <table class="tbl"><thead><tr><th>项目 / app 标识</th><th>记录数</th><th>最近更新</th><th style="text-align:right">操作</th></tr></thead><tbody>${rows || `<tr><td colspan="4" style="text-align:center;color:var(--ink-3);padding:18px">暂无显示中的项目</td></tr>`}</tbody></table>
+      ${hiddenHtml}`,
+      `<button class="btn primary" onclick="closeModal()">完成</button>`,
       "wide"
     );
+    const fold = document.getElementById("gmHiddenFold");
+    if (fold) fold.addEventListener("toggle", () => { _hiddenFoldOpen = fold.open; });
   }
 
-  async function saveMaps() {
-    const sels = Array.from(document.querySelectorAll(".gm-map-sel"));
+  function showMapOrReplace(title, body, foot, size) {
+    const root = document.getElementById("modalRoot");
+    if (root && !root.hidden && root.firstElementChild) {
+      replaceModal(title, body, foot, size);
+    } else {
+      openModal(title, body, foot, size);
+    }
+  }
+
+  async function openMapModal(useCached) {
+    if (useCached && _mapApps.length) {
+      renderMapModal();
+      return;
+    }
+    showMapOrReplace("GM 项目管理", `<div class="gm-empty-card" style="border:none">读取中…</div>`, "", "wide");
     try {
-      for (const s of sels) {
-        const appSlug = s.dataset.app;
-        const proj = s.value;
-        const cur = APPS.find(a => a.app === appSlug);
-        if (proj && (!cur || cur.project !== proj || cur.mapped_by !== "gm_app")) {
-          await post("/api/gm/apps/map", { project: proj, gm_app: appSlug });
-        } else if (!proj && cur && cur.project && cur.mapped_by === "gm_app") {
-          await post("/api/gm/apps/map", { project: cur.project, gm_app: "" });
-        }
-      }
-      toast("GM 项目映射已保存");
-      closeModal();
-      loadGmReview(false);
+      const ar = await api("/api/gm/apps?include_hidden=1");
+      _mapApps = ar.apps || [];
     } catch (e) {
-      toast("保存失败：" + e.message, 4000);
+      replaceModal("GM 项目管理", `<div class="gm-warn-box">${esc(e.message)}</div>`, `<button class="btn" onclick="closeModal()">关闭</button>`, "wide");
+      return;
+    }
+    renderMapModal();
+  }
+
+  async function refreshAuthApps() {
+    showMapOrReplace("GM 项目管理", `<div class="gm-empty-card" style="border:none">正在重新拉取已授权的 GM 项目目录…</div>`, "", "wide");
+    try {
+      const ar = await api("/api/gm/apps?include_hidden=1&refresh=1");
+      _mapApps = ar.apps || [];
+      APPS = _mapApps.filter(a => !a.user_hidden);
+      renderMapModal();
+      render();
+      toast("已刷新授权目录");
+    } catch (e) {
+      replaceModal("GM 项目管理", `<div class="gm-warn-box">${esc(e.message)}</div>`, `<button class="btn" onclick="gmMapModal(true)">返回</button>`, "wide");
+    }
+  }
+
+  function openEditProjectModal(appSlug) {
+    const item = _mapApps.find(a => a.app === appSlug) || { app: appSlug, name: appSlug, label: "" };
+    const body = `
+      <div style="display:flex;flex-direction:column;gap:10px;font-size:12.5px">
+        <div style="color:var(--ink-3);font-size:12px">GM app 标识：<code style="color:var(--ink)">${esc(item.app)}</code>（后台原名：${esc(item.name || item.app)}）</div>
+        <label style="display:flex;flex-direction:column;gap:4px"><span style="color:var(--ink-2)">自定义显示名称（留空恢复默认）</span>
+          <input class="input" id="gmProjLabel" value="${esc(item.label || "")}" placeholder="${esc(item.name || item.app)}"></label>
+      </div>`;
+    const foot = `
+      <button class="btn" onclick="gmMapModal(true)">取消</button>
+      <button class="btn primary" id="gmProjSaveBtn" onclick="gmSaveProjectForm('${esc(appSlug)}')">保存</button>`;
+    replaceModal(`编辑项目显示名称`, body, foot, "narrow");
+  }
+
+  async function saveProjectForm(appSlug) {
+    const label = (document.getElementById("gmProjLabel")?.value || "").trim();
+    const btn = document.getElementById("gmProjSaveBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const r = await post("/api/gm/apps/label", { app: appSlug, label });
+      _mapApps = r.apps || _mapApps.map(a => a.app === appSlug ? { ...a, label, display_name: label || a.project || a.name || a.app } : a);
+      APPS = _mapApps.filter(a => !a.user_hidden);
+      renderMapModal();
+      render();
+      toast(label ? `已将显示名称改为「${label}」` : `已恢复默认显示名称`);
+    } catch (e) {
+      toast("保存失败：" + e.message, 4500);
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function setAppHidden(appSlug, hidden) {
+    try {
+      const r = await post("/api/gm/apps/hide", { app: appSlug, hidden: Boolean(hidden) });
+      // 直接用接口返回的最新列表即时重绘，零额外等待
+      _mapApps = r.apps || _mapApps.map(a => a.app === appSlug ? { ...a, user_hidden: Boolean(hidden) } : a);
+      APPS = _mapApps.filter(a => !a.user_hidden);
+      if (hidden) _hiddenFoldOpen = true;
+      if (hidden && SEL_APP === appSlug) {
+        SEL_APP = "";
+        localStorage.removeItem("gm_sel_app");
+      }
+      renderMapModal();
+      applyLocalFilters();
+      render();
+      toast(hidden ? `已移除 ${appSlug}` : `已恢复显示 ${appSlug}`);
+      loadList(true);
+    } catch (e) {
+      toast("操作失败：" + e.message, 4000);
     }
   }
 
@@ -1336,15 +1452,15 @@
   window.gmPickApp = slug => {
     SEL_APP = slug;
     localStorage.setItem("gm_sel_app", slug);
+    applyLocalFilters();
     if (GROUP_MODE === "project") {
       renderListOnly();
     } else {
       render();
-      loadList(true);
     }
   };
-  window.gmSetTab = t => { STATUS_TAB = t; localStorage.setItem("gm_status_tab", t); render(); loadList(true); };
-  window.gmSetGroupMode = m => { GROUP_MODE = m; localStorage.setItem("gm_group_mode", m); render(); loadList(true); };
+  window.gmSetTab = t => { STATUS_TAB = t; localStorage.setItem("gm_status_tab", t); applyLocalFilters(); render(); };
+  window.gmSetGroupMode = m => { GROUP_MODE = m; localStorage.setItem("gm_group_mode", m); applyLocalFilters(); render(); };
   window.gmToggleGroup = appSlug => {
     if (COLLAPSED_GROUPS.has(appSlug)) COLLAPSED_GROUPS.delete(appSlug);
     else COLLAPSED_GROUPS.add(appSlug);
@@ -1352,17 +1468,20 @@
   };
   window.gmExpandMore = appSlug => { EXPANDED_MORE.add(appSlug); renderListOnly(); };
   window.gmCollapseMore = appSlug => { EXPANDED_MORE.delete(appSlug); renderListOnly(); };
-  window.gmSetPlat = v => { F_PLAT = v; loadList(true); };
+  window.gmSetPlat = v => { F_PLAT = v; applyLocalFilters(); render(); };
   window.gmSetCode = v => { F_CODE = v; };
   window.gmSetApplicant = v => { F_APPLICANT = v; };
-  window.gmResetFilters = () => { F_PLAT = ""; F_CODE = ""; F_APPLICANT = ""; loadList(true); };
-  window.gmReloadList = () => loadList(true);
+  window.gmResetFilters = () => { F_PLAT = ""; F_CODE = ""; F_APPLICANT = ""; applyLocalFilters(); render(); };
+  window.gmReloadList = () => { applyLocalFilters(); render(); };
   window.gmOpenDetail = openDetail;
   window.gmCheckProgress = checkProgress;
   window.gmOpenPreviewForm = openPreviewForm;
   window.gmRunPreview = runPreview;
   window.gmRunApply = runApply;
   window.gmMapModal = openMapModal;
-  window.gmSaveMaps = saveMaps;
+  window.gmRefreshAuthApps = refreshAuthApps;
+  window.gmEditProjectModal = openEditProjectModal;
+  window.gmSaveProjectForm = saveProjectForm;
+  window.gmSetAppHidden = setAppHidden;
   window.gmAuditModal = openAuditModal;
 })();

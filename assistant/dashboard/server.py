@@ -1234,14 +1234,16 @@ class Handler(BaseHTTPRequestHandler):
         if path_only == "/api/gm/apps":
             qs = urllib.parse.parse_qs(parsed_req.query)
             force = qs.get("refresh") == ["1"]
+            inc_hidden = qs.get("include_hidden") == ["1"]
             try:
-                apps = gm_review.list_apps(force_refresh=force)
+                apps = gm_review.list_apps(force_refresh=force, include_hidden=inc_hidden)
                 sm = gm_review.summary()
                 return self.send(200, json.dumps({
                     "ok": True,
                     "env": "prod",
                     "apps": apps,
                     "hidden_apps_count": sm.get("hidden_apps_count", 0),
+                    "user_hidden_count": sm.get("user_hidden_count", 0),
                 }, ensure_ascii=False))
             except Exception as ex:
                 return self._gm_error(ex)
@@ -1258,6 +1260,7 @@ class Handler(BaseHTTPRequestHandler):
                     approver=(qs.get("approver") or [""])[0],
                     page=(qs.get("page") or [1])[0],
                     limit=(qs.get("limit") or [20])[0],
+                    live=qs.get("live") == ["1"],
                 )
                 return self.send(200, json.dumps(res, ensure_ascii=False))
             except Exception as ex:
@@ -1582,6 +1585,18 @@ class Handler(BaseHTTPRequestHandler):
                 target["gm_app"] = gm_app
                 save_projects_cfg()
             return self.send(200, json.dumps({"ok": True, "apps": gm_review.list_apps(force_refresh=False)}, ensure_ascii=False))
+        if path_only == "/api/gm/apps/hide":
+            try:
+                res = gm_review.set_app_hidden(body.get("app") or "", bool(body.get("hidden", True)))
+                return self.send(200, json.dumps({**res, "apps": gm_review.list_apps(force_refresh=False, include_hidden=True)}, ensure_ascii=False))
+            except Exception as ex:
+                return self._gm_error(ex)
+        if path_only == "/api/gm/apps/label":
+            try:
+                res = gm_review.set_app_label(body.get("app") or "", body.get("label") or "")
+                return self.send(200, json.dumps({**res, "apps": gm_review.list_apps(force_refresh=False, include_hidden=True)}, ensure_ascii=False))
+            except Exception as ex:
+                return self._gm_error(ex)
         if path_only == "/api/gm/refresh":
             return self.send(200, json.dumps(gm_review.trigger_refresh(force_apps=bool(body.get("force_apps"))), ensure_ascii=False))
         if path_only == "/api/gm/publish/preview":
