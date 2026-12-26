@@ -206,16 +206,16 @@ class FeaturesMixin:
         d = self.approval_dir()
         os.makedirs(d, exist_ok=True)
         flag = os.path.join(d, "disabled")
-        if not cfg.get("approval_enabled", True):
+        mode = str(cfg.get("approval_mode") or ("high" if cfg.get("approval_enabled", True) else "off"))
+        if mode == "off":
             open(flag, "w").close()
             return []
         if os.path.exists(flag):
             os.remove(flag)
         extra = [str(x) for x in (cfg.get("approval_extra_bash") or []) if str(x).strip()]
-        rules = os.path.join(d, "rules.json")
+        enabled = approval.effective_enabled(mode, cfg.get("approval_rules") or {})
         try:
-            with open(rules, "w", encoding="utf-8") as f:
-                json.dump({"extra_bash": extra}, f, ensure_ascii=False)
+            compat.atomic_write_json(os.path.join(d, "rules.json"), {"mode": mode, "enabled": enabled, "extra_bash": extra})
         except OSError:
             pass
         path, _d = approval.write_settings(self.data_dir, int(cfg.get("approval_timeout_sec") or 600), cfg.get("approval_python") or "")
@@ -231,6 +231,8 @@ class FeaturesMixin:
                 continue
             p = self.registry.find_by_path(str(r.get("cwd") or ""))
             pname = p.name if p else os.path.basename(str(r.get("cwd") or "")) or "通用助手"
+            # hook 报的是 Claude 当时 shell 所在目录（可能是项目子目录），归到项目根目录，和项目会话放在一起
+            r = {**r, "cwd": p.path if p else str(r.get("cwd") or "")}
             tag = self._new_tag()
             self._approval_open[rid] = {**r, "project": pname, "tag": tag}
             detail = str(r.get("detail") or "").replace("```", "'''")

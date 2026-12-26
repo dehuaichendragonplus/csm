@@ -19,7 +19,7 @@ from . import router
 from .assign import Assignment, ProjectAssigner, make_cli_ai_call
 from .executor import ClaudeExecutor, ExecutionResult, build_agent_prompt, build_task_prompt
 from .features import CLOSE_LOOP_HINT, FILE_HINT, FeaturesMixin
-from .projects import Project, ProjectRegistry
+from .projects import Project, ProjectRegistry, _path_key, _norm_path
 from .store import GatewayStore
 from .transport import (
     DwsGroupPollInbound,
@@ -211,6 +211,10 @@ class GatewayService(FeaturesMixin):
             self.assigner.ai_call = self._make_route_ai_call(self._cfg)
         if new_gid != old_gid:
             self.store.reset_for_group(new_gid)
+        try:
+            self.approval_args(self.get_config())  # 刷新审查规则文件：运行中的会话下一次调用工具就按新规则走
+        except Exception:
+            pass
         return pub
 
     def _build_inbound(self) -> InboundTransport:
@@ -2203,13 +2207,27 @@ class GatewayService(FeaturesMixin):
         t = re.sub(r"[#>*`]+", "", t)
         return re.sub(r"\s+", " ", t).strip()[:80]
 
+    def scope_cwd(self, cwd: str) -> str:
+        """消息 / 会话目录 → 侧边栏会话目录：项目子目录归到项目根目录（避免同一项目拆成多个会话），
+        非项目目录或默认目录归到通用会话（返回 ""）。"""
+        cwd = str(cwd or "")
+        if not cwd:
+            return ""
+        default_cwd = self.get_config().get("default_cwd") or os.getcwd()
+        if cwd == default_cwd:
+            return ""
+        p = self.registry.find_by_path(cwd)
+        if p is None:
+            return ""
+        return cwd if _path_key(_norm_path(cwd)) == _path_key(p.path) else p.path
+
     def sessions_overview(self) -> list[dict[str, Any]]:
         """控制台侧边栏：通用会话 + 每个有过对话 / 会话 / 运行中的项目，带状态、最近消息预览。"""
         cfg = self.get_config()
         default_cwd = cfg.get("default_cwd") or os.getcwd()
         stats: dict[str, dict[str, Any]] = {}
         for m in self.store.list_messages(800):
-            k = m.get("cwd") or "__general__"
+            k = self.scope_cwd(m.get("cwd") or "") or "__general__"
             st = stats.setdefault(k, {"count": 0, "last_ts": "", "last_text": "", "last_role": ""})
             st["count"] += 1
             st["last_ts"] = m.get("ts") or st["last_ts"]
@@ -2222,7 +2240,7 @@ class GatewayService(FeaturesMixin):
         pinned = self.store.get_pinned()
 
         def norm_key(cwd: str) -> str:
-            return "__general__" if (not cwd or cwd == default_cwd or self.registry.find_by_path(cwd) is None) else cwd
+            return self.scope_cwd(cwd) or "__general__"
 
         keys: dict[str, None] = {"__general__": None}
         for k in list(stats) + list(slots) + list(sessions) + ([pinned] if pinned else []):

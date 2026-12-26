@@ -558,8 +558,10 @@ class GatewayStore:
             self._state["msg_scope_order"] = order
             self._save_unlocked()
 
-    def list_messages(self, limit: int = 120, cwd: str | None = None) -> list[dict[str, Any]]:
-        """按时间升序返回最近的聊天消息；cwd=None 全部，"__general__" 仅通用会话，其余按项目目录筛选。"""
+    def list_messages(self, limit: int = 120, cwd: str | None = None, norm: Any = None) -> list[dict[str, Any]]:
+        """按时间升序返回最近的聊天消息；cwd=None 全部，"__general__" 仅通用会话，其余按项目目录筛选。
+
+        norm：把消息里记录的目录归一到会话目录（项目子目录 → 项目根目录，非项目 → ""），由网关传入。"""
         with self._lock:
             if not os.path.isfile(self.messages_path):
                 return []
@@ -586,6 +588,11 @@ class GatewayStore:
                     rec["project"] = sc.get("project", "")
             if cwd is not None:
                 rc = rec.get("cwd") or ""
+                if norm is not None and rc:
+                    try:
+                        rc = norm(rc) or ""
+                    except Exception:
+                        pass
                 if (cwd == "__general__" and rc) or (cwd != "__general__" and rc != cwd):
                     continue
             out.append(rec)

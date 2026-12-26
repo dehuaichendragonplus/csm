@@ -119,7 +119,7 @@ def messages(limit: int = 120, cwd: str | None = None) -> dict:
         "overview": svc.sessions_overview(),
         "pinned_project": svc.store.get_pinned(),
         "usage": svc.store.usage_summary(),
-        "messages": svc.store.list_messages(limit, cwd=cwd or None),
+        "messages": svc.store.list_messages(limit, cwd=cwd or None, norm=svc.scope_cwd),
         "tasks": svc.store.list_tasks(20),
         "active_session": svc.store.get_active_session(),
         "approvals": svc.approvals_open(),

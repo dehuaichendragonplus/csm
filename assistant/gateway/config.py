@@ -60,6 +60,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "approval_enabled": True,      # 高风险操作（推送 / 发版 / Jenkins / GM 正式服写操作…）先在钉钉审批
     "approval_timeout_sec": 600,   # 审批等待时长，超时自动拒绝
     "approval_extra_bash": [],     # 额外需要审批的 Bash 正则
+    "approval_mode": "high",       # 审查总档位：off=全部跳过 / critical=只审很危险 / high=危险都审
+    "approval_rules": {},          # 单条规则开关覆盖 {规则编号: true/false}，见 approval.RULES
     "resume_on_restart": True,     # 重启后自动续接中断的任务
     "restart_delay_sec": 20,       # /restart 发起后延迟多久执行（先让回复发出去）
     "restart_script": "",          # 自定义重启脚本（默认用 CSM 仓库的 scripts/rebuild-restart-mac.sh）
@@ -133,11 +135,20 @@ def normalize_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     cfg["route_media_hold_sec"] = _clamp_int(cfg.get("route_media_hold_sec"), 20, 0, 300)
     cfg["approval_timeout_sec"] = _clamp_int(cfg.get("approval_timeout_sec"), 600, 30, 3600)
     cfg["approval_extra_bash"] = _clean_str_list(cfg.get("approval_extra_bash"))
+    _mode = str(cfg.get("approval_mode") or "high").strip()
+    if _mode not in ("off", "critical", "high"):
+        _mode = "high"
+    if cfg.get("approval_enabled") is False and "approval_mode" not in (raw or {}):
+        _mode = "off"  # 老配置：只关过总开关
+    cfg["approval_mode"] = _mode
+    _rules = cfg.get("approval_rules") if isinstance(cfg.get("approval_rules"), dict) else {}
+    cfg["approval_rules"] = {str(k): bool(v) for k, v in _rules.items() if str(k).strip()}
     cfg["restart_delay_sec"] = _clamp_int(cfg.get("restart_delay_sec"), 20, 5, 600)
     cfg["long_reply_chars"] = _clamp_int(cfg.get("long_reply_chars"), 2500, 500, 100000)
     cfg["long_reply_summary_chars"] = _clamp_int(cfg.get("long_reply_summary_chars"), 600, 100, 3000)
     cfg["send_file_max_mb"] = _clamp_int(cfg.get("send_file_max_mb"), 50, 1, 500)
-    for _k in ("approval_enabled", "resume_on_restart", "closeloop_auto", "queue_new_requests", "long_reply_doc"):
+    cfg["approval_enabled"] = cfg["approval_mode"] != "off"
+    for _k in ("resume_on_restart", "closeloop_auto", "queue_new_requests", "long_reply_doc"):
         cfg[_k] = bool(cfg.get(_k, True))
     cfg["max_live_sessions"] = _clamp_int(cfg.get("max_live_sessions"), 4, 1, 12)
     cfg["live_idle_sec"] = _clamp_int(cfg.get("live_idle_sec"), 1800, 60, 86400)
@@ -228,6 +239,8 @@ def merge_config_patch(
                 merged[k] = val
             continue
         merged[k] = patch[k]
+    if "approval_enabled" in patch and "approval_mode" not in patch:
+        merged["approval_mode"] = "high" if patch["approval_enabled"] else "off"
     if patch.get("clear_webhook_url"):
         merged["webhook_url"] = ""
     if patch.get("clear_webhook_secret"):
@@ -248,4 +261,7 @@ def public_config(cfg: dict[str, Any]) -> dict[str, Any]:
     out["webhook_url_masked"] = compat.mask_webhook_url(raw_url)
     out["has_webhook_secret"] = bool(raw_secret)
     out["webhook_secret_masked"] = compat.mask_secret(raw_secret)
+    from . import approval  # 延迟导入，避免循环
+    out["approval_catalog"] = approval.catalog()
+    out["approval_effective"] = approval.effective_enabled(out["approval_mode"], out["approval_rules"])
     return out

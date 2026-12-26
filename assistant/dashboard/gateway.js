@@ -1329,6 +1329,11 @@
       live_idle_min: Math.round(Number(cfg.live_idle_sec ?? 1800) / 60),
       fresh_idle_hours: Math.round(Number(cfg.session_fresh_idle_sec ?? 14400) / 360) / 10,
       max_live_sessions: Number(cfg.max_live_sessions ?? 4),
+      // 授权与审查
+      approval_mode: cfg.approval_mode || "high",
+      approval_rules: { ...(cfg.approval_rules || {}) },
+      approval_extra_bash: (cfg.approval_extra_bash || []).join("\n"),
+      approval_timeout_min: Math.max(1, Math.round(Number(cfg.approval_timeout_sec ?? 600) / 60)),
     };
   }
 
@@ -1357,11 +1362,13 @@
       ["#gw-live-idle", "live_idle_min"],
       ["#gw-fresh-idle", "fresh_idle_hours"],
       ["#gw-max-live", "max_live_sessions"],
+      ["#gw-ap-extra", "approval_extra_bash"],
+      ["#gw-ap-timeout", "approval_timeout_min"],
     ];
     for (const [sel, key] of map) {
       const v = read(sel);
       if (v !== undefined) {
-        const isNum = ["poll_interval_sec", "cost_warn_usd", "daily_warn_usd", "context_warn_tokens", "live_idle_min", "fresh_idle_hours", "max_live_sessions"].includes(key);
+        const isNum = ["poll_interval_sec", "cost_warn_usd", "daily_warn_usd", "context_warn_tokens", "live_idle_min", "fresh_idle_hours", "max_live_sessions", "approval_timeout_min"].includes(key);
         const trimmed = isNum ? Number(v === "" ? 0 : v) : v.trim();
         // 避免切 Tab / 隐藏字段意外把已绑定的 group_id 或 group_name 清空
         if ((key === "group_id" || key === "group_name") && !trimmed) continue;
@@ -1533,6 +1540,65 @@
               : (DRAFT.permission_mode === "auto"
                 ? `<p class="gw-desc" style="margin-top:2px">使用 Claude CLI 原生 <code>--permission-mode auto</code>，自动判断并放行安全操作。</p>`
                 : `<p class="gw-desc" style="margin-top:2px">沙盒模式：自动通过当前工作目录内的编辑，并限制不要改动目录之外的文件。</p>`)}
+          </div>
+        </div>
+      `;
+    } else if (SET_TAB === "auth") {
+      const cat = (ST && ST.config && ST.config.approval_catalog) || { rules: [], defaults: {}, levels: {} };
+      const mode = DRAFT.approval_mode || "high";
+      const on = apEffective(cat, mode, DRAFT.approval_rules);
+      const off = mode === "off";
+      const groups = {};
+      for (const r of cat.rules || []) (groups[r.group] = groups[r.group] || []).push(r);
+      const nOverride = Object.keys(DRAFT.approval_rules || {}).length;
+      const lvColor = { critical: "var(--red, #ef4444)", high: "var(--amber, #f59e0b)", normal: "var(--ink-3)" };
+      tabBody = `
+        <div class="gw-card">
+          <div class="gw-card-hd">
+            <span class="gw-card-title">审查档位</span>
+            <span class="gw-card-sub">${off ? "全部跳过" : `已启用 ${on.size} 条规则`}</span>
+          </div>
+          <p class="gw-desc" style="margin-top:-6px">Claude 执行命中规则的操作前，先在钉钉发审批消息（带「允许 / 拒绝」按钮），你批准后才执行；超时自动拒绝。普通的提交、推送等日常操作默认不审。</p>
+          ${renderSeg("approval_mode", [
+            ["off", "全部跳过", "所有操作直接执行"],
+            ["critical", "只审很危险", "强推、删远端、正式服写操作…"],
+            ["high", "危险都审（推荐）", "再加重置、发版、Jenkins…"],
+          ], mode, "c3")}
+          ${off ? `<p class="gw-desc" style="color:var(--amber);margin-top:6px">⚠ 已全部跳过审查：强制推送、GM 正式服写操作等也会直接执行。</p>` : ""}
+        </div>
+        <div class="gw-card" style="${off ? "opacity:.5;pointer-events:none" : ""}">
+          <div class="gw-card-hd">
+            <span class="gw-card-title">需要审查的操作</span>
+            <span class="gw-card-sub">${nOverride ? `已单独调整 ${nOverride} 条 · <a href="javascript:void 0" onclick="window._gwApReset()">恢复档位默认</a>` : "按档位默认"}</span>
+          </div>
+          ${Object.entries(groups).map(([g, rs]) => `
+            <div class="gw-field-lbl" style="margin:10px 0 4px">${esc(g)}</div>
+            ${rs.map(r => `
+              <div class="gw-switch-row" style="padding:5px 0">
+                <div class="gw-switch-info">
+                  <strong>${esc(r.label)} <span style="font-size:10.5px;font-weight:500;color:${lvColor[r.level] || "var(--ink-3)"}">· ${esc((cat.levels || {})[r.level] || r.level)}</span></strong>
+                  <span><code>${esc(r.example)}</code></span>
+                </div>
+                <button class="gw-switch ${on.has(r.id) ? "on" : ""}" type="button" role="switch" aria-checked="${on.has(r.id)}" onclick="window._gwApToggle('${esc(r.id)}')"></button>
+              </div>
+            `).join("")}
+          `).join("")}
+        </div>
+        <div class="gw-card" style="${off ? "opacity:.5;pointer-events:none" : ""}">
+          <div class="gw-card-hd"><span class="gw-card-title">自定义与超时</span></div>
+          <div class="gw-field">
+            <div class="gw-field-hd">
+              <span class="gw-field-lbl">额外需要审查的命令</span>
+              <span class="gw-field-hint">每行一个正则，匹配 Bash 命令，如 <code>make\s+deploy</code></span>
+            </div>
+            <textarea class="gw-inp" id="gw-ap-extra" rows="3" style="resize:vertical;font-family:ui-monospace,monospace">${esc(DRAFT.approval_extra_bash || "")}</textarea>
+          </div>
+          <div class="gw-field">
+            <div class="gw-field-hd">
+              <span class="gw-field-lbl">等待审批时长（分钟）</span>
+              <span class="gw-field-hint">超时未处理自动拒绝</span>
+            </div>
+            <input class="gw-inp" id="gw-ap-timeout" type="number" min="1" max="60" value="${esc(DRAFT.approval_timeout_min)}" />
           </div>
         </div>
       `;
@@ -1755,6 +1821,7 @@
           <div class="gw-tabs" role="tablist">
             <button type="button" role="tab" class="gw-tab ${SET_TAB === "conn" ? "active" : ""}" onclick="window._gwSetTab('conn')">钉钉连接</button>
             <button type="button" role="tab" class="gw-tab ${SET_TAB === "model" ? "active" : ""}" onclick="window._gwSetTab('model')">模型与权限</button>
+            <button type="button" role="tab" class="gw-tab ${SET_TAB === "auth" ? "active" : ""}" onclick="window._gwSetTab('auth')">授权与审查</button>
             <button type="button" role="tab" class="gw-tab ${SET_TAB === "usage" ? "active" : ""}" onclick="window._gwSetTab('usage')">用量</button>
             <button type="button" role="tab" class="gw-tab ${SET_TAB === "adv" ? "active" : ""}" onclick="window._gwSetTab('adv')">高级</button>
           </div>
@@ -1957,6 +2024,30 @@
     SET_TAB = (tab === "conn" || tab === "model" || tab === "usage" || tab === "adv") ? tab : "model";
     renderSettingsModal();
   };
+  function apEffective(cat, mode, overrides) {
+    if (mode === "off") return new Set();
+    const set = new Set((cat.defaults || {})[mode] || []);
+    for (const [id, v] of Object.entries(overrides || {})) v ? set.add(id) : set.delete(id);
+    return set;
+  }
+  window._gwApToggle = id => {
+    syncDraftFromDom();
+    if (!DRAFT) initDraft();
+    const cat = (ST && ST.config && ST.config.approval_catalog) || { defaults: {} };
+    const mode = DRAFT.approval_mode || "high";
+    const cur = apEffective(cat, mode, DRAFT.approval_rules).has(id);
+    const dflt = ((cat.defaults || {})[mode] || []).includes(id);
+    const rules = { ...(DRAFT.approval_rules || {}) };
+    if (!cur === dflt) delete rules[id]; else rules[id] = !cur;
+    DRAFT.approval_rules = rules;
+    renderSettingsModal();
+  };
+  window._gwApReset = () => {
+    syncDraftFromDom();
+    if (!DRAFT) initDraft();
+    DRAFT.approval_rules = {};
+    renderSettingsModal();
+  };
   window._gwSetDraft = (key, val) => {
     syncDraftFromDom();
     if (!DRAFT) initDraft();
@@ -2129,6 +2220,9 @@
     if (d.fresh_idle_hours !== undefined) d.session_fresh_idle_sec = Math.round(Number(d.fresh_idle_hours || 0) * 3600);
     delete d.live_idle_min;
     delete d.fresh_idle_hours;
+    if (d.approval_timeout_min !== undefined) d.approval_timeout_sec = Math.round(Number(d.approval_timeout_min || 10) * 60);
+    delete d.approval_timeout_min;
+    if (typeof d.approval_extra_bash === "string") d.approval_extra_bash = d.approval_extra_bash.split("\n").map(x => x.trim()).filter(Boolean);
     return d;
   }
 

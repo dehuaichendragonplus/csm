@@ -64,7 +64,14 @@ class _Base(unittest.TestCase):
 
 class ApprovalTests(_Base):
     def test_classify(self):
-        self.assertTrue(approval.classify("Bash", {"command": "git push origin main"}))
+        # 日常 Git 操作默认不审，只审危险的
+        self.assertEqual(approval.classify("Bash", {"command": "git push origin main"}), "")
+        self.assertEqual(approval.classify("Bash", {"command": "git push -u origin feat/x --follow-tags"}), "")
+        self.assertTrue(approval.classify("Bash", {"command": "git push -f origin main"}))
+        self.assertTrue(approval.classify("Bash", {"command": "git push --force-with-lease"}))
+        self.assertTrue(approval.classify("Bash", {"command": "git push origin --delete feat/x"}))
+        self.assertTrue(approval.classify("Bash", {"command": "git reset --hard HEAD~1"}))
+        self.assertEqual(approval.classify("mcp__jira__jira_transition_issue", {}), "")
         self.assertTrue(approval.classify("Bash", {"command": "gh release create v1.2"}))
         self.assertTrue(approval.classify("mcp__gm-prod__apply_send_mail", {}))
         self.assertTrue(approval.classify("mcp__jenkins__jenkins_trigger_build", {}))
@@ -75,7 +82,7 @@ class ApprovalTests(_Base):
 
     def test_hook_allow_deny_and_timeout(self):
         with tempfile.TemporaryDirectory() as d:
-            payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git push"}, "cwd": d})
+            payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git push --force"}, "cwd": d})
             # 普通命令：不输出
             import io
             import contextlib
@@ -107,6 +114,54 @@ class ApprovalTests(_Base):
             with contextlib.redirect_stdout(buf):
                 approval.run_hook(d, 0, payload, poll=0.02)  # 超时分支：最短等 1 秒后拒绝
             self.assertIn("deny", buf.getvalue())
+
+    def test_modes_and_overrides(self):
+        self.assertEqual(approval.effective_enabled("off", {"git_push": True}), [])
+        crit = approval.effective_enabled("critical")
+        self.assertIn("git_force_push", crit)
+        self.assertNotIn("git_reset_hard", crit)
+        high = approval.effective_enabled("high", {"git_push": True, "jenkins_write": False})
+        self.assertIn("git_reset_hard", high)
+        self.assertIn("git_push", high)
+        self.assertNotIn("jenkins_write", high)
+        self.assertTrue(approval.classify("Bash", {"command": "git push"}, enabled=high))
+        self.assertEqual(approval.classify("mcp__jenkins__jenkins_trigger_build", {}, enabled=high), "")
+        # 关掉「强制推送」但打开「普通推送」时，强推仍按普通推送审
+        self.assertTrue(approval.classify("Bash", {"command": "git push -f"}, enabled=["git_push"]))
+        ids = [r["id"] for r in approval.catalog()["rules"]]
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_config_rules_reach_hook(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self.make(tmp)
+            pub = svc.update_config({"approval_mode": "critical", "approval_rules": {"git_push": True}})
+            self.assertIn("approval_catalog", pub)
+            self.assertIn("git_push", pub["approval_effective"])
+            rules = json.load(open(os.path.join(svc.approval_dir(), "rules.json"), encoding="utf-8"))
+            self.assertEqual(rules["mode"], "critical")
+            self.assertIn("git_push", rules["enabled"])
+            self.assertNotIn("git_reset_hard", rules["enabled"])
+            svc.update_config({"approval_mode": "off"})
+            self.assertTrue(os.path.exists(os.path.join(svc.approval_dir(), "disabled")))
+            self.assertFalse(svc.get_config()["approval_enabled"])
+
+    def test_approval_from_subdir_joins_project_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self.make(tmp)
+            sub = os.path.join(paths["MergeX11"], "Assets", "Scripts")
+            os.makedirs(sub, exist_ok=True)
+            d = svc.approval_dir()
+            os.makedirs(d, exist_ok=True)
+            approval._atomic_write(approval.req_path(d, "ap-00000b"), {"id": "ap-00000b", "ts": time.time(), "tool": "Bash", "detail": "git push -f", "reason": "强推", "cwd": sub})
+            svc._scan_approvals()
+            # 历史上按子目录记下的消息也要归到项目里
+            svc.store.append_message(role="assistant", source="claude", sender="Claude", title="t", text="旧消息", cwd=sub, project="MergeX11")
+            items = [x for x in svc.sessions_overview() if "MergeX11" in str(x.get("name") or x.get("project") or x.get("cwd"))]
+            self.assertEqual(len(items), 1, items)
+            self.assertEqual(items[0]["cwd"], paths["MergeX11"])
+            msgs = svc.store.list_messages(50, cwd=paths["MergeX11"], norm=svc.scope_cwd)
+            self.assertTrue(any("需要你批准" in m["text"] for m in msgs))
+            self.assertTrue(any("旧消息" in m["text"] for m in msgs))
 
     def test_settings_written_and_passed_to_session(self):
         with tempfile.TemporaryDirectory() as tmp:
