@@ -18,7 +18,13 @@
   let SET_TAB = "model"; // "conn" | "model" | "adv"
   let DRAFT = null;      // 弹窗内未保存的草稿，切 Tab 不丢数据
   let _msgSig = "";
+  let _sideSig = "";
   let _rendered = false;
+  // 多项目会话：侧边栏选中的会话（"" = 全部，"__general__" = 通用助手，其余为项目目录）
+  let SCOPE = (() => { try { return localStorage.getItem("gw-scope") || ""; } catch (_) { return ""; } })();
+  let SIDE_OPEN = (() => { try { return localStorage.getItem("gw-side") !== "0"; } catch (_) { return true; } })();
+  let OVERVIEW = [];
+  let TURNS = [];
   let _pollTimer = null;
 
   const ICON = {
@@ -31,6 +37,10 @@
     reply: `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></svg>`,
     copy: `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
     down: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>`,
+    side: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>`,
+    stop: `<svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`,
+    renew: `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>`,
+    pin: `<svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor"><path d="M16 3l5 5-3 1-4 4 1 5-2 2-4-5-5 5-1-1 5-5-5-4 2-2 5 1 4-4z"/></svg>`,
   };
 
   function injectStyles() {
@@ -51,6 +61,59 @@
         min-height: 0;
       }
 
+      /* 多项目会话：左侧会话栏 + 右侧聊天框 */
+      .gw-shell { display: flex; height: 100%; width: 100%; min-height: 0; }
+      .gw-side {
+        width: 252px; flex-shrink: 0; display: flex; flex-direction: column; min-height: 0;
+        border-right: 1px solid var(--border); background: var(--surface); transition: width .16s;
+      }
+      .gw-side.collapsed { width: 0; border-right: none; overflow: hidden; }
+      .gw-side-hd {
+        height: 44px; flex-shrink: 0; padding: 0 12px 0 16px; display: flex; align-items: center; justify-content: space-between;
+        border-bottom: 1px solid var(--border); font-size: 13px; font-weight: 600; color: var(--ink); white-space: nowrap;
+      }
+      .gw-side-hd small { font-weight: 400; font-size: 11.5px; color: var(--ink-3); }
+      .gw-side-list { flex: 1; min-height: 0; overflow-y: auto; padding: 6px; }
+      .gw-side-list::-webkit-scrollbar { width: 5px; }
+      .gw-side-list::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
+      .gw-side-sec { font-size: 11px; color: var(--ink-3); padding: 10px 10px 4px; letter-spacing: .02em; }
+      .gw-si {
+        position: relative; display: block; width: 100%; text-align: left; border: none; background: transparent;
+        padding: 8px 10px; border-radius: 8px; cursor: pointer; color: var(--ink); margin-bottom: 1px;
+      }
+      .gw-si:hover { background: var(--surface-hover); }
+      .gw-si.on { background: rgba(0, 127, 255, 0.13); }
+      [data-theme="light"] .gw-si.on { background: #e8f3ff; }
+      .gw-si-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+      .gw-si-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--ink-3); opacity: .55; flex-shrink: 0; }
+      .gw-si-dot.alive { background: #22c55e; opacity: 1; }
+      .gw-si-dot.run { background: #007FFF; opacity: 1; animation: gwPulse 1.2s ease-in-out infinite; }
+      @keyframes gwPulse { 0%,100% { box-shadow: 0 0 0 0 rgba(0,127,255,.55); } 50% { box-shadow: 0 0 0 4px rgba(0,127,255,0); } }
+      .gw-si-name { font-size: 13px; font-weight: 600; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .gw-si-pin { color: var(--amber); display: inline-flex; }
+      .gw-si-badge { font-size: 10.5px; padding: 0 6px; border-radius: 999px; background: #007FFF; color: #fff; line-height: 16px; }
+      .gw-si-time { font-size: 10.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+      .gw-si-sub { font-size: 11.5px; color: var(--ink-3); margin-top: 3px; padding-left: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .gw-si-sub.run { color: #3b9bff; }
+      .gw-si-ops { position: absolute; right: 6px; top: 5px; display: none; gap: 3px; }
+      .gw-si:hover .gw-si-ops, .gw-si:focus-within .gw-si-ops { display: inline-flex; }
+      /* 操作按钮出现时，右侧的角标 / 固定图标 / 时间整体让位，避免叠在一起 */
+      .gw-si:hover .gw-si-time, .gw-si:hover .gw-si-badge, .gw-si:hover .gw-si-pin,
+      .gw-si:focus-within .gw-si-time, .gw-si:focus-within .gw-si-badge, .gw-si:focus-within .gw-si-pin { display: none; }
+      .gw-si:hover .gw-si-name, .gw-si:focus-within .gw-si-name { padding-right: 78px; }
+      .gw-si-op {
+        width: 22px; height: 22px; border-radius: 6px; border: none; background: var(--surface); color: var(--ink-2);
+        display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+      }
+      .gw-si-op:hover { color: var(--ink); background: var(--surface-hover); }
+      .gw-si-op.danger:hover { color: var(--red); }
+      .gw-si-task { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2); padding: 6px 10px; border-radius: 7px; cursor: pointer; border: none; background: transparent; width: 100%; text-align: left; }
+      .gw-si-task:hover { background: var(--surface-hover); }
+      .gw-si-task span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .gw-proj-chip { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 5px; font-size: 10.5px; line-height: 16px; background: rgba(0,127,255,.13); color: #3b9bff; cursor: pointer; }
+      .gw-think-proj { font-weight: 600; color: #3b9bff; margin-right: 6px; }
+      @media (max-width: 760px) { .gw-side { position: absolute; z-index: 20; height: 100%; box-shadow: 4px 0 18px rgba(0,0,0,.25); } }
+
       /* 整体单一聊天框 */
       .gw-win {
         --dt-blue: #007FFF;
@@ -66,6 +129,8 @@
         flex-direction: column;
         height: 100%;
         width: 100%;
+        min-width: 0;
+        flex: 1;
         min-height: 0;
         background: var(--dt-canvas);
         color: var(--ink);
@@ -761,7 +826,42 @@
     return `${m}:${s}`;
   }
 
+  function generalCwd() {
+    const g = OVERVIEW.find(x => x.kind === "general");
+    return g ? g.cwd : "";
+  }
+
+  function scopeOfCwd(cwd) {
+    if (!cwd || cwd === generalCwd()) return "__general__";
+    return OVERVIEW.some(x => x.key === cwd) ? cwd : "__general__";
+  }
+
+  function scopeName(key) {
+    if (!key) return "全部会话";
+    const it = OVERVIEW.find(x => x.key === key);
+    return it ? it.name : (key === "__general__" ? "通用助手" : key.split(/[\\/]/).filter(Boolean).pop() || key);
+  }
+
+  // 当前视图下所有进行中的处理（每个项目一张卡片）+ 后台 /task 任务
+  function runningJobs() {
+    const out = [];
+    const turns = TURNS.length ? TURNS : (ACTIVE_TURN && ACTIVE_TURN.status === "running" ? [ACTIVE_TURN] : []);
+    for (const t of turns) {
+      const key = scopeOfCwd(t.cwd || "");
+      if (SCOPE && key !== SCOPE) continue;
+      out.push({ ...t, _scope: key });
+    }
+    if (!SCOPE) {
+      for (const rt of TASKS.filter(t => t.status === "running")) {
+        out.push({ id: rt.id, title: rt.title || rt.id, stage: `正在执行任务 #${rt.id}…`, started_ts: rt.created_ts || 0, model: rt.model || "", effort: rt.effort || "", _task: true });
+      }
+    }
+    return out;
+  }
+
   function currentRunningJob() {
+    const jobs = runningJobs();
+    if (jobs.length) return jobs[0];
     if (ACTIVE_TURN && ACTIVE_TURN.status === "running") return ACTIVE_TURN;
     const rt = TASKS.find(t => t.status === "running");
     if (rt) {
@@ -777,7 +877,90 @@
     return null;
   }
 
+  function shortTime(ts) {
+    if (!ts) return "";
+    const today = new Date().toISOString().slice(0, 10);
+    const d = String(ts).slice(0, 10);
+    return d === today ? String(ts).slice(11, 16) : String(ts).slice(5, 10);
+  }
+
+  function renderSideItems() {
+    const total = OVERVIEW.reduce((n, x) => n + (x.msg_count || 0), 0);
+    const busyAll = OVERVIEW.reduce((n, x) => n + (x.in_flight > 0 ? 1 : 0), 0);
+    let html = `
+      <button class="gw-si ${SCOPE === "" ? "on" : ""}" type="button" onclick="window._gwSelectScope('')">
+        <div class="gw-si-top">
+          <span class="gw-si-dot ${busyAll ? "run" : "alive"}"></span>
+          <span class="gw-si-name">全部会话</span>
+          ${busyAll ? `<span class="gw-si-badge">${busyAll}</span>` : ""}
+        </div>
+        <div class="gw-si-sub">自动分配到项目 · ${total} 条消息</div>
+      </button>
+      <div class="gw-side-sec">会话</div>`;
+    for (const it of OVERVIEW) {
+      const run = it.in_flight > 0;
+      const sub = run
+        ? (it.stage || `处理中（${it.in_flight} 条）`)
+        : (it.last_text ? `${it.last_role === "user" ? "我：" : ""}${it.last_text}` : (it.kind === "general" ? "天气、闲聊等与项目无关的问题" : "暂无消息"));
+      const k = encodeJsArg(it.key);
+      html += `
+        <div class="gw-si ${SCOPE === it.key ? "on" : ""}" role="button" tabindex="0" title="${esc(it.cwd || "")}${it.turns ? ` · ${it.turns} 轮` : ""}" onclick="window._gwSelectScope(decodeURIComponent('${k}'))">
+          <div class="gw-si-top">
+            <span class="gw-si-dot ${run ? "run" : (it.alive ? "alive" : "")}"></span>
+            <span class="gw-si-name">${esc(it.name)}</span>
+            ${it.pinned ? `<span class="gw-si-pin" title="已固定">${ICON.pin}</span>` : ""}
+            ${run ? `<span class="gw-si-badge">${it.in_flight}</span>` : ""}
+            <span class="gw-si-time">${esc(shortTime(it.last_ts))}</span>
+          </div>
+          <div class="gw-si-sub ${run ? "run" : ""}">${esc(sub)}</div>
+          <span class="gw-si-ops" onclick="event.stopPropagation()">
+            ${run ? `<button class="gw-si-op danger" type="button" title="中止" onclick="window._gwSessionAction('stop', decodeURIComponent('${k}'))">${ICON.stop}</button>` : ""}
+            <button class="gw-si-op" type="button" title="开启新会话（清空该会话上下文）" onclick="window._gwSessionAction('reset', decodeURIComponent('${k}'))">${ICON.renew}</button>
+            ${it.kind === "project" ? `<button class="gw-si-op" type="button" title="${it.pinned ? "取消固定" : "固定为当前项目"}" onclick="window._gwSessionAction('${it.pinned ? "unpin" : "pin"}', decodeURIComponent('${k}'))">${ICON.pin}</button>` : ""}
+          </span>
+        </div>`;
+    }
+    const tasks = TASKS.slice(0, 8);
+    if (tasks.length) {
+      const icons = { running: "⏳", done: "✅", need_info: "❓", cannot: "⚠️", error: "❌", cancelled: "🛑" };
+      html += `<div class="gw-side-sec">后台任务</div>`;
+      for (const t of tasks) {
+        html += `<button class="gw-si-task" type="button" title="点击引用该任务继续追问" onclick="window._gwQuote('${esc(t.id)}')"><span>${icons[t.status] || "•"}</span><span>${esc((t.title || t.id).slice(0, 40))}</span></button>`;
+      }
+    }
+    return html;
+  }
+
+  function renderSideHtml() {
+    const n = OVERVIEW.length;
+    return `
+      <aside class="gw-side ${SIDE_OPEN ? "" : "collapsed"}" id="gw-side">
+        <div class="gw-side-hd"><span>AI 会话 <small>共 ${n} 个</small></span></div>
+        <div class="gw-side-list" id="gw-side-list">${renderSideItems()}</div>
+      </aside>`;
+  }
+
+  function calcSideSig() {
+    return JSON.stringify([SCOPE, OVERVIEW.map(x => [x.key, x.in_flight, x.alive, x.stage, x.last_ts, x.last_text, x.pinned, x.msg_count]), TASKS.slice(0, 8).map(t => t.id + t.status)]);
+  }
+
+  function patchSide() {
+    const list = $("#gw-side-list");
+    if (!list) return;
+    const sig = calcSideSig();
+    if (sig === _sideSig) return;
+    _sideSig = sig;
+    const top = list.scrollTop;
+    list.innerHTML = renderSideItems();
+    list.scrollTop = top;
+    const hd = document.querySelector(".gw-side-hd small");
+    if (hd) hd.textContent = `共 ${OVERVIEW.length} 个`;
+  }
+
   function renderMsgsHtml() {
+    if (!MSGS.length && SCOPE) {
+      return `<div class="gw-empty">「${esc(scopeName(SCOPE))}」还没有消息。<br>在下方输入的内容会直接发给这个会话。</div>`;
+    }
     if (!MSGS.length) {
       return `<div class="gw-empty">直接告诉 Claude 你想做什么，它会自动判断是讨论还是执行任务。<br>右上角 ⚙ 可绑定钉钉群实现双向同步。</div>`;
     }
@@ -815,7 +998,7 @@
         <div class="gw-row ${isUser ? "user" : "assistant"}">
           ${av}
           <div class="gw-col">
-            <div class="gw-name">${esc(m.sender || (isUser ? "我" : "Claude"))}${src}</div>
+            <div class="gw-name">${esc(m.sender || (isUser ? "我" : "Claude"))}${src}${(!SCOPE && m.project) ? `<span class="gw-proj-chip" title="只看这个项目" onclick="window._gwSelectScope(decodeURIComponent('${encodeJsArg(m.cwd || "")}'))">${esc(m.project)}</span>` : ""}</div>
             <div class="gw-bwrap">
               <div class="gw-bubble ${bubbleKind(m)}">${body}</div>
               <div class="gw-ops">
@@ -833,20 +1016,23 @@
       `;
     }
 
-    const job = currentRunningJob();
-    if (job) {
+    for (const job of runningJobs()) {
       const meta = [job.model, job.effort].filter(Boolean).join(" · ");
       const steps = Array.isArray(job.steps) ? job.steps : [];
       const stepsHtml = steps.length
         ? `<div class="gw-steps">${steps.map((st, idx) => `<div class="gw-step-line ${idx === steps.length - 1 ? "cur" : ""}">${idx === steps.length - 1 ? "▸ " : "✓ "}${esc(st)}</div>`).join("")}</div>`
         : "";
+      const stopJs = job._task
+        ? `window._gwStopTask('${esc(job.id)}')`
+        : `window._gwSessionAction('stop', decodeURIComponent('${encodeJsArg(job._scope || "__general__")}'))`;
+      const projLabel = !job._task && (job.project || job._scope === "__general__") ? `<span class="gw-think-proj">${esc(job.project || "通用助手")}</span>` : "";
       html += `
-        <div class="gw-thinking" id="gw-thinking-card">
+        <div class="gw-thinking">
           <div class="gw-think-top">
-            <span class="gw-think-l"><span class="gw-dots"><i></i><i></i><i></i></span>${esc(job.stage || "Claude 正在处理…")}</span>
+            <span class="gw-think-l"><span class="gw-dots"><i></i><i></i><i></i></span>${projLabel}${esc(job.stage || "Claude 正在处理…")}</span>
             <span style="display:inline-flex;align-items:center;gap:8px">
-              <span class="gw-think-time" id="gw-think-timer">${esc(fmtElapsed(job.started_ts))}</span>
-              <button class="gw-think-stop" type="button" onclick="window._gwStopTask('${esc(job.id)}')">中止</button>
+              <span class="gw-think-time" data-started="${esc(String(job.started_ts || ""))}">${esc(fmtElapsed(job.started_ts))}</span>
+              <button class="gw-think-stop" type="button" onclick="${stopJs}">中止</button>
             </span>
           </div>
           ${(job.title || meta) ? `<div class="gw-think-sub">${esc(job.title || "")}${meta ? ` · ${esc(meta)}` : ""}</div>` : ""}
@@ -865,21 +1051,25 @@
     const cfg = (ST && ST.config) || {};
     const on = !!(ST && ST.running);
     const bound = isGroupBound(cfg);
-    const rt = TASKS.find(t => t.status === "running");
-    const name = cfg.group_name || "Claude 助手";
+    const name = SCOPE ? scopeName(SCOPE) : (cfg.group_name || "Claude 助手");
+    const ph = SCOPE
+      ? `发给「${scopeName(SCOPE)}」…（支持粘贴/拖拽截图，输入 / 可执行命令）`
+      : "直接说需求，自动分配到对应项目…（支持粘贴/拖拽截图，输入 / 可执行命令）";
 
     root.innerHTML = `
+      <div class="gw-shell">
+      ${renderSideHtml()}
       <div class="gw-win">
         <header class="gw-hd">
           <div class="gw-hd-l">
+            <button class="gw-ibtn" type="button" title="${SIDE_OPEN ? "收起" : "展开"}会话栏" onclick="window._gwToggleSide()">${ICON.side}</button>
             <span class="gw-dot ${on ? "on" : ""}" id="gw-dot"></span>
             <span class="gw-hd-name" id="gw-name">${esc(name)}</span>
             <span class="gw-hd-sub" id="gw-sub">${on ? "监听中" : (bound ? "已绑定未启动" : "本地对话")}</span>
           </div>
           <div class="gw-hd-r">
             <button class="gw-usage-pill" id="gw-usage-pill" type="button" title="查看 Token 用量统计" onclick="window._gwOpenUsage()">${esc(usagePillText())}</button>
-            ${rt ? `<button class="gw-stop-pill" id="gw-stop-btn" type="button" onclick="window._gwStopTask('${esc(rt.id)}')">中止</button>` : ""}
-            <button class="gw-ibtn" type="button" title="清空当前会话" onclick="window._gwResetSession()">${ICON.trash}</button>
+            <button class="gw-ibtn" type="button" title="${SCOPE ? `清空「${esc(scopeName(SCOPE))}」的会话上下文` : "清空所有会话与聊天记录"}" onclick="window._gwResetSession()">${ICON.trash}</button>
             <button class="gw-ibtn" type="button" title="网关设置" onclick="window._gwOpenSettings()">${ICON.gear}${bound ? "" : `<span class="wdot"></span>`}</button>
           </div>
         </header>
@@ -906,14 +1096,16 @@
             <button type="button" onclick="window._gwQuote('')">×</button>
           </div>
           <div class="gw-pending-imgs" id="gw-pending-imgs" hidden></div>
-          <textarea class="gw-ta" id="gw-ta" placeholder="直接告诉 Claude 你想做什么…（支持粘贴/拖拽截图，输入 / 可执行命令）"></textarea>
+          <textarea class="gw-ta" id="gw-ta" placeholder="${esc(ph)}"></textarea>
           <div class="gw-send-row">
             <span class="gw-kbd">Enter 发送 · Shift+Enter 换行</span>
             <button class="gw-send" id="gw-send" type="button" onclick="window._gwSend()">${ICON.send} 发送</button>
           </div>
         </div>
       </div>
+      </div>
     `;
+    _sideSig = calcSideSig();
 
     const ta = $("#gw-ta");
     if (ta) {
@@ -968,9 +1160,8 @@
 
   function calcSig() {
     const last = MSGS[MSGS.length - 1];
-    const job = currentRunningJob();
-    const stepSig = job && Array.isArray(job.steps) ? job.steps.join("|") : "";
-    return `${MSGS.length}:${last ? last.id + ":" + (last.text || "").length : ""}:${job ? job.id + ":" + job.started_ts + ":" + (job.stage || "") + ":" + stepSig : ""}`;
+    const jobSig = runningJobs().map(j => [j.id, j.cwd || "", j.started_ts, j.stage || "", Array.isArray(j.steps) ? j.steps.join("|") : ""].join(":")).join(";");
+    return `${SCOPE}:${MSGS.length}:${last ? last.id + ":" + (last.text || "").length : ""}:${jobSig}`;
   }
 
   function patchChat() {
@@ -983,13 +1174,19 @@
     const dot = $("#gw-dot");
     if (dot) dot.className = "gw-dot" + (on ? " on" : "");
     const nm = $("#gw-name");
-    if (nm) nm.textContent = cfg.group_name || "Claude 助手";
+    if (nm) nm.textContent = SCOPE ? scopeName(SCOPE) : (cfg.group_name || "Claude 助手");
     const sub = $("#gw-sub");
     if (sub) {
+      const nJobs = runningJobs().length;
       sub.textContent = job
-        ? `处理中 ${fmtElapsed(job.started_ts)}`
+        ? (nJobs > 1 ? `${nJobs} 个处理中` : `处理中 ${fmtElapsed(job.started_ts)}`)
         : (on ? "监听中" : (bound ? "已绑定未启动" : "本地对话"));
     }
+    patchSide();
+    document.querySelectorAll(".gw-think-time[data-started]").forEach(el => {
+      const st = Number(el.getAttribute("data-started"));
+      if (st) el.textContent = fmtElapsed(st);
+    });
 
     const cb = $("#gw-sync-cb");
     if (cb) {
@@ -1000,26 +1197,9 @@
     }
 
     const stopBtn = $("#gw-stop-btn");
+    if (stopBtn) stopBtn.remove();  // 中止改到每张进行中卡片 / 侧边栏，避免一键误停所有项目
     const up = $("#gw-usage-pill");
     if (up) up.textContent = usagePillText();
-    if (job) {
-      if (!stopBtn) {
-        const r = document.querySelector(".gw-hd-r");
-        if (r) {
-          const b = document.createElement("button");
-          b.className = "gw-stop-pill";
-          b.type = "button";
-          b.id = "gw-stop-btn";
-          b.textContent = "中止";
-          b.onclick = () => window._gwStopTask(job.id);
-          r.insertBefore(b, r.firstChild);
-        }
-      } else {
-        stopBtn.onclick = () => window._gwStopTask(job.id);
-      }
-    } else if (stopBtn) {
-      stopBtn.remove();
-    }
 
     const errBanner = $("#gw-err-banner");
     const errText = (ST && ST.last_error) || "";
@@ -1114,6 +1294,10 @@
       daily_warn_usd: Number(cfg.daily_warn_usd ?? 10.0),
       context_warn_tokens: Number(cfg.context_warn_tokens ?? 400000),
       asr_cmd: cfg.asr_cmd || "",
+      // 多项目会话（界面用分钟 / 小时，保存时换算成秒）
+      live_idle_min: Math.round(Number(cfg.live_idle_sec ?? 1800) / 60),
+      fresh_idle_hours: Math.round(Number(cfg.session_fresh_idle_sec ?? 14400) / 360) / 10,
+      max_live_sessions: Number(cfg.max_live_sessions ?? 4),
     };
   }
 
@@ -1139,11 +1323,14 @@
       ["#gw-daily-warn", "daily_warn_usd"],
       ["#gw-ctx-warn", "context_warn_tokens"],
       ["#gw-asr-cmd", "asr_cmd"],
+      ["#gw-live-idle", "live_idle_min"],
+      ["#gw-fresh-idle", "fresh_idle_hours"],
+      ["#gw-max-live", "max_live_sessions"],
     ];
     for (const [sel, key] of map) {
       const v = read(sel);
       if (v !== undefined) {
-        const isNum = key === "poll_interval_sec" || key === "cost_warn_usd" || key === "daily_warn_usd" || key === "context_warn_tokens";
+        const isNum = ["poll_interval_sec", "cost_warn_usd", "daily_warn_usd", "context_warn_tokens", "live_idle_min", "fresh_idle_hours", "max_live_sessions"].includes(key);
         const trimmed = isNum ? Number(v === "" ? 0 : v) : v.trim();
         // 避免切 Tab / 隐藏字段意外把已绑定的 group_id 或 group_name 清空
         if ((key === "group_id" || key === "group_name") && !trimmed) continue;
@@ -1376,6 +1563,27 @@
 
         <div class="gw-card">
           <div class="gw-card-hd">
+            <span class="gw-card-title">多项目会话</span>
+            <span class="gw-card-sub">进程回收不丢上下文，下次自动续接</span>
+          </div>
+          <div class="gw-grid2" style="grid-template-columns:repeat(3,1fr)">
+            <div class="gw-field">
+              <span class="gw-field-lbl">空闲回收进程 (分钟)</span>
+              <input class="gw-inp" id="gw-live-idle" type="number" step="5" min="1" max="1440" value="${esc(DRAFT.live_idle_min)}" />
+            </div>
+            <div class="gw-field">
+              <span class="gw-field-lbl">多久没聊开新会话 (小时)</span>
+              <input class="gw-inp" id="gw-fresh-idle" type="number" step="0.5" min="0" max="720" value="${esc(DRAFT.fresh_idle_hours)}" title="设为 0 则永远续接同一个会话" />
+            </div>
+            <div class="gw-field">
+              <span class="gw-field-lbl">最多同时会话数</span>
+              <input class="gw-inp" id="gw-max-live" type="number" step="1" min="1" max="12" value="${esc(DRAFT.max_live_sessions)}" />
+            </div>
+          </div>
+        </div>
+
+        <div class="gw-card">
+          <div class="gw-card-hd">
             <span class="gw-card-title">Token 构成（累计）</span>
             <span class="gw-card-sub">含 Prompt Cache 读写</span>
           </div>
@@ -1545,9 +1753,13 @@
       TASKS = res.tasks || [];
       SESS = res.active_session || null;
       ACTIVE_TURN = res.active_turn || null;
+      TURNS = res.active_turns || [];
+      OVERVIEW = res.overview || OVERVIEW;
       USAGE = res.usage || USAGE;
-      updateBadge({ running: res.running, running_tasks: (ACTIVE_TURN ? 1 : 0) + TASKS.filter(t => t.status === "running").length });
-      patchChat();
+      if (SCOPE && !OVERVIEW.some(x => x.key === SCOPE)) SCOPE = "";
+      updateBadge({ running: res.running, running_tasks: (TURNS.length || (ACTIVE_TURN ? 1 : 0)) + TASKS.filter(t => t.status === "running").length });
+      if (SCOPE) await pollMessages();
+      else patchChat();
       if (MODAL_OPEN) renderSettingsModal();
     } catch (e) {
       toast("加载 AI 网关状态失败：" + (e.message || e), 4200);
@@ -1557,7 +1769,7 @@
   async function pollMessages() {
     if (CUR_VIEW !== "gateway") return;
     try {
-      const res = await api("/api/gateway/messages?limit=120");
+      const res = await api(`/api/gateway/messages?limit=${SCOPE ? 200 : 150}${SCOPE ? `&cwd=${encodeURIComponent(SCOPE)}` : ""}`);
       if (!res || !res.ok) return;
       if (ST) {
         ST.running = res.running;
@@ -1567,8 +1779,10 @@
       TASKS = res.tasks || [];
       SESS = res.active_session || null;
       ACTIVE_TURN = res.active_turn || null;
+      TURNS = res.active_turns || [];
+      OVERVIEW = res.overview || OVERVIEW;
       USAGE = res.usage || USAGE;
-      updateBadge({ running: res.running, running_tasks: (ACTIVE_TURN ? 1 : 0) + TASKS.filter(t => t.status === "running").length });
+      updateBadge({ running: res.running, running_tasks: (TURNS.length || (ACTIVE_TURN ? 1 : 0)) + TASKS.filter(t => t.status === "running").length });
       patchChat();
     } catch (_) {}
   }
@@ -1803,7 +2017,7 @@
     const wantSync = isGroupBound(cfg) && SYNC_GROUP;
     const tag = QUOTE_TAG;
     try {
-      const res = await post("/api/gateway/chat", { text, sync_to_group: wantSync, quoted_tag: tag, image_files: imgFiles });
+      const res = await post("/api/gateway/chat", { text, sync_to_group: wantSync, quoted_tag: tag, image_files: imgFiles, target_cwd: SCOPE });
       if (!res || !res.ok) {
         toast((res && res.msg) || "发送失败", 4200);
         return;
@@ -1875,7 +2089,12 @@
   function collectPatch() {
     syncDraftFromDom();
     if (!DRAFT) initDraft();
-    return { ...DRAFT };
+    const d = { ...DRAFT };
+    if (d.live_idle_min !== undefined) d.live_idle_sec = Math.round(Number(d.live_idle_min || 30) * 60);
+    if (d.fresh_idle_hours !== undefined) d.session_fresh_idle_sec = Math.round(Number(d.fresh_idle_hours || 0) * 3600);
+    delete d.live_idle_min;
+    delete d.fresh_idle_hours;
+    return d;
   }
 
   window._gwSaveConfig = async () => {
@@ -1910,7 +2129,34 @@
       toast("发送失败：" + (e.message || e), 4200);
     }
   };
+  window._gwSelectScope = async key => {
+    SCOPE = key || "";
+    try { localStorage.setItem("gw-scope", SCOPE); } catch (_) {}
+    MSGS = [];
+    _msgSig = "";
+    _sideSig = "";
+    renderChat();
+    await pollMessages();
+    window._gwScrollBottom();
+  };
+  window._gwToggleSide = () => {
+    SIDE_OPEN = !SIDE_OPEN;
+    try { localStorage.setItem("gw-side", SIDE_OPEN ? "1" : "0"); } catch (_) {}
+    const side = $("#gw-side");
+    if (side) side.classList.toggle("collapsed", !SIDE_OPEN);
+  };
+  window._gwSessionAction = async (action, key) => {
+    try {
+      const res = await post("/api/gateway/session-action", { action, key });
+      toast(res.msg || (res.ok ? "已完成" : "操作失败"));
+      _sideSig = "";
+      await pollMessages();
+    } catch (e) {
+      toast("操作失败：" + (e.message || e), 4200);
+    }
+  };
   window._gwResetSession = async () => {
+    if (SCOPE) return window._gwSessionAction("reset", SCOPE);
     try {
       await post("/api/gateway/reset-session", {});
       await post("/api/gateway/clear-messages", {});
@@ -1950,13 +2196,14 @@
     _pollTimer = setInterval(pollMessages, 1500);
     setInterval(() => {
       if (CUR_VIEW !== "gateway") return;
-      const job = currentRunningJob();
-      if (!job) return;
-      const t = fmtElapsed(job.started_ts);
-      const te = $("#gw-think-timer");
-      if (te) te.textContent = t;
+      const jobs = runningJobs();
+      if (!jobs.length) return;
+      document.querySelectorAll(".gw-think-time[data-started]").forEach(el => {
+        const st = Number(el.getAttribute("data-started"));
+        if (st) el.textContent = fmtElapsed(st);
+      });
       const sub = $("#gw-sub");
-      if (sub) sub.textContent = `处理中 ${t}`;
+      if (sub) sub.textContent = jobs.length > 1 ? `${jobs.length} 个处理中` : `处理中 ${fmtElapsed(jobs[0].started_ts)}`;
     }, 1000);
   }
 })();

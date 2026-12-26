@@ -77,6 +77,8 @@ def _default_state() -> dict[str, Any]:
         "sessions": {},           # cwd -> {"session_id", "cwd", "model", "turns", "project", "updated_at"}（多项目并行）
         "route_recent": [],       # [{"ts", "project", "cwd", "text"}] 最近路由记录（供承接上下文 / AI 判定）
         "route_examples": [],     # [{"text", "project"}] 用户改派纠正样本
+        "msg_scope": {},          # message_id -> {"cwd", "project"}（用户消息分配到的项目，供控制台按会话筛选）
+        "msg_scope_order": [],
         "route_pinned": "",       # /project 固定的项目目录
         "route_pending": None,    # 待用户确认的分配 {"tag", "text", "options": [cwd], "names": [..], "ts", "msg"}
         "tasks": {},              # task_id -> task dict
@@ -270,6 +272,7 @@ class GatewayStore:
                 "turns": turns,
                 "project": project,
                 "updated_at": _now_str(),
+                "updated_ts": time.time(),
             }
             self._state.setdefault("sessions", {})[cwd] = rec
             self._state["active_session"] = dict(rec)
@@ -470,6 +473,8 @@ class GatewayStore:
         synced: bool | None = None,
         sync_error: str = "",
         ts: str = "",
+        cwd: str = "",
+        project: str = "",
     ) -> dict[str, Any]:
         rec = {
             "id": msg_id or f"m_{int(time.time() * 1000)}_{os.getpid()}",
@@ -484,6 +489,9 @@ class GatewayStore:
             "synced": synced,
             "sync_error": sync_error,
         }
+        if cwd and project:
+            rec["cwd"] = cwd
+            rec["project"] = project
         with self._lock:
             try:
                 with open(self.messages_path, "a", encoding="utf-8") as f:
@@ -492,8 +500,24 @@ class GatewayStore:
                 pass
         return rec
 
-    def list_messages(self, limit: int = 120) -> list[dict[str, Any]]:
-        """按时间升序返回最近的完整聊天消息（供聊天窗口展示）。"""
+    def tag_message(self, message_id: str, cwd: str, project: str) -> None:
+        """事后给一条已写入的消息标注所属项目（用户消息在路由判定后才知道归属）。"""
+        if not message_id or not cwd or not project:
+            return
+        with self._lock:
+            mp = self._state.setdefault("msg_scope", {})
+            order = list(self._state.get("msg_scope_order") or [])
+            mp[message_id] = {"cwd": cwd, "project": project}
+            if message_id in order:
+                order.remove(message_id)
+            order.append(message_id)
+            while len(order) > 2000:
+                mp.pop(order.pop(0), None)
+            self._state["msg_scope_order"] = order
+            self._save_unlocked()
+
+    def list_messages(self, limit: int = 120, cwd: str | None = None) -> list[dict[str, Any]]:
+        """按时间升序返回最近的聊天消息；cwd=None 全部，"__general__" 仅通用会话，其余按项目目录筛选。"""
         with self._lock:
             if not os.path.isfile(self.messages_path):
                 return []
@@ -502,16 +526,28 @@ class GatewayStore:
                     lines = f.readlines()
             except OSError:
                 return []
+            scope = dict(self._state.get("msg_scope") or {})
+        window = lines[-max(1, limit) :] if cwd is None else lines[-5000:]
         out = []
-        for line in lines[-max(1, limit) :]:
+        for line in window:
             line = line.strip()
             if not line:
                 continue
             try:
-                out.append(json.loads(line))
+                rec = json.loads(line)
             except ValueError:
                 continue
-        return out
+            if not rec.get("cwd"):
+                sc = scope.get(str(rec.get("id") or ""))
+                if sc:
+                    rec["cwd"] = sc.get("cwd", "")
+                    rec["project"] = sc.get("project", "")
+            if cwd is not None:
+                rc = rec.get("cwd") or ""
+                if (cwd == "__general__" and rc) or (cwd != "__general__" and rc != cwd):
+                    continue
+            out.append(rec)
+        return out[-max(1, limit) :]
 
     def clear_messages(self) -> None:
         with self._lock:

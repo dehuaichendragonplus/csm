@@ -514,7 +514,8 @@ class GatewayServiceTests(unittest.TestCase):
             # 第一条还没返回 result 时，第二条必须立刻写入同一会话 stdin，不排队等待！
             svc.handle_message(m2, "补充：先看 backend 目录")
             self.assertTrue(self._wait_until(lambda: len(ex.sessions[0].sent) == 2))
-            self.assertEqual(ex.sessions[0].sent[1], "补充：先看 backend 目录")
+            self.assertTrue(ex.sessions[0].sent[1].endswith("补充：先看 backend 目录"))
+            self.assertIn("并入正在进行的任务", ex.sessions[0].sent[1])  # 任务进行中追加的话按纠正 / 补充注入
             # 默认关闭钉钉群进度刷屏，只发最终回复
             self.assertEqual(len(ob.sent), 0)
 
@@ -726,6 +727,7 @@ class _MultiLiveExecutor:
 
     def open_session(self, cwd="", on_result=None, on_session=None, **_kw):
         s = _FakeLive(cwd, on_result, on_session)
+        s.resume_id = _kw.get("session_id", "")
         with self.lock:
             self.sessions.append(s)
         return s
@@ -774,6 +776,36 @@ class ProjectRegistryAndAssignerTests(unittest.TestCase):
         self.assertEqual(normalize_text("Merge X 十一"), "mergex11")
         self.assertEqual(normalize_text("么几叉十一闪退"), "么几x11闪退")
         self.assertEqual(normalize_text("看一下十分钟"), "看一下十分钟")  # 普通中文数字不改
+
+    def test_windows_paths(self):
+        from unittest import mock
+
+        from gateway import assign as gw_assign
+        from gateway import compat as gw_compat
+        from gateway import projects as gw_projects
+
+        # Windows 绝对路径能被识别成「路径」线索
+        m = [x.group(0) for x in gw_assign.ABS_PATH_RE.finditer(r"看下 D:\Work\MergeX11\Assets 和 e:/repo/foo，")]
+        self.assertEqual(m, [r"D:\Work\MergeX11\Assets", "e:/repo/foo"])
+        self.assertEqual([x.group(0) for x in gw_assign.ABS_PATH_RE.finditer("比例 3:4 时间 10:30")], [])
+        # Windows 下路径大小写不敏感：模拟 normcase 小写化
+        with tempfile.TemporaryDirectory() as tmp:
+            src, paths = _make_projects(tmp)
+            with mock.patch.object(gw_projects, "_path_key", lambda p: p.lower() if p else ""):
+                reg = ProjectRegistry([src])
+                hit = reg.find_by_path(paths["MergeX11"].upper() + os.sep + "Assets")
+                self.assertIsNotNone(hit)
+                self.assertEqual(hit.name, "MergeX11")
+                self.assertEqual(hit.path, paths["MergeX11"])  # 保留原始大小写作为 cwd
+        # 默认项目来源：Windows 走 %APPDATA%
+        with mock.patch.object(gw_compat, "is_windows", return_value=True), mock.patch.object(
+            gw_compat, "is_macos", return_value=False
+        ), mock.patch.dict(os.environ, {"APPDATA": r"C:\Users\me\AppData\Roaming"}):
+            os.environ.pop("CSM_ASSISTANT_DATA", None)
+            self.assertEqual(
+                gw_compat.default_assistant_data_dir(),
+                os.path.join(r"C:\Users\me\AppData\Roaming", "CSM", "dingtalk-assistant"),
+            )
 
     def test_registry_reads_files_and_scans_siblings(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -872,6 +904,84 @@ class SmartRoutingServiceTests(unittest.TestCase):
     def _msg(mid, text, quoted_text=""):
         return GatewayMessage(mid, "cid_gw", "owner_1", "主人", text, 100.0, quoted_text=quoted_text)
 
+    def test_image_only_follows_previous_route_without_asking(self):
+        calls = []
+
+        def ai(prompt):
+            calls.append(prompt)
+            return '{"project": "MergeX11", "confidence": 0.6, "reason": "猜的"}'
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self._svc(tmp, ai=ai)
+            svc.handle_message(self._msg("m1", "cooking3 出个测试包"), "cooking3 出个测试包")
+            self.assertTrue(self._wait(lambda: len(ex.by_cwd(paths["MergeCooking3"])) == 1))
+            img = "[图片]\n\n[已下载图片到本地，可用 Read 工具直接查看]\n- /tmp/a.jpg"
+            svc.handle_message(self._msg("m2", img), img)
+            self.assertTrue(self._wait(lambda: len(ex.by_cwd(paths["MergeCooking3"])[0].sent) >= 2))
+            self.assertEqual(calls, [])  # 没有调 AI，也没有追问
+            self.assertFalse(any("交给哪个项目" in o["markdown"] for o in ob.sent))
+
+    def test_image_only_without_recent_route_goes_general(self):
+        """没有可承接对话的单独图片：先等文字说明，等不到再按通用问题处理，绝不丢。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self._svc(tmp, cfg={"route_media_hold_sec": 1})
+            svc.handle_message(self._msg("m1", "[图片]"), "[图片]")
+            time.sleep(0.3)
+            self.assertEqual(len(ex.sessions), 0)  # 暂存中
+            self.assertTrue(self._wait(lambda: len(ex.by_cwd(tmp)) == 1, timeout=4))
+            self.assertFalse(any("交给哪个项目" in o["markdown"] for o in ob.sent))
+
+    def test_image_then_text_are_routed_together(self):
+        """先发截图、再发文字说明：两条合在一起分配到同一个项目会话。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self._svc(tmp, cfg={"route_media_hold_sec": 10})
+            img = "[图片]\n\n[已下载图片到本地，可用 Read 工具直接查看]\n- /tmp/a.jpg"
+            svc.handle_message(self._msg("m1", img), img)
+            svc.handle_message(self._msg("m2", "cooking3 这里三个按钮重叠了"), "cooking3 这里三个按钮重叠了")
+            self.assertTrue(self._wait(lambda: len(ex.by_cwd(paths["MergeCooking3"])) == 1))
+            sent = ex.by_cwd(paths["MergeCooking3"])[0].sent[0]
+            self.assertIn("/tmp/a.jpg", sent)
+            self.assertIn("三个按钮重叠", sent)
+            self.assertEqual(len(ex.sessions), 1)
+
+    def test_followup_goes_into_busy_project_session(self):
+        """某项目正在干活时，没点名的纠正 / 补充直接注入它的当前会话，不追问。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            ai = lambda _p: '{"project": "", "confidence": 0.2, "reason": "没有线索"}'
+            svc, ex, ob, paths = self._svc(tmp, ai=ai)
+            svc.handle_message(self._msg("m1", "x11 修一下引导闪退"), "x11 修一下引导闪退")
+            self.assertTrue(self._wait(lambda: len(ex.by_cwd(paths["MergeX11"])) == 1))
+            svc.store.set_route_pending(None)
+            # 让「最近路由」过期，只剩「正在干活」这条线索
+            svc.store._state["route_recent"] = []
+            svc.handle_message(self._msg("m2", "不对，是第二关的引导"), "不对，是第二关的引导")
+            self.assertTrue(self._wait(lambda: len(ex.by_cwd(paths["MergeX11"])[0].sent) == 2))
+            self.assertIn("第二关的引导", ex.by_cwd(paths["MergeX11"])[0].sent[1])
+            self.assertFalse(any("交给哪个项目" in o["markdown"] for o in ob.sent))
+
+    def test_pending_question_merges_instead_of_overwriting(self):
+        """连续几条都判不出：并入同一个待确认问题，选完后一起处理，前面的消息不丢。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            ai = lambda _p: '{"project": "", "confidence": 0.2, "reason": "没有线索"}'
+            svc, ex, ob, paths = self._svc(tmp, ai=ai)
+            svc.assigner.keyword_scores = lambda _t: []
+            svc.handle_message(self._msg("m1", "x11 看下"), "x11 看下")  # 先让有候选项
+            self.assertTrue(self._wait(lambda: len(ex.sessions) == 1))
+            svc.store._state["route_recent"] = []
+            ex.sessions[0]._on_result(ExecutionResult(ok=True, text="好了", session_id="s1"))
+            self.assertTrue(self._wait(lambda: len(ob.sent) == 1))
+            pend = {"tag": "gw-t1", "text": "第一句", "options": [paths["MergeCooking3"]], "names": ["MergeCooking3"],
+                    "ts": time.time(), "msg_id": "p1", "msg_ids": ["p1"], "ai_guess": ""}
+            svc.store.set_route_pending(pend)
+            svc.handle_message(self._msg("m2", "第二句补充"), "第二句补充")
+            self.assertTrue(self._wait(lambda: any("并入上面待确认" in o["markdown"] for o in ob.sent)))
+            self.assertEqual(svc.store.get_route_pending()["msg_ids"], ["p1", "m2"])
+            svc.handle_message(self._msg("m3", "1"), "1")
+            self.assertTrue(self._wait(lambda: len(ex.by_cwd(paths["MergeCooking3"])) == 1))
+            sent = ex.by_cwd(paths["MergeCooking3"])[0].sent[0]
+            self.assertIn("第一句", sent)
+            self.assertIn("第二句补充", sent)
+
     def test_parallel_projects_each_get_own_session(self):
         with tempfile.TemporaryDirectory() as tmp:
             svc, ex, ob, paths = self._svc(tmp)
@@ -904,18 +1014,15 @@ class SmartRoutingServiceTests(unittest.TestCase):
             svc.handle_message(self._msg("m2", "再把按钮往左挪", quoted_text=f"#{tag}"), "再把按钮往左挪")
             self.assertTrue(self._wait(lambda: len(ex.sessions[0].sent) == 2))
             self.assertEqual(len(ex.sessions), 1)
-            # 无线索短消息：承接上一条项目（AI 不可用时 sticky 置信度 0.7 < 0.85 → 会问一句，且第一个选项就是 x11）
+            # 无线索的补充：x11 正在处理中，直接并入它的会话，不再追问
             svc.handle_message(self._msg("m3", "顺便把颜色也改了"), "顺便把颜色也改了")
-            self.assertTrue(self._wait(lambda: any("交给哪个项目" in o["markdown"] for o in ob.sent)))
-            ask = [o for o in ob.sent if "交给哪个项目" in o["markdown"]][-1]["markdown"]
-            self.assertIn("1️⃣ **MergeX11**", ask)
-            svc.handle_message(self._msg("m4", "1"), "1")
             self.assertTrue(self._wait(lambda: len(ex.sessions[0].sent) == 3))
             self.assertIn("顺便把颜色也改了", ex.sessions[0].sent[2])
+            self.assertFalse(any("交给哪个项目" in o["markdown"] for o in ob.sent))
 
     def test_ai_low_confidence_asks_and_choice_learns(self):
         with tempfile.TemporaryDirectory() as tmp:
-            ai = lambda _p: '{"project": "MergeX11", "confidence": 0.6, "reason": "可能是棋盘"}'
+            ai = lambda _p: '{"project": "MergeX11", "confidence": 0.4, "reason": "可能是棋盘"}'
             svc, ex, ob, paths = self._svc(tmp, ai=ai)
             svc.handle_message(self._msg("m1", "订单界面卡顿"), "订单界面卡顿")
             self.assertTrue(self._wait(lambda: any("交给哪个项目" in o["markdown"] for o in ob.sent)))
@@ -929,6 +1036,18 @@ class SmartRoutingServiceTests(unittest.TestCase):
                 svc.handle_message(self._msg("m2", str(idx)), str(idx))
             self.assertTrue(self._wait(lambda: len(ex.by_cwd(paths["MergeCooking3"])) == 1))
             self.assertEqual(svc.store.route_examples()[-1]["project"], "MergeCooking3")
+
+    def test_ai_medium_confidence_dispatches_without_asking(self):
+        """把握一般（0.5~0.85）：直接派发并附上可改派提示，不打断用户。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            ai = lambda _p: '{"project": "MergeX11", "confidence": 0.6, "reason": "可能是棋盘"}'
+            svc, ex, ob, paths = self._svc(tmp, ai=ai)
+            svc.handle_message(self._msg("m1", "订单界面卡顿"), "订单界面卡顿")
+            self.assertTrue(self._wait(lambda: len(ex.by_cwd(paths["MergeX11"])) == 1))
+            self.assertFalse(any("交给哪个项目" in o["markdown"] for o in ob.sent))
+            ex.sessions[0]._on_result(ExecutionResult(ok=True, text="看过了", session_id="s1"))
+            self.assertTrue(self._wait(lambda: len(ob.sent) == 1))
+            self.assertIn("改派", ob.sent[0]["markdown"])
 
     def test_general_question_goes_to_default_cwd(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -961,6 +1080,84 @@ class SmartRoutingServiceTests(unittest.TestCase):
             self.assertFalse(ex.by_cwd(paths["MergeCooking3"])[0].stopped)
             svc.handle_message(self._msg("m6", "/projects"), "/projects")
             self.assertTrue(any("项目看板" in o["markdown"] for o in ob.sent))
+
+    def test_console_scope_overview_and_targeted_send(self):
+        """控制台会话栏：消息按项目归属可筛选、总览列出各会话、指定会话发送跳过智能分配。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self._svc(tmp)
+            svc.store.append_message(role="user", source="dingtalk", sender="主人", text="x11 修闪退", msg_id="m1")
+            svc.handle_message(self._msg("m1", "x11 修闪退"), "x11 修闪退")
+            self.assertTrue(self._wait(lambda: len(ex.sessions) == 1))
+            ex.sessions[0]._on_result(ExecutionResult(ok=True, text="修好了", session_id="s1"))
+            self.assertTrue(self._wait(lambda: len(ob.sent) == 1))
+            x11_msgs = svc.store.list_messages(50, cwd=paths["MergeX11"])
+            self.assertTrue(any("修好了" in m["text"] for m in x11_msgs))
+            self.assertTrue(any(m["id"] == "m1" for m in x11_msgs))  # 用户消息事后被标注到项目
+            self.assertEqual(svc.store.list_messages(50, cwd="__general__"), [])
+            ov = {o["name"]: o for o in svc.sessions_overview()}
+            self.assertIn("通用助手", ov)
+            self.assertEqual(ov["MergeX11"]["turns"], 1)
+            self.assertIn("修好了", ov["MergeX11"]["last_text"])
+            # 控制台选中 Cooking3 后发送：即使文字点名 x11 也直接发给 Cooking3
+            res = svc.send_from_ui("顺便看下 x11 的日志", sync_to_group=False, target_cwd=paths["MergeCooking3"])
+            self.assertEqual(res["message"]["project"], "MergeCooking3")
+            self.assertTrue(self._wait(lambda: len(ex.by_cwd(paths["MergeCooking3"])) == 1))
+            self.assertEqual(svc.session_action("stop", paths["MergeCooking3"])["ok"], True)
+            self.assertTrue(ex.by_cwd(paths["MergeCooking3"])[0].stopped)
+            self.assertTrue(svc.session_action("reset", paths["MergeX11"])["ok"])
+            self.assertIsNone(svc.store.get_session(paths["MergeX11"]))
+
+    def test_reaper_runs_without_group_polling(self):
+        """未启动钉钉群监听（纯控制台本地对话）时，空闲会话进程也要按时回收，且保留 session_id 可续接。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self._svc(tmp, cfg={"live_idle_sec": 60})
+            svc._reaper_interval = 0.05
+            self.assertFalse(svc.is_running())
+            svc.handle_message(self._msg("m1", "x11 看下"), "x11 看下")
+            self.assertTrue(self._wait(lambda: len(ex.sessions) == 1))
+            ex.sessions[0]._on_result(ExecutionResult(ok=True, text="ok", session_id="s_keep"))
+            self.assertTrue(self._wait(lambda: not svc.active_turns()))
+            with svc._live_lock:
+                svc._slots[paths["MergeX11"]].last_used -= 3600
+            self.assertTrue(self._wait(lambda: ex.sessions[0].stopped and not svc.live_slots()))
+            self.assertEqual(svc.store.get_session(paths["MergeX11"])["session_id"], "s_keep")
+            self.assertTrue(self._wait(lambda: svc._reaper is None))  # 没有会话进程后回收线程自行退出
+            # 再发消息：续接原会话
+            svc.handle_message(self._msg("m2", "x11 继续"), "x11 继续")
+            self.assertTrue(self._wait(lambda: len(ex.sessions) == 2))
+            self.assertEqual(ex.sessions[1].resume_id, "s_keep")
+
+    def test_long_idle_session_starts_fresh(self):
+        """会话超过 session_fresh_idle_sec 没对话：下一条自动开新会话，并在回复里说明。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self._svc(tmp, cfg={"session_fresh_idle_sec": 3600})
+            key = paths["MergeX11"]
+            svc.handle_message(self._msg("m1", "x11 看下"), "x11 看下")
+            self.assertTrue(self._wait(lambda: len(ex.sessions) == 1))
+            ex.sessions[0]._on_result(ExecutionResult(ok=True, text="ok", session_id="s_old"))
+            self.assertTrue(self._wait(lambda: not svc.active_turns()))
+            # 1 小时内：照常续接同一进程
+            svc.handle_message(self._msg("m2", "x11 再看下"), "x11 再看下")
+            self.assertTrue(self._wait(lambda: len(ex.sessions[0].sent) == 2))
+            ex.sessions[0]._on_result(ExecutionResult(ok=True, text="ok2", session_id="s_old"))
+            self.assertTrue(self._wait(lambda: not svc.active_turns()))
+            with svc.store._lock:
+                svc.store._state["sessions"][key]["updated_ts"] -= 5 * 3600
+            svc.handle_message(self._msg("m3", "x11 新问题"), "x11 新问题")
+            self.assertTrue(self._wait(lambda: len(ex.sessions) == 2))
+            self.assertTrue(ex.sessions[0].stopped)
+            self.assertEqual(ex.sessions[1].resume_id, "")  # 不再 --resume 旧会话
+            self.assertIn("智能分配到项目", ex.sessions[1].sent[0])  # 新会话重新带上首轮提示
+            ex.sessions[1]._on_result(ExecutionResult(ok=True, text="新会话回复", session_id="s_new"))
+            self.assertTrue(self._wait(lambda: any("新会话回复" in o["markdown"] for o in ob.sent)))
+            last = [o for o in ob.sent if "新会话回复" in o["markdown"]][-1]["markdown"]
+            self.assertIn("已自动开启新会话", last)
+            self.assertEqual(svc.store.get_session(key)["session_id"], "s_new")
+            # 设为 0：永远续接
+            svc.update_config({"session_fresh_idle_sec": 0})
+            with svc.store._lock:
+                svc.store._state["sessions"][key]["updated_ts"] -= 30 * 86400
+            self.assertEqual(svc._maybe_fresh_session(key, svc.get_config()), "")
 
     def test_capacity_evicts_idle_lru(self):
         with tempfile.TemporaryDirectory() as tmp:

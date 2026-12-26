@@ -15,6 +15,7 @@ import html as _html
 import json
 import os
 import re
+import hmac
 import subprocess
 import threading
 import time
@@ -54,6 +55,7 @@ import favorites
 import gm_mcp
 import gm_review
 import gateway_bridge
+import autostart
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -1101,6 +1103,13 @@ def widget_settings():
     return w
 
 
+def _listen_port() -> int:
+    try:
+        return int(os.environ.get("CSM_ASSISTANT_PORT") or CFG.get("port") or 8787)
+    except (TypeError, ValueError):
+        return 8787
+
+
 def set_widget_autostart(on):
     """桌面悬浮窗已由 Electron 宿主统一替代，这里仅保留空实现以兼容旧配置请求。"""
     return None
@@ -1233,6 +1242,8 @@ class Handler(BaseHTTPRequestHandler):
         if path_only == "/gateway.js":
             with open(os.path.join(HERE, "gateway.js"), "rb") as f:
                 return self.send(200, f.read(), "application/javascript; charset=utf-8")
+        if path_only == "/api/autostart":
+            return self.send(200, json.dumps(autostart.status(DATA_DIR, _listen_port()), ensure_ascii=False))
         if path_only == "/api/gateway/status":
             return self.send(200, json.dumps(gateway_bridge.status(), ensure_ascii=False))
         if path_only == "/api/gateway/groups":
@@ -1243,7 +1254,8 @@ class Handler(BaseHTTPRequestHandler):
                 lim = max(1, min(300, int((qs.get("limit") or ["120"])[0])))
             except ValueError:
                 lim = 120
-            return self.send(200, json.dumps(gateway_bridge.messages(lim), ensure_ascii=False))
+            scope = (qs.get("cwd") or [""])[0].strip()
+            return self.send(200, json.dumps(gateway_bridge.messages(lim, cwd=scope or None), ensure_ascii=False))
         if path_only == "/api/gateway/media":
             qs = urllib.parse.parse_qs(parsed_req.query)
             fp, ctype, err = gateway_bridge.get_media_file(
@@ -1255,13 +1267,13 @@ class Handler(BaseHTTPRequestHandler):
             if not fp:
                 return self.send(404, json.dumps({"ok": False, "msg": err or "not found"}, ensure_ascii=False))
             with open(fp, "rb") as f:
-                data = f.read()
+                blob = f.read()  # 不能叫 data：会把 do_GET 里的全局 data 变成局部变量，/api/data 直接报 UnboundLocalError
             self.send_response(200)
             self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Length", str(len(blob)))
             self.send_header("Cache-Control", "private, max-age=3600")
             self.end_headers()
-            self.wfile.write(data)
+            self.wfile.write(blob)
             return
         if path_only == "/api/gm/status":
             return self.send(200, json.dumps(gm_review.summary(), ensure_ascii=False))
@@ -1593,6 +1605,18 @@ class Handler(BaseHTTPRequestHandler):
                 refine.learn(force=True)
                 return self.send(200, json.dumps({"ok": True, **learning.payload()}, ensure_ascii=False))
             return self.send(400, '{"ok":false,"msg":"未知操作"}')
+        if path_only == "/api/autostart":
+            want = bool((body or {}).get("enabled"))
+            res = autostart.enable(DATA_DIR, _listen_port()) if want else autostart.disable(DATA_DIR, _listen_port())
+            return self.send(200, json.dumps(res, ensure_ascii=False))
+        if path_only == "/api/host/attach":
+            # CSM App 复用开机自启拉起的后台时，补交 safeStorage 解密后的凭证 / 通知地址（白名单、只写不读、需本机密钥）
+            key = autostart.read_host_key(DATA_DIR)
+            got = (self.headers.get("X-CSM-Host-Key") or "").strip()
+            if not key or not got or not hmac.compare_digest(key, got):
+                return self.send(403, '{"ok":false,"msg":"forbidden"}')
+            changed = autostart.apply_attach((body or {}).get("env") or {})
+            return self.send(200, json.dumps({"ok": True, "changed": changed}, ensure_ascii=False))
         if path_only == "/api/gateway/config":
             return self.send(200, json.dumps(gateway_bridge.save_config(body or {}), ensure_ascii=False))
         if path_only == "/api/gateway/toggle":
@@ -1613,7 +1637,11 @@ class Handler(BaseHTTPRequestHandler):
                 sync_to_group=bool(b.get("sync_to_group", True)),
                 quoted_tag=str(b.get("quoted_tag") or ""),
                 image_files=list(b.get("image_files") or []),
+                target_cwd=str(b.get("target_cwd") or ""),
             ), ensure_ascii=False))
+        if path_only == "/api/gateway/session-action":
+            b = body or {}
+            return self.send(200, json.dumps(gateway_bridge.session_action(str(b.get("action") or ""), str(b.get("key") or "")), ensure_ascii=False))
         if path_only == "/api/gateway/upload-image":
             b = body or {}
             return self.send(200, json.dumps(gateway_bridge.upload_image(
@@ -2930,6 +2958,11 @@ def main():
     gm_review.init(projects_fn=lambda: list(CFG.get("projects") or []), notify_fn=agent.notify)
     threading.Thread(target=gm_review.loop, daemon=True).start()
     gateway_bridge.start_if_enabled()
+    try:
+        autostart.ensure_host_key(DATA_DIR)
+        autostart.refresh_if_stale(DATA_DIR, _listen_port())
+    except Exception:
+        pass
     port = int(os.environ.get("CSM_ASSISTANT_PORT") or CFG.get("port") or 8787)
     try:
         os.makedirs(os.path.join(DATA_DIR, "logs"), exist_ok=True)

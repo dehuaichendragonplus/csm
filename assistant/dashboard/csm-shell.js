@@ -776,8 +776,52 @@
         </div>
         <div class="csm-muted" style="margin-top:8px">开启「开机自启动」后，登录系统时会自动启动 CSM 并在桌面显示小部件（Windows / Mac 通用）。</div>
         ${!widgetCfg ? '<div class="csm-muted" style="margin-top:6px">请在 CSM 桌面客户端中调整桌面小部件设置。</div>' : ''}
+      </div>
+      <div class="csm-card" id="csm-card-svc-autostart">
+        <div class="csm-row">
+          <strong>后台服务开机自启（无需打开 CSM）</strong>
+          <span class="csm-badge" id="csm-svc-auto-badge">检测中…</span>
+        </div>
+        <div class="csm-muted" style="margin-top:6px">登录系统后自动在后台运行钉钉助手服务（Windows / Mac 通用）：钉钉消息监听、AI 网关（钉钉群对话）、自动任务照常工作，不用打开 CSM 窗口；之后打开 CSM 会直接复用这个后台。</div>
+        <div class="csm-row" style="margin-top:12px;justify-content:flex-start;gap:16px">
+          <label class="csm-muted"><input type="checkbox" id="csm-svc-autostart" disabled> 登录系统时自动启动后台服务</label>
+        </div>
+        <div class="csm-muted" id="csm-svc-auto-note" style="margin-top:8px">没打开 CSM 时：提醒改用系统通知（macOS 通知中心 / Windows 通知）；Jira / Jenkins 凭证只在 CSM 打开时安全注入，期间相关查询暂不可用。</div>
       </div>`;
     bd.querySelector('#csm-theme-toggle').onclick = () => { if (typeof toggleTheme === 'function') toggleTheme(); };
+    const svcCb = bd.querySelector('#csm-svc-autostart');
+    const svcBadge = bd.querySelector('#csm-svc-auto-badge');
+    const svcNote = bd.querySelector('#csm-svc-auto-note');
+    const paintSvc = st => {
+      if (!svcCb || !st) return;
+      if (st.supported === false) {
+        svcCb.checked = false;
+        svcCb.disabled = true;
+        svcBadge.textContent = '暂不支持';
+        svcBadge.className = 'csm-badge';
+        if (svcNote) svcNote.textContent = st.msg || '当前系统暂不支持（仅支持 macOS / Windows）';
+        return;
+      }
+      svcCb.disabled = false;
+      svcCb.checked = Boolean(st.enabled);
+      svcBadge.textContent = st.enabled ? (st.runner_pid ? '已开启 · 守护中' : '已开启') : '未开启';
+      svcBadge.className = `csm-badge${st.enabled ? ' ok' : ''}`;
+    };
+    api('/api/autostart').then(paintSvc).catch(() => { if (svcBadge) svcBadge.textContent = '读取失败'; });
+    if (svcCb) svcCb.onchange = async () => {
+      svcCb.disabled = true;
+      try {
+        const res = await api('/api/autostart', { method: 'POST', body: { enabled: svcCb.checked } });
+        paintSvc(res);
+        if (res && res.msg && svcNote) svcNote.textContent = res.msg;
+        if (res && res.ok === false) svcCb.checked = !svcCb.checked;
+      } catch (e) {
+        svcCb.checked = !svcCb.checked;
+        if (svcNote) svcNote.textContent = `操作失败：${(e && e.message) || e}`;
+      } finally {
+        svcCb.disabled = false;
+      }
+    };
     const wEn = bd.querySelector('#csm-widget-enabled');
     const wTop = bd.querySelector('#csm-widget-top');
     const wAuto = bd.querySelector('#csm-widget-autostart');

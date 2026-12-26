@@ -108,22 +108,37 @@ def stop_task(task_id: str) -> dict:
     return {"ok": ok, "msg": "已发送中止信号" if ok else "未找到运行中的任务"}
 
 
-def messages(limit: int = 120) -> dict:
+def messages(limit: int = 120, cwd: str | None = None) -> dict:
     svc = get_service()
     return {
         "ok": True,
         "running": svc.is_running(),
         "last_error": svc.status().get("last_error") or "",
         "active_turn": svc.get_active_turn(),
+        "active_turns": svc.active_turns(),
+        "overview": svc.sessions_overview(),
+        "pinned_project": svc.store.get_pinned(),
         "usage": svc.store.usage_summary(),
-        "messages": svc.store.list_messages(limit),
+        "messages": svc.store.list_messages(limit, cwd=cwd or None),
         "tasks": svc.store.list_tasks(20),
         "active_session": svc.store.get_active_session(),
     }
 
 
-def chat(text: str, sync_to_group: bool = True, quoted_tag: str = "", image_files: list | None = None) -> dict:
-    return get_service().send_from_ui(text, sync_to_group=sync_to_group, quoted_tag=quoted_tag, image_files=image_files)
+def session_action(action: str, key: str) -> dict:
+    return get_service().session_action(action, key)
+
+
+def chat(
+    text: str,
+    sync_to_group: bool = True,
+    quoted_tag: str = "",
+    image_files: list | None = None,
+    target_cwd: str = "",
+) -> dict:
+    return get_service().send_from_ui(
+        text, sync_to_group=sync_to_group, quoted_tag=quoted_tag, image_files=image_files, target_cwd=target_cwd
+    )
 
 
 def upload_image(data_base64: str, filename: str = "") -> dict:

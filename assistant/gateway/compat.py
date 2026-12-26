@@ -46,6 +46,21 @@ def default_gateway_data_dir() -> str:
     return os.path.abspath(os.path.expanduser("~/.dingtalk-claude-gateway"))
 
 
+def default_assistant_data_dir() -> str:
+    """钉钉助手数据目录（只读取其中的 projects.json / module_index.json），与 dashboard 的 default_data_dir 一致。"""
+    env_dir = (os.environ.get("CSM_ASSISTANT_DATA") or "").strip()
+    if env_dir:
+        return os.path.abspath(env_dir)
+    home = os.path.expanduser("~")
+    if is_windows():
+        base = os.environ.get("APPDATA") or os.path.join(home, "AppData", "Roaming")
+        return os.path.join(base, "CSM", "dingtalk-assistant")
+    if is_macos():
+        return os.path.join(home, "Library", "Application Support", "CSM", "dingtalk-assistant")
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+    return os.path.join(base, "CSM", "dingtalk-assistant")
+
+
 def _default_extra_dirs() -> list[str]:
     home = os.path.expanduser("~")
     if is_windows():

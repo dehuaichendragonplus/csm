@@ -48,7 +48,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "claude_bin": "",
     # ---- 智能项目分配（多项目并行会话） ----
     "smart_routing": True,         # 开启后按消息内容自动分配到本机项目目录，各项目独立会话并行
-    "project_sources": ["~/Library/Application Support/CSM/dingtalk-assistant"],  # 只读：含 projects.json / module_index.json 的目录或文件
+    "project_sources": [compat.default_assistant_data_dir()],  # 只读：含 projects.json / module_index.json 的目录或文件
     "projects_extra": [],          # 手工补充项目：[{"name", "path", "aliases", "keywords", "description"}]
     "scan_sibling_repos": True,    # 自动把已登记项目同级目录下的其他 git 仓库也纳入候选
     "route_ai": True,              # 规则判不出时用 AI 判定
@@ -56,8 +56,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "route_auto_threshold": 0.85,  # ≥ 此置信度直接派发
     "route_ask_threshold": 0.5,    # 介于两者之间：问一句（回数字确认）；低于：列候选反问
     "route_sticky_sec": 600,       # 多久内的短消息默认承接上一条的项目
+    "route_media_hold_sec": 20,    # 单独发来、没有可承接对话的图片：等多久后面的文字说明再一起分配
     "max_live_sessions": 4,        # 最多同时保持的项目会话进程数
     "live_idle_sec": 1800,         # 空闲多久回收会话进程（保留 session_id，可续接）
+    "session_fresh_idle_sec": 14400,  # 一个会话多久没对话后，下一条消息自动开新会话（0 = 永远续接）
 }
 
 _VALID_SENDER_MODES = {"webhook", "dws_user"}
@@ -116,8 +118,10 @@ def normalize_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     cfg["route_auto_threshold"] = _clamp_float(cfg.get("route_auto_threshold"), 0.85, 0.3, 1.0)
     cfg["route_ask_threshold"] = min(_clamp_float(cfg.get("route_ask_threshold"), 0.5, 0.0, 1.0), cfg["route_auto_threshold"])
     cfg["route_sticky_sec"] = _clamp_int(cfg.get("route_sticky_sec"), 600, 0, 86400)
+    cfg["route_media_hold_sec"] = _clamp_int(cfg.get("route_media_hold_sec"), 20, 0, 300)
     cfg["max_live_sessions"] = _clamp_int(cfg.get("max_live_sessions"), 4, 1, 12)
     cfg["live_idle_sec"] = _clamp_int(cfg.get("live_idle_sec"), 1800, 60, 86400)
+    cfg["session_fresh_idle_sec"] = _clamp_int(cfg.get("session_fresh_idle_sec"), 14400, 0, 30 * 86400)
     for k in (
         "group_id",
         "group_name",

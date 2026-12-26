@@ -228,11 +228,75 @@ def terminate_process_tree(proc: subprocess.Popen | None, timeout: float = 5.0) 
             pass
 
 
+def _macos_notify(title: str, body: str, speak: bool = False) -> bool:
+    def q(s: str) -> str:
+        return '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")[:400] + '"'
+
+    script = f"display notification {q(body)} with title {q(title)} sound name \"Ping\""
+    try:
+        subprocess.run(["osascript", "-e", script], capture_output=True, timeout=8)
+        if speak:
+            subprocess.Popen(["say", f"{title}，{body}"[:200]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    except Exception:
+        return False
+
+
+_WIN_TOAST_PS = r"""
+$ErrorActionPreference = 'Stop'
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+$t = [System.Security.SecurityElement]::Escape($env:CSM_TOAST_TITLE)
+$b = [System.Security.SecurityElement]::Escape($env:CSM_TOAST_BODY)
+$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+$xml.LoadXml("<toast><visual><binding template='ToastGeneric'><text>$t</text><text>$b</text></binding></visual></toast>")
+$app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show([Windows.UI.Notifications.ToastNotification]::new($xml))
+if ($env:CSM_TOAST_SPEAK -eq '1') {
+  Add-Type -AssemblyName System.Speech
+  (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak("$env:CSM_TOAST_TITLE，$env:CSM_TOAST_BODY")
+}
+"""
+
+
+def _windows_notify(title: str, body: str, speak: bool = False) -> bool:
+    """Windows 10/11 原生 Toast（借 PowerShell 的 AppUserModelID 显示）；标题/正文走环境变量，避免命令行注入。"""
+    env = dict(os.environ)
+    env.update({
+        "CSM_TOAST_TITLE": title.replace("\n", " ")[:200],
+        "CSM_TOAST_BODY": body.replace("\n", " ")[:400],
+        "CSM_TOAST_SPEAK": "1" if speak else "0",
+    })
+    try:
+        subprocess.Popen(
+            ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", _WIN_TOAST_PS],
+            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return True
+    except Exception:
+        return False
+
+
+def _system_notify(title: str, body: str, speak: bool = False) -> bool:
+    """开机自启模式（没开 CSM App）下的系统通知兜底。"""
+    if os.environ.get("CSM_AUTOSTART_CHILD") != "1":
+        return False
+    title = str(title or "钉钉私人助手")
+    body = str(body or "")
+    if is_macos():
+        return _macos_notify(title, body, speak=bool(speak))
+    if is_windows():
+        return _windows_notify(title, body, speak=bool(speak))
+    return False
+
+
 def emit_notification(title: str, body: str, category: str = "info", url: str = "", speak: bool = False) -> bool:
     """把桌面通知转发给 Electron 主进程（CSM_NOTIFY_URL）；未配置或失败时静默降级。"""
     notify_url = (os.environ.get("CSM_NOTIFY_URL") or "").strip()
     if not notify_url or not re.match(r"^http://(127\.0\.0\.1|localhost)(:\d+)?/", notify_url):
-        return False
+        # 开机自启模式（没开 CSM App）：用系统通知兜底，避免提醒静默丢失
+        return _system_notify(title, body, speak)
     payload = json.dumps({
         "title": str(title or "钉钉私人助手"),
         "body": str(body or ""),
@@ -250,7 +314,8 @@ def emit_notification(title: str, body: str, category: str = "info", url: str = 
         with urllib.request.urlopen(req, timeout=3):
             return True
     except Exception:
-        return False
+        # 自启模式下 App 补交过通知地址但之后退出了：退回系统通知
+        return _system_notify(title, body, speak)
 
 
 def default_data_dir() -> str:

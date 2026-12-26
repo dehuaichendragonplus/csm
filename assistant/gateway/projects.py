@@ -52,6 +52,24 @@ def _norm_path(p: str) -> str:
     return os.path.normpath(os.path.abspath(p)) if p else ""
 
 
+def _path_key(p: str) -> str:
+    """路径比较键：Windows 盘符/目录大小写不敏感，统一 normcase；macOS/Linux 原样。"""
+    return os.path.normcase(p) if p else ""
+
+
+# CSM 仓库自身：README 只讲表格同步，路由器不知道钉钉小助手 / 网关 / 控制台这些功能也在这里
+_CSM_SELF_DESC = (
+    "CSM 桌面 App（Electron）本身：表格同步、钉钉小助手、AI 网关 / 会话控制台（钉钉消息分诊到项目）、"
+    "日程、日报、智能收藏、资源审核、自主任务、侧边栏与界面、打包 / Build / 重启 App"
+)
+
+
+def _is_csm_repo(path: str) -> bool:
+    return os.path.isfile(os.path.join(path, "assistant", "gateway", "service.py")) and os.path.isfile(
+        os.path.join(path, "electron", "assistant-host.js")
+    )
+
+
 def _readme_brief(path: str) -> str:
     for fn in ("CLAUDE.md", "AGENTS.md", "README.md"):
         fp = os.path.join(path, fn)
@@ -154,9 +172,9 @@ class ProjectRegistry:
         def add(p: Project) -> None:
             if not p.path or not os.path.isdir(p.path):
                 return
-            cur = by_path.get(p.path)
+            cur = by_path.get(_path_key(p.path))
             if cur is None:
-                by_path[p.path] = p
+                by_path[_path_key(p.path)] = p
                 return
             for a in p.aliases:
                 if a not in cur.aliases:
@@ -185,7 +203,7 @@ class ProjectRegistry:
                     if n.startswith((".", "_")):
                         continue
                     full = os.path.join(parent, n)
-                    if full in by_path or not os.path.isdir(full) or not _is_git_repo(full):
+                    if _path_key(full) in by_path or not os.path.isdir(full) or not _is_git_repo(full):
                         continue
                     add(Project(name=n, path=full, source="scan"))
         # 登记路径在本机不存在的项目：按名字合并到扫描到的同名仓库（保留别名 / Jira Key）
@@ -205,6 +223,8 @@ class ProjectRegistry:
         for p in projects:
             if not p.description:
                 p.description = _readme_brief(p.path)
+            if _is_csm_repo(p.path) and _CSM_SELF_DESC not in p.description:
+                p.description = f"{_CSM_SELF_DESC}；{p.description}"[:_DESC_MAX]
         return projects
 
     @staticmethod
@@ -285,7 +305,7 @@ class ProjectRegistry:
                     cnt = sum(float(v or 0) for v in by_author.values()) if isinstance(by_author, dict) else float(by_author or 0)
                     if cnt > 0:
                         tf[t] = tf.get(t, 0.0) + cnt
-                raw[_norm_path(rpath)] = tf
+                raw[_path_key(_norm_path(rpath))] = tf
         if not raw:
             return
         n_docs = len(raw)
@@ -294,7 +314,7 @@ class ProjectRegistry:
             for t in tf:
                 df[t] = df.get(t, 0) + 1
         for p in projects:
-            tf = raw.get(p.path)
+            tf = raw.get(_path_key(p.path))
             if not tf:
                 continue
             scored: dict[str, float] = {}
@@ -310,12 +330,13 @@ class ProjectRegistry:
 
     # ---------- 查询 ----------
     def find_by_path(self, path: str) -> Project | None:
-        np_ = _norm_path(path)
+        np_ = _path_key(_norm_path(path))
         if not np_:
             return None
         best: Project | None = None
         for p in self.projects():
-            if np_ == p.path or np_.startswith(p.path + os.sep):
+            pk = _path_key(p.path)
+            if np_ == pk or np_.startswith(pk.rstrip(os.sep) + os.sep):
                 if best is None or len(p.path) > len(best.path):
                     best = p
         return best

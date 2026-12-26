@@ -396,6 +396,43 @@ function createAssistantHost({
     return env;
   }
 
+  // 复用「后台服务开机自启」拉起的后台时，把 safeStorage 解密后的凭证与本 App 的通知地址补交过去。
+  // 只写不读、仅白名单字段、需数据目录里的本机密钥（0600）；凭证不落盘、不进钥匙串。
+  async function attachExternal() {
+    if (!activeUrl) return { ok: false };
+    let key = '';
+    try {
+      key = fs.readFileSync(path.join(assistantDataDir, 'host_key'), 'utf8').trim();
+    } catch (_) {
+      return { ok: false, error: 'no host key' };
+    }
+    if (!/^[0-9a-f]{64}$/.test(key)) return { ok: false, error: 'bad host key' };
+    try { await ensureNotifyServer(); } catch (_) { /* ignore */ }
+    const env = {
+      JIRA_API_TOKEN: getSecret('jira_token'),
+      JIRA_BASE: getSecret('jira_base'),
+      JENKINS_TOKEN: getSecret('jenkins_token'),
+      JENKINS_URL: getSecret('jenkins_url'),
+      JENKINS_USER: getSecret('jenkins_user'),
+      CSM_NOTIFY_URL: notifyUrl || ''
+    };
+    let resp = null;
+    try {
+      resp = await fetch(`${activeUrl.replace(/\/+$/, '')}/api/host/attach`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSM-Host-Key': key },
+        body: JSON.stringify({ env }),
+        signal: AbortSignal.timeout(3000)
+      });
+      const js = await resp.json().catch(() => ({}));
+      log(`[assistant] attach external backend: status=${resp.status} changed=${(js.changed || []).join(',')}`);
+      return { ok: resp.ok };
+    } catch (err) {
+      log(`[assistant] attach external backend failed: ${err && err.message}`);
+      return { ok: false };
+    }
+  }
+
   async function waitForServer(url, timeoutMs = readyTimeoutMs) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
@@ -442,6 +479,7 @@ function createAssistantHost({
           activePort = preferredPort;
           externalDetected = true;
           log(`[assistant] detected integrated external instance at ${activeUrl}`);
+          await attachExternal();
           return { ok: true, url: activeUrl, externalDetected: true };
         }
         // 旧版独立服务缺少 /csm-shell.js：自动在下一个空闲端口拉起 CSM 内置的新版后台，避免一直看到老界面
@@ -769,6 +807,7 @@ function createAssistantHost({
       for (const k of ['jira_username', 'jira_display_name', 'jira_email']) prof[k] = '';
     });
     if (serverProc) await restartBackend();
+    else if (externalDetected) await attachExternal();
     return { ok: true };
   }
 
@@ -777,6 +816,7 @@ function createAssistantHost({
     clearSecret('jenkins_url');
     clearSecret('jenkins_user');
     if (serverProc) await restartBackend();
+    else if (externalDetected) await attachExternal();
     return { ok: true };
   }
 
@@ -949,6 +989,7 @@ function createAssistantHost({
         prof.jira_email = user.emailAddress || '';
       });
       if (serverProc) await restartBackend();
+      else if (externalDetected) await attachExternal();
       return {
         ok: true,
         user: {
@@ -988,6 +1029,7 @@ function createAssistantHost({
       saveSecret('jenkins_url', cleanUrl);
       saveSecret('jenkins_user', cleanUser);
       if (serverProc) await restartBackend();
+      else if (externalDetected) await attachExternal();
       return {
         ok: true,
         user: {

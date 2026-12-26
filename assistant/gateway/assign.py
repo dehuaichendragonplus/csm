@@ -19,9 +19,18 @@ from typing import Any, Callable
 from .projects import Project, ProjectRegistry, derive_short_aliases, normalize_text
 
 JIRA_RE = re.compile(r"(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]{1,9})-(\d{1,6})(?![A-Za-z0-9])")
-ABS_PATH_RE = re.compile(r"(?:~|/(?:Volumes|Users|home|opt|private|tmp))(?:/[^\s`'\"，。；、)）]+)+")
+ABS_PATH_RE = re.compile(
+    r"(?:(?:~|/(?:Volumes|Users|home|opt|private|tmp))(?:/[^\s`'\"，。；、)）]+)+"
+    r"|(?<![A-Za-z0-9])[A-Za-z]:[\\/](?:[^\s`'\"，。；、)）\\/]+[\\/]?)+)"  # Windows：D:\\Work\\MergeX11 / D:/Work/MergeX11
+)
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
 _WORD_RE = re.compile(r"[a-z][a-z0-9_]{2,}")
+
+# 纠正 / 补充当前任务的口吻（「不对」「还有」「另外」「我的意思是」「顺便」……）
+FOLLOWUP_RE = re.compile(
+    r"^(不对|不是|错了|等等|等一下|还有|另外|再|也|顺便|补充|我的意思|我是说|应该是|改成|换成|算了|先别|别|不要|对了|然后|还要|记得|注意)"
+    r"|(也要|也得|也需要|还要|别忘了|搞错了|弄错了|不是这个|不是那个|我说的是)"
+)
 
 GENERAL = "__general__"  # AI 判定为与任何项目无关的通用问题（天气、闲聊、通用知识）
 
@@ -136,6 +145,7 @@ class ProjectAssigner:
         *,
         recent: list[dict[str, Any]] | None = None,
         examples: list[dict[str, Any]] | None = None,
+        active: list[dict[str, Any]] | None = None,
         sticky: Project | None = None,
         sticky_age_sec: float | None = None,
         sticky_window_sec: float = 600.0,
@@ -158,7 +168,9 @@ class ProjectAssigner:
         # 多个项目同时被点名（如「把 X11 的配置同步到 Cooking3」）或没有任何点名 → AI 判定
         candidates = [h[0] for h in hits] if len(hits) > 1 else []
         if self.ai_call is not None:
-            ai = self._ai_assign(text, projects, candidates, kw, recent or [], examples or [], sticky if sticky_live else None)
+            ai = self._ai_assign(
+                text, projects, candidates, kw, recent or [], examples or [], sticky if sticky_live else None, active or []
+            )
             if ai is not None:
                 if not ai.candidates:
                     ai.candidates = candidates or [k[0] for k in kw[:3]]
@@ -167,6 +179,9 @@ class ProjectAssigner:
         # AI 不可用 / 失败的兜底
         if candidates:
             return Assignment(confidence=0.4, source="none", reason="同时提到多个项目", candidates=candidates)
+        busy = [x["project"] for x in (active or [])]
+        if len(busy) == 1 and is_followup(text):
+            return Assignment(project=busy[0], confidence=0.85, source="active", reason="补充 / 纠正正在进行的任务")
         if sticky_live and sticky is not None:
             return Assignment(project=sticky, confidence=0.7, source="sticky", reason="沿用上一条消息的项目")
         if kw:
@@ -192,6 +207,7 @@ class ProjectAssigner:
         recent: list[dict[str, Any]],
         examples: list[dict[str, Any]],
         sticky: Project | None,
+        active: list[dict[str, Any]] | None = None,
     ) -> str:
         kw_map = {p.path: words for p, _s, words in kw}
         lines = []
@@ -205,7 +221,7 @@ class ProjectAssigner:
             if top_kw:
                 parts.append(f"近期关键词:{'、'.join(top_kw)}")
             if p.description:
-                parts.append(f"简介:{p.description[:120]}")
+                parts.append(f"简介:{p.description[:240]}")
             if p.path in kw_map:
                 parts.append(f"【本条命中关键词:{'、'.join(kw_map[p.path])}】")
             lines.append(" | ".join(parts))
@@ -215,25 +231,41 @@ class ProjectAssigner:
         ex_txt = "\n".join(f"- 「{str(e.get('text') or '')[:60]}」→ {e.get('project')}" for e in examples[-15:]) or "（无）"
         cand_txt = "、".join(p.name for p in candidates) if candidates else "（无）"
         sticky_txt = sticky.name if sticky else "（无）"
+        active_lines = []
+        for x in active or []:
+            ap = x.get("project")
+            if ap is None:
+                continue
+            mins = int(float(x.get("age_sec") or 0) // 60)
+            tasks = "；".join(str(t).replace("\n", " ")[:80] for t in (x.get("tasks") or []) if t) or "（未知）"
+            active_lines.append(f"- {ap.name}（已进行 {mins} 分钟）：{tasks}")
+        active_txt = "\n".join(active_lines) or "（无）"
         return (
-            "你是消息路由器。用户在钉钉群里给本机多个游戏项目派活，请判断下面这条消息应该交给哪个项目处理。\n"
+            "你是消息路由器。用户在钉钉里给本机多个项目（游戏项目和内部工具）派活，请判断下面这条消息应该交给哪个项目处理。\n"
             "只输出一个 JSON，不要调用任何工具，不要输出其他文字：\n"
             '{"project": "项目名 或 __general__ 或 空字符串", "confidence": 0~1, "reason": "一句话依据"}\n'
             "规则：\n"
             "- 与任何项目无关的通用问题（天气、闲聊、通用知识、电脑/网络设置等）→ project=\"__general__\"；\n"
-            "- 承接上文的短消息（如「再改一下」「那个按钮往左挪」）优先归给最近对话的项目；\n"
+            "- 用户不希望每条消息都被追问归属，请像熟悉他手头所有项目的同事一样果断判断；\n"
+            "- 承接上文的消息（「再改一下」「那个按钮往左挪」「Build 并重启」、截图、对上一条回复的追问/反馈）"
+            "且最近几分钟有对话的项目，直接归给该项目，confidence 给 0.85~0.95；\n"
+            "- 结合项目简介判断消息说的是哪个产品的功能 / 界面 / 模块，能对上唯一一个项目时 confidence ≥ 0.85；\n"
+            "- 用户经常边看边说：对「正在处理中的任务」的纠正、补充、追加要求（「不对」「还有」「另外」「也要」「我的意思是」"
+            "，或内容明显在说某个进行中任务的细节）→ 归给那个正在处理的项目，confidence 给 0.85~0.95，"
+            "这样话会实时并入它的当前会话；\n"
             "- 用户纠正过的样本优先级最高；\n"
-            "- 拿不准就降低 confidence，不要硬猜；confidence ≥ 0.85 表示几乎确定。\n\n"
+            "- 只有确实可能属于两个以上项目、且上下文无法区分时，才把 confidence 降到 0.5 以下。\n\n"
             f"## 项目列表\n" + "\n".join(lines) + "\n\n"
             f"## 规则段已点名的候选\n{cand_txt}\n\n"
+            f"## 正在处理中的任务（可以接收纠正 / 补充）\n{active_txt}\n\n"
             f"## 最近对话所在项目\n{sticky_txt}\n\n"
             f"## 最近路由记录\n{recent_txt}\n\n"
             f"## 用户纠正过的样本\n{ex_txt}\n\n"
             f"## 待判定消息\n{text.strip()[:1500]}"
         )
 
-    def _ai_assign(self, text, projects, candidates, kw, recent, examples, sticky) -> Assignment | None:
-        prompt = self.build_ai_prompt(text, projects, candidates, kw, recent, examples, sticky)
+    def _ai_assign(self, text, projects, candidates, kw, recent, examples, sticky, active=None) -> Assignment | None:
+        prompt = self.build_ai_prompt(text, projects, candidates, kw, recent, examples, sticky, active)
         try:
             raw = self.ai_call(prompt) if self.ai_call else ""
         except Exception:
@@ -253,6 +285,10 @@ class ProjectAssigner:
         if proj is None:
             return Assignment(source="ai", confidence=min(conf, 0.3), reason=reason or "AI 未能确定项目")
         return Assignment(project=proj, confidence=conf, source="ai", reason=reason)
+
+
+def is_followup(text: str) -> bool:
+    return bool(FOLLOWUP_RE.search(normalize_text(text or "", keep_spaces=True).strip()[:40]))
 
 
 def _clean_keywords(words: list[str]) -> list[str]:
