@@ -52,10 +52,32 @@ if [ "${MODE}" = "build" ]; then
   rm -rf "${BACKUP}" && mv "${APP}" "${BACKUP}" && ditto "${NEW}" "${APP}" && log "已替换（旧包备份在 ${BACKUP}）"
 fi
 
+# 开机自启服务会在 App 退出时接管 8787 后台；不重启它，新 App 会直接复用旧代码的后台
+SWAP_TS=$(date +%s)
+AGENT="gui/$(id -u)/com.dragonplus.csm.assistant-service"
+if launchctl print "${AGENT}" >/dev/null 2>&1; then
+  launchctl kickstart -k "${AGENT}" >/dev/null 2>&1 && log "已重启后台服务（${AGENT}）"
+fi
+# 兜底：还占着 8787 的旧后台直接结束（runner / App 会用新代码重新拉起）
+for PID in $(lsof -t -nP -iTCP:8787 -sTCP:LISTEN 2>/dev/null); do
+  kill "${PID}" 2>/dev/null && log "结束旧后台 pid=${PID}"
+done
+
 open "${APP}" && log "已启动"
 sleep 15
+backend_new() {
+  local pid start
+  pid=$(lsof -t -nP -iTCP:8787 -sTCP:LISTEN 2>/dev/null | head -1)
+  [ -n "${pid}" ] || return 1
+  start=$(LC_ALL=C date -j -f "%a %b %d %T %Y" "$(LC_ALL=C ps -o lstart= -p "${pid}" | xargs)" +%s 2>/dev/null) || return 1
+  [ "${start}" -ge "${SWAP_TS}" ]
+}
+for _ in $(seq 1 30); do backend_new && break; sleep 2; done
+if ! backend_new; then
+  log "⚠ 8787 上的后台不是新启动的进程，新代码可能没有生效"
+fi
 if pgrep -f "${APP}/Contents/MacOS/CSM" >/dev/null; then
-  log "运行中 OK"
+  log "运行中 OK（后台 pid=$(lsof -t -nP -iTCP:8787 -sTCP:LISTEN 2>/dev/null | head -1)）"
 else
   log "启动失败，回滚旧包"
   if [ "${MODE}" = "build" ] && [ -d "${BACKUP}" ]; then
