@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-os.environ.setdefault("CSM_ASSISTANT_DATA", tempfile.mkdtemp())
+os.environ["CSM_ASSISTANT_DATA"] = os.environ.get("CSM_ASSISTANT_DATA", "") if "csm-test-data-" in os.environ.get("CSM_ASSISTANT_DATA", "") else tempfile.mkdtemp()
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "dashboard")))
 
 import persona as P  # noqa: E402

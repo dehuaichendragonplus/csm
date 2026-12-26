@@ -15,6 +15,11 @@ import autostart  # noqa: E402
 import autostart_runner  # noqa: E402
 import platform_compat  # noqa: E402
 
+# 测试绝不能碰真实后台：从 CSM 后台 / 网关会话里跑测试时会继承这些运行标记
+for _k in ("CSM_AUTOSTART_CHILD", "CSM_ASSISTANT_DATA", "CSM_ASSISTANT_PORT", "DINGTALK_GATEWAY_DATA"):
+    os.environ.pop(_k, None)
+
+
 
 class PlistAndKeyTests(unittest.TestCase):
     def test_build_plist(self):

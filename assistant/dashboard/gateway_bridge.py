@@ -122,7 +122,26 @@ def messages(limit: int = 120, cwd: str | None = None) -> dict:
         "messages": svc.store.list_messages(limit, cwd=cwd or None),
         "tasks": svc.store.list_tasks(20),
         "active_session": svc.store.get_active_session(),
+        "approvals": svc.approvals_open(),
+        "route_today": svc.route_stats(1).get("today") or {},
     }
+
+
+def stats() -> dict:
+    return {"ok": True, **get_service().route_stats(7)}
+
+
+def decide_approval(rid: str, allow: bool) -> dict:
+    return get_service().decide_approval(rid, allow)
+
+
+def demand(text: str, source_mid: str) -> dict:
+    return get_service().dispatch_demand(text, source_mid)
+
+
+def set_close_loop(cb) -> None:
+    """宿主（server.py）注入需求闭环回复通道：cb(来源消息 id, 回复内容) -> (ok, status, detail)。"""
+    get_service().close_loop_cb = cb
 
 
 def session_action(action: str, key: str) -> dict:

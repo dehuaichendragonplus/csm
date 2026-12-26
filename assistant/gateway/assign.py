@@ -43,6 +43,8 @@ class Assignment:
     reason: str = ""
     candidates: list[Project] = dataclasses.field(default_factory=list)
     general: bool = False     # True：通用问题，走默认目录会话
+    kind: str = ""            # followup：纠正 / 补充进行中的任务；new：新的独立需求（项目忙时排队）
+    projects: list[Project] = dataclasses.field(default_factory=list)  # 要在多个项目分别做时的全部目标
 
     @property
     def label(self) -> str:
@@ -243,7 +245,8 @@ class ProjectAssigner:
         return (
             "你是消息路由器。用户在钉钉里给本机多个项目（游戏项目和内部工具）派活，请判断下面这条消息应该交给哪个项目处理。\n"
             "只输出一个 JSON，不要调用任何工具，不要输出其他文字：\n"
-            '{"project": "项目名 或 __general__ 或 空字符串", "confidence": 0~1, "reason": "一句话依据"}\n'
+            '{"project": "项目名 或 __general__ 或 空字符串", "confidence": 0~1, "reason": "一句话依据", '
+            '"kind": "followup 或 new", "projects": ["仅当要在多个项目里分别做同一件事时，列出全部项目名，否则空数组"]}\n'
             "规则：\n"
             "- 与任何项目无关的通用问题（天气、闲聊、通用知识、电脑/网络设置等）→ project=\"__general__\"；\n"
             "- 用户不希望每条消息都被追问归属，请像熟悉他手头所有项目的同事一样果断判断；\n"
@@ -253,6 +256,7 @@ class ProjectAssigner:
             "- 用户经常边看边说：对「正在处理中的任务」的纠正、补充、追加要求（「不对」「还有」「另外」「也要」「我的意思是」"
             "，或内容明显在说某个进行中任务的细节）→ 归给那个正在处理的项目，confidence 给 0.85~0.95，"
             "这样话会实时并入它的当前会话；\n"
+            "- kind：对正在处理中任务的纠正 / 补充 / 追问 → followup；与进行中任务无关的新需求（如另一张单子、另一件事）→ new；\n"
             "- 用户纠正过的样本优先级最高；\n"
             "- 只有确实可能属于两个以上项目、且上下文无法区分时，才把 confidence 降到 0.5 以下。\n\n"
             f"## 项目列表\n" + "\n".join(lines) + "\n\n"
@@ -279,12 +283,19 @@ class ProjectAssigner:
         except (TypeError, ValueError):
             conf = 0.0
         reason = str(data.get("reason") or "").strip()[:80]
+        kind = str(data.get("kind") or "").strip().lower()
+        kind = kind if kind in ("followup", "new") else ""
+        multi: list[Project] = []
+        for n in data.get("projects") or []:
+            p = self.registry.find_by_name(str(n)) if n else None
+            if p is not None and all(p.path != q.path for q in multi):
+                multi.append(p)
         if name == GENERAL:
-            return Assignment(source="general", confidence=conf, reason=reason or "通用问题", general=True)
+            return Assignment(source="general", confidence=conf, reason=reason or "通用问题", general=True, kind=kind)
         proj = self.registry.find_by_name(name) if name else None
         if proj is None:
-            return Assignment(source="ai", confidence=min(conf, 0.3), reason=reason or "AI 未能确定项目")
-        return Assignment(project=proj, confidence=conf, source="ai", reason=reason)
+            return Assignment(source="ai", confidence=min(conf, 0.3), reason=reason or "AI 未能确定项目", kind=kind, projects=multi if len(multi) >= 2 else [])
+        return Assignment(project=proj, confidence=conf, source="ai", reason=reason, kind=kind, projects=multi if len(multi) >= 2 else [])
 
 
 def is_followup(text: str) -> bool:

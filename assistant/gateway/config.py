@@ -57,6 +57,18 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "route_ask_threshold": 0.5,    # 介于两者之间：问一句（回数字确认）；低于：列候选反问
     "route_sticky_sec": 600,       # 多久内的短消息默认承接上一条的项目
     "route_media_hold_sec": 20,    # 单独发来、没有可承接对话的图片：等多久后面的文字说明再一起分配
+    "approval_enabled": True,      # 高风险操作（推送 / 发版 / Jenkins / GM 正式服写操作…）先在钉钉审批
+    "approval_timeout_sec": 600,   # 审批等待时长，超时自动拒绝
+    "approval_extra_bash": [],     # 额外需要审批的 Bash 正则
+    "resume_on_restart": True,     # 重启后自动续接中断的任务
+    "restart_delay_sec": 20,       # /restart 发起后延迟多久执行（先让回复发出去）
+    "restart_script": "",          # 自定义重启脚本（默认用 CSM 仓库的 scripts/rebuild-restart-mac.sh）
+    "closeloop_auto": True,        # 带来源消息的需求做完且状态明确时，自动回原群
+    "queue_new_requests": True,    # 项目忙时新需求排队（纠正 / 补充仍实时注入）
+    "long_reply_doc": True,        # 长回复存成钉钉文档，群里只发结论
+    "long_reply_chars": 2500,
+    "long_reply_summary_chars": 600,
+    "send_file_max_mb": 50,
     "max_live_sessions": 4,        # 最多同时保持的项目会话进程数
     "live_idle_sec": 1800,         # 空闲多久回收会话进程（保留 session_id，可续接）
     "session_fresh_idle_sec": 14400,  # 一个会话多久没对话后，下一条消息自动开新会话（0 = 永远续接）
@@ -119,6 +131,14 @@ def normalize_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     cfg["route_ask_threshold"] = min(_clamp_float(cfg.get("route_ask_threshold"), 0.5, 0.0, 1.0), cfg["route_auto_threshold"])
     cfg["route_sticky_sec"] = _clamp_int(cfg.get("route_sticky_sec"), 600, 0, 86400)
     cfg["route_media_hold_sec"] = _clamp_int(cfg.get("route_media_hold_sec"), 20, 0, 300)
+    cfg["approval_timeout_sec"] = _clamp_int(cfg.get("approval_timeout_sec"), 600, 30, 3600)
+    cfg["approval_extra_bash"] = _clean_str_list(cfg.get("approval_extra_bash"))
+    cfg["restart_delay_sec"] = _clamp_int(cfg.get("restart_delay_sec"), 20, 5, 600)
+    cfg["long_reply_chars"] = _clamp_int(cfg.get("long_reply_chars"), 2500, 500, 100000)
+    cfg["long_reply_summary_chars"] = _clamp_int(cfg.get("long_reply_summary_chars"), 600, 100, 3000)
+    cfg["send_file_max_mb"] = _clamp_int(cfg.get("send_file_max_mb"), 50, 1, 500)
+    for _k in ("approval_enabled", "resume_on_restart", "closeloop_auto", "queue_new_requests", "long_reply_doc"):
+        cfg[_k] = bool(cfg.get(_k, True))
     cfg["max_live_sessions"] = _clamp_int(cfg.get("max_live_sessions"), 4, 1, 12)
     cfg["live_idle_sec"] = _clamp_int(cfg.get("live_idle_sec"), 1800, 60, 86400)
     cfg["session_fresh_idle_sec"] = _clamp_int(cfg.get("session_fresh_idle_sec"), 14400, 0, 30 * 86400)

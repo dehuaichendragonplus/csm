@@ -24,10 +24,13 @@
   let SCOPE = (() => { try { return localStorage.getItem("gw-scope") || ""; } catch (_) { return ""; } })();
   let SIDE_OPEN = (() => { try { return localStorage.getItem("gw-side") !== "0"; } catch (_) { return true; } })();
   let OVERVIEW = [];
+  let APPROVALS = [];   // 待审批的高风险操作
+  let ROUTE_TODAY = {}; // 今日分诊统计
   let TURNS = [];
   let _pollTimer = null;
 
   const ICON = {
+    term: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>`,
     bot: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="7" width="16" height="12" rx="4"/><path d="M12 3v4M9 12.5h.01M15 12.5h.01M9.5 16c.8.6 1.6.9 2.5.9s1.7-.3 2.5-.9"/></svg>`,
     send: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4 20-7z"/></svg>`,
     gear: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
@@ -884,10 +887,34 @@
     return d === today ? String(ts).slice(11, 16) : String(ts).slice(5, 10);
   }
 
+  function renderApprovals() {
+    if (!APPROVALS.length) return "";
+    let html = `<div class="gw-side-sec" style="color:#d97706">待你审批（${APPROVALS.length}）</div>`;
+    for (const a of APPROVALS) {
+      const id = encodeJsArg(a.id);
+      html += `
+        <div class="gw-si" style="cursor:default;border-left:3px solid #d97706" title="${esc(a.detail || "")}">
+          <div class="gw-si-top"><span class="gw-si-name">🔐 ${esc(a.project || "")}：${esc(a.reason || "")}</span></div>
+          <div class="gw-si-sub" style="font-family:ui-monospace,monospace">${esc(String(a.detail || "").slice(0, 80))}</div>
+          <div style="display:flex;gap:6px;margin-top:6px">
+            <button class="gw-ft-btn" type="button" onclick="window._gwApprove(decodeURIComponent('${id}'), true)">允许</button>
+            <button class="gw-ft-btn ghost" type="button" onclick="window._gwApprove(decodeURIComponent('${id}'), false)">拒绝</button>
+          </div>
+        </div>`;
+    }
+    return html;
+  }
+
+  function routeTodayText() {
+    const t = ROUTE_TODAY || {};
+    if (!t.total) return "";
+    return `今日分诊 ${t.total} · 追问 ${t.asked || 0} · 改派 ${t.reassigned || 0}`;
+  }
+
   function renderSideItems() {
     const total = OVERVIEW.reduce((n, x) => n + (x.msg_count || 0), 0);
     const busyAll = OVERVIEW.reduce((n, x) => n + (x.in_flight > 0 ? 1 : 0), 0);
-    let html = `
+    let html = renderApprovals() + `
       <button class="gw-si ${SCOPE === "" ? "on" : ""}" type="button" onclick="window._gwSelectScope('')">
         <div class="gw-si-top">
           <span class="gw-si-dot ${busyAll ? "run" : "alive"}"></span>
@@ -902,6 +929,7 @@
       const sub = run
         ? (it.stage || `处理中（${it.in_flight} 条）`)
         : (it.last_text ? `${it.last_role === "user" ? "我：" : ""}${it.last_text}` : (it.kind === "general" ? "天气、闲聊等与项目无关的问题" : "暂无消息"));
+      const subQ = it.queued ? `${sub} · 排队 ${it.queued} 条` : sub;
       const k = encodeJsArg(it.key);
       html += `
         <div class="gw-si ${SCOPE === it.key ? "on" : ""}" role="button" tabindex="0" title="${esc(it.cwd || "")}${it.turns ? ` · ${it.turns} 轮` : ""}" onclick="window._gwSelectScope(decodeURIComponent('${k}'))">
@@ -912,9 +940,10 @@
             ${run ? `<span class="gw-si-badge">${it.in_flight}</span>` : ""}
             <span class="gw-si-time">${esc(shortTime(it.last_ts))}</span>
           </div>
-          <div class="gw-si-sub ${run ? "run" : ""}">${esc(sub)}</div>
+          <div class="gw-si-sub ${run ? "run" : ""}">${esc(subQ)}</div>
           <span class="gw-si-ops" onclick="event.stopPropagation()">
             ${run ? `<button class="gw-si-op danger" type="button" title="中止" onclick="window._gwSessionAction('stop', decodeURIComponent('${k}'))">${ICON.stop}</button>` : ""}
+            ${it.has_session ? `<button class="gw-si-op" type="button" title="在电脑终端里接着这个会话聊（claude --resume）" onclick="window._gwSessionAction('terminal', decodeURIComponent('${k}'))">${ICON.term}</button>` : ""}
             <button class="gw-si-op" type="button" title="开启新会话（清空该会话上下文）" onclick="window._gwSessionAction('reset', decodeURIComponent('${k}'))">${ICON.renew}</button>
             ${it.kind === "project" ? `<button class="gw-si-op" type="button" title="${it.pinned ? "取消固定" : "固定为当前项目"}" onclick="window._gwSessionAction('${it.pinned ? "unpin" : "pin"}', decodeURIComponent('${k}'))">${ICON.pin}</button>` : ""}
           </span>
@@ -935,13 +964,13 @@
     const n = OVERVIEW.length;
     return `
       <aside class="gw-side ${SIDE_OPEN ? "" : "collapsed"}" id="gw-side">
-        <div class="gw-side-hd"><span>AI 会话 <small>共 ${n} 个</small></span></div>
+        <div class="gw-side-hd"><span>AI 会话 <small>共 ${n} 个</small></span><small class="gw-side-stat" style="opacity:.7;margin-left:auto">${esc(routeTodayText())}</small></div>
         <div class="gw-side-list" id="gw-side-list">${renderSideItems()}</div>
       </aside>`;
   }
 
   function calcSideSig() {
-    return JSON.stringify([SCOPE, OVERVIEW.map(x => [x.key, x.in_flight, x.alive, x.stage, x.last_ts, x.last_text, x.pinned, x.msg_count]), TASKS.slice(0, 8).map(t => t.id + t.status)]);
+    return JSON.stringify([SCOPE, OVERVIEW.map(x => [x.key, x.in_flight, x.alive, x.stage, x.last_ts, x.last_text, x.pinned, x.msg_count, x.queued, x.has_session]), TASKS.slice(0, 8).map(t => t.id + t.status), APPROVALS.map(a => a.id)]);
   }
 
   function patchSide() {
@@ -955,6 +984,8 @@
     list.scrollTop = top;
     const hd = document.querySelector(".gw-side-hd small");
     if (hd) hd.textContent = `共 ${OVERVIEW.length} 个`;
+    const st = document.querySelector(".gw-side-stat");
+    if (st) st.textContent = routeTodayText();
   }
 
   function renderMsgsHtml() {
@@ -1344,7 +1375,7 @@
     return `
       <div class="gw-seg ${colsClass}">
         ${options.map(([val, lbl, sub]) => `
-          <button type="button" class="gw-seg-btn ${cur === val ? "active" : ""}" onclick="window._gwSetDraft('${key}','${val}')">
+          <button type="button" class="gw-seg-btn ${cur === String(val).toLowerCase() ? "active" : ""}" onclick="window._gwSetDraft('${key}','${val}')">
             <strong>${esc(lbl)}</strong>
             ${sub ? `<span>${esc(sub)}</span>` : ""}
           </button>
@@ -1755,6 +1786,8 @@
       ACTIVE_TURN = res.active_turn || null;
       TURNS = res.active_turns || [];
       OVERVIEW = res.overview || OVERVIEW;
+      APPROVALS = res.approvals || (res.overview ? [] : APPROVALS);
+      ROUTE_TODAY = res.route_today || ROUTE_TODAY;
       USAGE = res.usage || USAGE;
       if (SCOPE && !OVERVIEW.some(x => x.key === SCOPE)) SCOPE = "";
       updateBadge({ running: res.running, running_tasks: (TURNS.length || (ACTIVE_TURN ? 1 : 0)) + TASKS.filter(t => t.status === "running").length });
@@ -1781,6 +1814,8 @@
       ACTIVE_TURN = res.active_turn || null;
       TURNS = res.active_turns || [];
       OVERVIEW = res.overview || OVERVIEW;
+      APPROVALS = res.approvals || (res.overview ? [] : APPROVALS);
+      ROUTE_TODAY = res.route_today || ROUTE_TODAY;
       USAGE = res.usage || USAGE;
       updateBadge({ running: res.running, running_tasks: (TURNS.length || (ACTIVE_TURN ? 1 : 0)) + TASKS.filter(t => t.status === "running").length });
       patchChat();
@@ -2144,6 +2179,17 @@
     try { localStorage.setItem("gw-side", SIDE_OPEN ? "1" : "0"); } catch (_) {}
     const side = $("#gw-side");
     if (side) side.classList.toggle("collapsed", !SIDE_OPEN);
+  };
+  window._gwApprove = async (id, allow) => {
+    try {
+      const res = await post("/api/gateway/approval", { id, allow });
+      toast(res.msg || (res.ok ? "已处理" : "操作失败"));
+      APPROVALS = APPROVALS.filter(a => a.id !== id);
+      _sideSig = "";
+      await pollMessages();
+    } catch (e) {
+      toast("操作失败：" + (e.message || e), 4200);
+    }
   };
   window._gwSessionAction = async (action, key) => {
     try {

@@ -1,6 +1,7 @@
 """GatewayService：独立可运行的钉钉 ↔ Claude Agent 双向网关核心服务。"""
 from __future__ import annotations
 
+import dataclasses
 import os
 import re
 import secrets
@@ -17,6 +18,7 @@ from . import media as gw_media
 from . import router
 from .assign import Assignment, ProjectAssigner, make_cli_ai_call
 from .executor import ClaudeExecutor, ExecutionResult, build_agent_prompt, build_task_prompt
+from .features import CLOSE_LOOP_HINT, FILE_HINT, FeaturesMixin
 from .projects import Project, ProjectRegistry
 from .store import GatewayStore
 from .transport import (
@@ -97,7 +99,7 @@ class _LiveSlot:
 _ROUTE_PENDING_TTL = 900.0
 
 
-class GatewayService:
+class GatewayService(FeaturesMixin):
     """编排轮询、过滤、路由、Claude 执行与回发。
 
     支持注入 inbound / outbound / executor / task_hook 以便单元测试或宿主扩展。
@@ -156,6 +158,11 @@ class GatewayService:
         )
         self._injected_route_ai = route_ai_call
         self.assigner = ProjectAssigner(self.registry, ai_call=self._make_route_ai_call(self._cfg))
+        self._features_init()
+
+    @staticmethod
+    def _new_tag() -> str:
+        return _new_tag()
 
     # ---------- 智能分配：AI 判定通道 ----------
     def _make_route_ai_call(self, cfg: dict[str, Any]) -> Callable[[str], str] | None:
@@ -267,9 +274,11 @@ class GatewayService:
         self._thread = threading.Thread(target=self._loop, name="dingtalk-claude-gateway", daemon=True)
         self._thread.start()
         self.store.append_history("start", group_id=cfg.get("group_id", ""), sender_mode=cfg["sender_mode"])
+        self._features_start()
         return True, "网关已启动"
 
     def stop(self) -> tuple[bool, str]:
+        self._stopping = True  # 退出时保留进行中任务的现场，下次启动自动续接
         self._stop_event.set()
         self._running = False
         self._reaper_stop.set()
@@ -313,8 +322,11 @@ class GatewayService:
         ref_info: dict[str, Any] | None = None,
         reply_to: str = "",
         scope: dict[str, Any] | None = None,
+        local_text: str = "",
     ) -> OutboundResult:
-        """主动推送消息到网关群，并始终写入本地聊天记录（即使未绑定钉钉群也能在聊天窗口正常对话）。"""
+        """主动推送消息到网关群，并始终写入本地聊天记录（即使未绑定钉钉群也能在聊天窗口正常对话）。
+
+        local_text：本地聊天记录里保存的完整正文（长回复在钉钉里只发摘要 + 文档链接时使用）。"""
         cfg = self.get_config()
         sc = scope or (ref_info if (ref_info and ref_info.get("project")) else None) or {}
         sc_kw = {"cwd": str(sc.get("cwd") or ""), "project": str(sc.get("project") or "")}
@@ -323,6 +335,11 @@ class GatewayService:
             body = f"**[#{tag}]** {body}"
         if tag and ref_info:
             self.store.bind_ref(tag.lower(), ref_info)
+        local_body = body
+        if local_text:
+            local_body = local_text.strip()
+            if tag and f"#{tag}" not in local_body:
+                local_body = f"**[#{tag}]** {local_body}"
 
         if not self._outbound_configured(cfg):
             self.store.append_message(
@@ -330,7 +347,7 @@ class GatewayService:
                 source="claude",
                 sender=cfg.get("bot_name") or "Claude",
                 title=title,
-                text=body,
+                text=local_body,
                 tag=tag,
                 synced=False,
                 sync_error="",
@@ -362,7 +379,7 @@ class GatewayService:
                 source="claude",
                 sender=cfg.get("bot_name") or "Claude",
                 title=title,
-                text=body,
+                text=local_body,
                 tag=tag,
                 msg_id=res.message_ids[0] if res.message_ids else "",
                 synced=True,
@@ -377,7 +394,7 @@ class GatewayService:
                 source="claude",
                 sender=cfg.get("bot_name") or "Claude",
                 title=title,
-                text=body,
+                text=local_body,
                 tag=tag,
                 synced=False,
                 sync_error=res.error[:200],
@@ -504,6 +521,8 @@ class GatewayService:
 
     def _close_slot(self, key: str) -> bool:
         """关闭某个项目的长驻会话进程（保留 store 里的 session_id，下次可续接）。"""
+        self._inflight_clear(key)
+        self._queues.pop(key, None)
         with self._live_lock:
             slot = self._slots.pop(key, None)
             if slot is None:
@@ -821,6 +840,16 @@ class GatewayService:
             self._continue_task(str(ref["id"]), text, msg, cfg)
             return
 
+        # 审批 / 需求闭环确认 / 插队 / 定时任务：就地处理，不进分诊
+        if self._handle_approval_reply(text, ref, msg, cfg):
+            return
+        if self._handle_closeloop_reply(text, ref, msg, cfg):
+            return
+        if self._handle_jump_queue(text, msg, cfg):
+            return
+        if self._handle_schedule_text(text, msg, cfg):
+            return
+
         if cfg.get("smart_routing", True) and self.registry.projects():
             self._enqueue_route(("msg", text, msg, cfg, ref))
             return
@@ -907,15 +936,27 @@ class GatewayService:
         try:
             with self._route_lock:
                 decision = self._decide_route(text, msg, cfg, ref)
-                if decision:
+                if decision and not decision.get("fanout"):
                     self._absorb_pending(decision)
         except Exception as ex:  # 路由异常不能吞掉用户消息：退回默认目录处理
             self.store.append_history("route_error", error=str(ex)[:200])
             decision = {"cwd": "", "project": None, "note": "", "text": text}
-        if decision:
-            self._launch_turn(decision, msg, cfg, text)
+        if not decision:
+            return
+        note = str(decision.get("note") or "")
+        if not decision.get("no_stat"):
+            self.store.bump_route_stat("auto", source=(note.split("：")[0].split("（")[0][:12] or "通用"))
+        if decision.get("fanout"):
+            self._launch_fanout(decision["fanout"], decision.get("text") or text, msg, cfg, note)
+            return
+        src = self.extract_source(decision.get("text") or text)
+        if src:
+            decision["meta"] = {**(decision.get("meta") or {}), "source": src}
+        self._launch_turn(decision, msg, cfg, text)
 
     def _launch_turn(self, decision: dict[str, Any], msg: GatewayMessage, cfg: dict[str, Any], text: str) -> None:
+        if self._maybe_queue(decision, msg, cfg, text):
+            return
         p = decision.get("project")
         if p is not None:
             self.store.tag_message(msg.message_id, p.path, p.name)
@@ -926,7 +967,7 @@ class GatewayService:
         threading.Thread(
             target=self._run_chat_turn,
             args=(decision.get("text") or text, msg, cfg, "", decision.get("cwd") or ""),
-            kwargs={"project": p, "route_note": decision.get("note") or ""},
+            kwargs={"project": p, "route_note": decision.get("note") or "", "meta": decision.get("meta") or None},
             name="gw-turn",
             daemon=True,
         ).start()
@@ -1005,6 +1046,7 @@ class GatewayService:
                 self.push("已切换项目", f"📌 已固定到 **{target.name}**（`{target.path}`）\n\n后续没点名项目的消息都交给它；点名别的项目仍会自动分过去。`/project off` 取消固定。", reply_to=reply_to)
                 return None
 
+        self.store.bump_route_stat("total")  # 只统计真正需要分诊的消息（不含回答追问 / 改派 / 切换）
         media_only = _is_media_only(text)
         extra_ids: list[str] = []
         if media_only and self._held_media is not None:
@@ -1070,6 +1112,11 @@ class GatewayService:
             t.start()
             return None
 
+        # 5.8) 一句话点名多个项目且要分别做：拆成子任务并行
+        fan = self._fanout_targets(text, self.assigner.rule_hits(text))
+        if fan:
+            return {"fanout": fan, "text": text, "note": "多项目拆分", "project": None, "cwd": ""}
+
         # 6) 智能判定
         sticky, sticky_age = self._sticky(cfg)
         a: Assignment = self.assigner.assign(
@@ -1089,6 +1136,14 @@ class GatewayService:
             reason=a.reason[:80],
             preview=text[:60],
         )
+        if len(a.projects) >= 2:
+            return {"fanout": a.projects, "text": text, "note": f"AI 判断：{a.reason}" if a.reason else "多项目拆分", "project": None, "cwd": ""}
+        d = self._route_from_assignment(a, text, msg, cfg, pending, reply_to, sticky, sticky_age)
+        if d is not None and a.kind:
+            d["kind"] = a.kind
+        return d
+
+    def _route_from_assignment(self, a, text, msg, cfg, pending, reply_to, sticky, sticky_age) -> dict[str, Any] | None:
         auto_th = float(cfg.get("route_auto_threshold") or 0.85)
         ask_th = float(cfg.get("route_ask_threshold") or 0.5)
         if a.general:
@@ -1132,6 +1187,7 @@ class GatewayService:
     def _merge_into_pending(
         self, pending: dict[str, Any], text: str, msg: GatewayMessage, options: list[Project], reply_to: str
     ) -> None:
+        self.store.bump_route_stat("merged")
         pending = dict(pending)
         pending["text"] = f"{pending.get('text') or ''}\n\n{text}".strip()
         pending["msg_ids"] = list(pending.get("msg_ids") or [pending.get("msg_id")]) + [msg.message_id]
@@ -1155,6 +1211,7 @@ class GatewayService:
         )
 
     def _ask_route(self, text: str, options: list[Project], a: Assignment, msg: GatewayMessage, reply_to: str) -> None:
+        self.store.bump_route_stat("asked")
         tag = _new_tag()
         nums = ["1️⃣", "2️⃣", "3️⃣", "4️⃣"]
         lines = ["这条要交给哪个项目处理？", "", f"> {gw_media.strip_media_hints(text).replace(chr(10), ' ')[:120]}", ""]
@@ -1206,6 +1263,7 @@ class GatewayService:
         d = self._dispatch_decision(chosen, original, "你选择的项目")
         d["orig_msg_id"] = pending.get("msg_id") or ""
         d["extra_msg_ids"] = list(pending.get("msg_ids") or [])
+        d["no_stat"] = True
         return d
 
     def _reassign(self, target: Project, ref: dict[str, Any] | None, cfg: dict[str, Any], reply_to: str) -> dict[str, Any] | None:
@@ -1238,8 +1296,9 @@ class GatewayService:
                 wp = self.registry.find_by_path(wrong_cwd)
                 stopped = f"（已停止 **{wp.name if wp else wrong_cwd}** 上正在进行的处理）"
         self.store.add_route_example(original, target.name)
+        self.store.bump_route_stat("reassigned")
         self.push("已改派", f"↪️ 已改派到 **{target.name}**{stopped}，并记住了这次纠正。", reply_to=reply_to)
-        return self._dispatch_decision(target, original, "你改派的项目")
+        return {**self._dispatch_decision(target, original, "你改派的项目"), "no_stat": True}
 
     def _quick_route(self, text: str, cfg: dict[str, Any]) -> Project | None:
         """给 /task 用：只在高置信度时返回项目，否则用默认目录。"""
@@ -1261,6 +1320,42 @@ class GatewayService:
 
     def _handle_command(self, cmd: router.ParsedCommand, msg: GatewayMessage, cfg: dict[str, Any]) -> None:
         reply_to = msg.message_id if cfg.get("sender_mode") == "dws_user" else ""
+        if cmd.name in ("approve", "deny"):
+            word = "允许" if cmd.name == "approve" else "拒绝"
+            ref_key = router.extract_ref_tag(msg.quoted_text)
+            ref = self.store.lookup_ref(ref_key) if ref_key else (self.store.lookup_ref(msg.quoted_message_id) if msg.quoted_message_id else None)
+            arg = cmd.arg.strip()
+            txt = f"全部{word}" if arg in ("all", "全部") else f"{word} {arg}".strip()
+            if not self._handle_approval_reply(txt, ref, msg, cfg):
+                self.push("没有待审批", "当前没有待你审批的操作。", reply_to=reply_to)
+            return
+        if cmd.name == "restart":
+            self._cmd_restart(cmd.arg, msg, cfg)
+            return
+        if cmd.name == "stats":
+            self._cmd_stats(msg, cfg)
+            return
+        if cmd.name == "schedule":
+            self._cmd_schedule(cmd.arg, msg, cfg)
+            return
+        if cmd.name == "digest":
+            self._cmd_digest(cmd.arg, msg, cfg)
+            return
+        if cmd.name == "resume":
+            self._cmd_resume(cmd.arg, msg, cfg)
+            return
+        if cmd.name == "queue":
+            q = self.queue_overview()
+            if not q:
+                self.push("排队情况", "没有排队中的需求。", reply_to=reply_to)
+            else:
+                lines = []
+                for k, n in q.items():
+                    p = self.registry.find_by_path(k)
+                    items = [str(x[3]).replace("\n", " ")[:40] for x in self._queues.get(k, [])]
+                    lines.append(f"**{p.name if p else os.path.basename(k)}**（{n} 条）\n" + "\n".join(f"- {t}" for t in items))
+                self.push("排队情况", "\n\n".join(lines) + "\n\n回「插队」把最后一条立即发给正在做的会话。", reply_to=reply_to)
+            return
         if cmd.name == "help":
             self.push("网关帮助", router.format_help(cfg), reply_to=reply_to)
             return
@@ -1554,13 +1649,32 @@ class GatewayService:
             self.store.set_session(res.session_id, key, model, turns=turns, project=project)
 
         label = f"【{project}】" if project else ""
-        if not res.ok:
-            self.push(f"{label}Claude 对话出错", f"{label}执行失败：{res.error}", reply_to=reply_to, scope={"cwd": key, "project": project})
-            return
-        tag, body = self._compose_reply(res, cfg, project=project, route_note=str(info.get("note") or ""))
+        meta = info.get("meta") or {}
+        try:
+            if not res.ok:
+                self.push(f"{label}Claude 对话出错", f"{label}执行失败：{res.error}", reply_to=reply_to, scope={"cwd": key, "project": project})
+            else:
+                self._push_live_reply(key, res, info, cfg, project, label, reply_to)
+                self._closeloop_after(info, res, project, key)
+            self._fanout_done(str(meta.get("fanout") or ""), key, bool(res.ok), res.text if res.ok else res.error)
+        finally:
+            if remaining == 0:
+                self._inflight_clear(key)
+                self._dequeue_next(key)
+
+    def _push_live_reply(self, key: str, res: ExecutionResult, info: dict[str, Any], cfg: dict[str, Any], project: str, label: str, reply_to: str) -> None:
+        full_text = self._extract_and_send_files(res.text or "", project)
+        title = str(info.get("prompt") or "").replace("\n", " ")[:24]
+        short_text, doc_url = self._maybe_doc_reply(full_text, project, title)
+        tag, body = self._compose_reply(dataclasses.replace(res, text=short_text), cfg, project=project, route_note=str(info.get("note") or ""))
+        local = ""
+        if doc_url:
+            _t, local = self._compose_reply(dataclasses.replace(res, text=full_text + f"\n\n📄 已存为钉钉文档：{doc_url}"), cfg, project=project, route_note=str(info.get("note") or ""))
+            local = local.replace(f"#{_t}", f"#{tag}")
         self.push(
             f"{label}Claude 回复",
             body,
+            local_text=local,
             tag=tag,
             ref_info={
                 "kind": "chat",
@@ -1590,6 +1704,8 @@ class GatewayService:
             self._slots.pop(key, None)
         if hb is not None:
             hb.set()
+        if self._queues.get(key):
+            self._dequeue_next(key)
         if had_flight and code not in (0, None):
             detail = f"：{stderr_tail[:240]}" if stderr_tail else ""
             label = f"【{project}】" if project else ""
@@ -1624,9 +1740,13 @@ class GatewayService:
         forced_cwd: str = "",
         project: Project | None = None,
         route_note: str = "",
+        meta: dict[str, Any] | None = None,
     ) -> None:
         reply_to = msg.message_id if cfg.get("sender_mode") == "dws_user" else ""
         cwd = forced_cwd or cfg.get("default_cwd") or os.getcwd()
+        meta = dict(meta or {})
+        if meta.get("source") and "[这是来自钉钉群的需求" not in text:
+            text = text + CLOSE_LOOP_HINT.format(src=f"来源消息 {meta['source']}")
         pname = project.name if project else ""
         model = cfg.get("default_model") or ""
         effort = cfg.get("default_effort") or ""
@@ -1696,6 +1816,7 @@ class GatewayService:
                             ),
                             on_activity=lambda st, _k=key: self._handle_live_activity(st, _k),
                             on_exit=lambda c, e, _k=key: self._handle_live_exit(_k, c, e),
+                            extra_args=self.approval_args(cfg),
                         )
                     except Exception as ex:
                         self.push("Claude 启动失败", f"无法启动{('【' + pname + '】') if pname else ''}长驻会话：{ex}", reply_to=reply_to)
@@ -1710,7 +1831,7 @@ class GatewayService:
                     slot.project = pname
                 was_busy = slot.in_flight > 0
                 sess = self.store.get_session(key)
-                prompt = text if (was_busy or is_slash or (sess and sess.get("session_id"))) else build_agent_prompt(text, cwd, project=pname)
+                prompt = text if (was_busy or is_slash or (sess and sess.get("session_id"))) else build_agent_prompt(text, cwd, project=pname) + FILE_HINT
                 if was_busy and not is_slash:
                     # 任务进行中追加的话：多半是纠正 / 补充当前任务，明确告诉会话并入正在做的事，而不是另起一件
                     prompt = f"[用户在你处理当前任务期间追加的消息：如果是纠正或补充，请并入正在进行的任务继续做；如果是新的独立需求，做完当前任务后再处理]\n{text}"
@@ -1727,7 +1848,9 @@ class GatewayService:
                 in_flight = slot.in_flight
                 slot.cfg = dict(cfg)
                 slot.last_used = time.time()
-                slot.pending.append({"reply_to": reply_to, "note": route_note, "prompt": text})
+                slot.pending.append({"reply_to": reply_to, "note": route_note, "prompt": text, "meta": meta})
+                if not is_slash:
+                    self._inflight_add(key, pname, text, reply_to, meta)
                 if not was_busy:
                     hb_ev = threading.Event()
                     slot.hb_stop = hb_ev
@@ -1854,6 +1977,7 @@ class GatewayService:
                     permission_mode=perm_mode,
                     timeout_sec=timeout_sec,
                     task_id="chat",
+                    extra_args=self.approval_args(cfg),
                 )
             finally:
                 done_ev.set()
@@ -1990,6 +2114,7 @@ class GatewayService:
                 permission_mode=cfg.get("permission_mode") or "acceptEdits",
                 timeout_sec=int(cfg.get("task_timeout_sec") or 1200),
                 task_id=tid,
+                extra_args=self.approval_args(cfg),
             )
             task = self.store.get_task(tid) or task
             if res.session_id:
@@ -2121,6 +2246,8 @@ class GatewayService:
                     "stage": sl.get("stage") or "",
                     "turns": int(ss.get("turns") or 0),
                     "session_id": str(ss.get("session_id") or "")[:8],
+                    "has_session": bool(ss.get("session_id")),
+                    "queued": len(self._queues.get(raw_cwd) or ()),
                     "updated_at": ss.get("updated_at") or "",
                     "msg_count": int(st.get("count") or 0),
                     "last_ts": st.get("last_ts") or ss.get("updated_at") or "",
@@ -2139,6 +2266,8 @@ class GatewayService:
         cwd = (cfg.get("default_cwd") or os.getcwd()) if key in ("", "__general__") else key
         p = None if key in ("", "__general__") else self.registry.find_by_path(cwd)
         name = p.name if p else "通用助手"
+        if action == "terminal":
+            return self.open_in_terminal(key)
         if action == "stop":
             ok = self._close_slot(cwd)
             if key in ("", "__general__"):

@@ -1,0 +1,369 @@
+"""网关进阶功能：审批、重启续接、需求闭环、多项目拆分、排队、统计、长回复、定时任务、终端接手、回传文件。"""
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+
+from gateway import GatewayService, approval  # noqa: E402
+from gateway import features as gf  # noqa: E402
+from gateway.executor import ExecutionResult  # noqa: E402
+from gateway.transport import GatewayMessage  # noqa: E402
+from test_gateway import FakeInbound, FakeOutbound, _make_projects, _MultiLiveExecutor  # noqa: E402
+
+
+def _wait(pred, timeout=4.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if pred():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def _msg(mid, text, quoted_text=""):
+    return GatewayMessage(mid, "cid_gw", "owner_1", "主人", text, 100.0, quoted_text=quoted_text)
+
+
+class _Base(unittest.TestCase):
+    def make(self, tmp, ai=None, cfg=None, projects=None):
+        src, paths = projects or _make_projects(tmp)
+        ex = _MultiLiveExecutor()
+        ob = FakeOutbound()
+        svc = GatewayService(
+            os.path.join(tmp, "gw"),
+            inbound=FakeInbound([]),
+            outbound=ob,
+            executor=ex,
+            owner_loader=lambda _b: {"user_id": "owner_1", "user_name": "主人"},
+            route_ai_call=ai,
+        )
+        base = {
+            "group_id": "cid_gw",
+            "sender_mode": "webhook",
+            "project_sources": [src],
+            "scan_sibling_repos": False,
+            "default_cwd": tmp,
+            "route_media_hold_sec": 0,
+        }
+        base.update(cfg or {})
+        svc.update_config(base)
+        return svc, ex, ob, paths
+
+    @staticmethod
+    def texts(ob):
+        return [o["markdown"] for o in ob.sent]
+
+
+class ApprovalTests(_Base):
+    def test_classify(self):
+        self.assertTrue(approval.classify("Bash", {"command": "git push origin main"}))
+        self.assertTrue(approval.classify("Bash", {"command": "gh release create v1.2"}))
+        self.assertTrue(approval.classify("mcp__gm-prod__apply_send_mail", {}))
+        self.assertTrue(approval.classify("mcp__jenkins__jenkins_trigger_build", {}))
+        self.assertEqual(approval.classify("Bash", {"command": "git status && git diff"}), "")
+        self.assertEqual(approval.classify("mcp__gm-prod__get_player_info", {}), "")
+        self.assertEqual(approval.classify("Read", {"file_path": "/x"}), "")
+        self.assertTrue(approval.classify("Bash", {"command": "make deploy-prod"}, ["deploy-prod"]))
+
+    def test_hook_allow_deny_and_timeout(self):
+        with tempfile.TemporaryDirectory() as d:
+            payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git push"}, "cwd": d})
+            # 普通命令：不输出
+            import io
+            import contextlib
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                approval.run_hook(d, 30, json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls"}}))
+            self.assertEqual(buf.getvalue(), "")
+
+            def decider(allow):
+                for _ in range(100):
+                    reqs = approval.list_requests(d)
+                    if reqs:
+                        approval.decide(d, reqs[0]["id"], allow)
+                        return
+                    time.sleep(0.02)
+
+            for allow, want in ((True, "allow"), (False, "deny")):
+                th = threading.Thread(target=decider, args=(allow,))
+                th.start()
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    approval.run_hook(d, 30, payload, poll=0.02)
+                th.join()
+                out = json.loads(buf.getvalue())["hookSpecificOutput"]
+                self.assertEqual(out["permissionDecision"], want)
+                self.assertEqual(approval.list_requests(d), [])  # 请求文件已清理
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                approval.run_hook(d, 0, payload, poll=0.02)  # 超时分支：最短等 1 秒后拒绝
+            self.assertIn("deny", buf.getvalue())
+
+    def test_settings_written_and_passed_to_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self.make(tmp)
+            args = svc.approval_args(svc.get_config())
+            self.assertEqual(args[0], "--settings")
+            js = json.load(open(args[1], encoding="utf-8"))
+            hook = js["hooks"]["PreToolUse"][0]
+            self.assertIn("approval.py", hook["hooks"][0]["command"])
+            self.assertGreater(hook["hooks"][0]["timeout"], 600)
+            svc.update_config({"approval_enabled": False})
+            self.assertEqual(svc.approval_args(svc.get_config()), [])
+            self.assertTrue(os.path.exists(os.path.join(svc.approval_dir(), "disabled")))
+
+    def test_dingtalk_approve_flow(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self.make(tmp)
+            d = svc.approval_dir()
+            os.makedirs(d, exist_ok=True)
+            approval._atomic_write(approval.req_path(d, "ap-aaaaaa"), {"id": "ap-aaaaaa", "ts": time.time(), "tool": "Bash", "detail": "git push", "reason": "推送代码到远端", "cwd": paths["MergeX11"]})
+            svc._scan_approvals()
+            self.assertTrue(any("需要你批准" in t and "MergeX11" in t for t in self.texts(ob)))
+            svc.handle_message(_msg("m1", "允许"), "允许")
+            dec = json.load(open(approval.dec_path(d, "ap-aaaaaa"), encoding="utf-8"))
+            self.assertTrue(dec["allow"])
+            self.assertTrue(any("已批准" in t for t in self.texts(ob)))
+            self.assertEqual(len(ex.sessions), 0)  # 审批回复不进分诊
+
+    def test_multiple_pending_requires_choice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self.make(tmp)
+            d = svc.approval_dir()
+            os.makedirs(d, exist_ok=True)
+            for rid in ("ap-000001", "ap-000002"):
+                approval._atomic_write(approval.req_path(d, rid), {"id": rid, "ts": time.time(), "tool": "Bash", "detail": "git push", "reason": "推送", "cwd": tmp})
+            svc._scan_approvals()
+            svc.handle_message(_msg("m1", "拒绝"), "拒绝")
+            self.assertTrue(any("现在有 2 条待批" in t for t in self.texts(ob)))
+            svc.handle_message(_msg("m2", "拒绝 ap-000002"), "拒绝 ap-000002")
+            self.assertFalse(json.load(open(approval.dec_path(d, "ap-000002"), encoding="utf-8"))["allow"])
+            svc.handle_message(_msg("m3", "全部允许"), "全部允许")
+            self.assertTrue(json.load(open(approval.dec_path(d, "ap-000001"), encoding="utf-8"))["allow"])
+
+
+class ResumeAndQueueTests(_Base):
+    def test_inflight_persisted_and_resumed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self.make(tmp)
+            svc.handle_message(_msg("m1", "x11 修一下引导"), "x11 修一下引导")
+            self.assertTrue(_wait(lambda: len(ex.sessions) == 1))
+            self.assertIn(paths["MergeX11"], svc.store.get_kv("inflight"))
+            svc.stop()  # 正常退出：保留现场
+            self.assertIn(paths["MergeX11"], svc.store.get_kv("inflight"))
+            # 模拟重启后的新实例
+            src = svc.get_config()["project_sources"][0]
+            svc2, ex2, ob2, _ = self.make(tmp, projects=(src, paths))
+            svc2._resume_inflight()
+            self.assertTrue(_wait(lambda: len(ex2.by_cwd(paths["MergeX11"])) == 1 and ex2.by_cwd(paths["MergeX11"])[0].sent))
+            sent = ex2.by_cwd(paths["MergeX11"])[0].sent[0]
+            self.assertIn("被中断", sent)
+            self.assertIn("修一下引导", sent)
+            self.assertTrue(any("已自动续接" in t for t in self.texts(ob2)))
+
+    def test_done_clears_inflight(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self.make(tmp)
+            svc.handle_message(_msg("m1", "x11 修一下引导"), "x11 修一下引导")
+            self.assertTrue(_wait(lambda: len(ex.sessions) == 1))
+            ex.sessions[0]._on_result(ExecutionResult(ok=True, text="修好了", session_id="s1"))
+            self.assertEqual(svc.store.get_kv("inflight"), {})
+
+    def test_new_request_queued_while_busy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ai = lambda _p: '{"project": "MergeX11", "confidence": 0.9, "reason": "另一张单子", "kind": "new", "projects": []}'
+            svc, ex, ob, paths = self.make(tmp, ai=ai)
+            svc.handle_message(_msg("m1", "x11 修一下引导"), "x11 修一下引导")
+            self.assertTrue(_wait(lambda: len(ex.sessions) == 1))
+            svc.handle_message(_msg("m2", "再看下商店价格表"), "再看下商店价格表")
+            self.assertTrue(_wait(lambda: any("已排队" in t for t in self.texts(ob))))
+            self.assertEqual(len(ex.sessions[0].sent), 1)  # 没有注入
+            self.assertEqual(svc.queue_overview(), {paths["MergeX11"]: 1})
+            ex.sessions[0]._on_result(ExecutionResult(ok=True, text="引导修好了", session_id="s1"))
+            self.assertTrue(_wait(lambda: len(ex.sessions[0].sent) == 2))
+            self.assertIn("商店价格表", ex.sessions[0].sent[1])
+
+    def test_jump_queue(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ai = lambda _p: '{"project": "MergeX11", "confidence": 0.9, "reason": "x", "kind": "new"}'
+            svc, ex, ob, paths = self.make(tmp, ai=ai)
+            svc.handle_message(_msg("m1", "x11 修一下引导"), "x11 修一下引导")
+            self.assertTrue(_wait(lambda: len(ex.sessions) == 1))
+            svc.handle_message(_msg("m2", "顺带看下价格表"), "顺带看下价格表")
+            self.assertTrue(_wait(lambda: svc.queue_overview()))
+            svc.handle_message(_msg("m3", "插队"), "插队")
+            self.assertTrue(_wait(lambda: len(ex.sessions[0].sent) == 2))
+            self.assertEqual(svc.queue_overview(), {})
+
+
+class CloseLoopTests(_Base):
+    def test_auto_reply_when_done(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self.make(tmp)
+            calls = []
+            svc.close_loop_cb = lambda mid, content: (calls.append((mid, content)) or (True, "delivered", "msg1"))
+            svc.dispatch_demand("x11 引导第二步卡住了", "msg_src_1")
+            self.assertTrue(_wait(lambda: len(ex.by_cwd(paths["MergeX11"])) == 1))
+            sess = ex.by_cwd(paths["MergeX11"])[0]
+            self.assertIn("网关会代你引用原消息", sess.sent[0])
+            sess._on_result(ExecutionResult(ok=True, text='修好了\n```json\n{"status": "done", "reply": "已修复引导卡住，main 分支 abc123，请拉最新验证"}\n```', session_id="s1"))
+            self.assertEqual(calls, [("msg_src_1", "已修复引导卡住，main 分支 abc123，请拉最新验证")])
+            self.assertTrue(any("已引用原消息回复" in t for t in self.texts(ob)))
+
+    def test_unclear_status_waits_for_confirm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self.make(tmp)
+            calls = []
+            svc.close_loop_cb = lambda mid, content: (calls.append((mid, content)) or (True, "delivered", ""))
+            svc.dispatch_demand("x11 引导第二步卡住了", "msg_src_2")
+            self.assertTrue(_wait(lambda: len(ex.sessions) == 1))
+            ex.sessions[0]._on_result(ExecutionResult(ok=True, text="看了一下，需要策划确认口径", session_id="s1"))
+            self.assertEqual(calls, [])
+            self.assertTrue(any("没有自动回复原群" in t for t in self.texts(ob)))
+            svc.handle_message(_msg("m9", "发闭环 已确认是配置问题，明天随版本修"), "发闭环 已确认是配置问题，明天随版本修")
+            self.assertEqual(calls, [("msg_src_2", "已确认是配置问题，明天随版本修")])
+
+
+class FanoutTests(_Base):
+    def test_split_and_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self.make(tmp)
+            svc.handle_message(_msg("m1", "x11 和 cooking3 都加上登录埋点"), "x11 和 cooking3 都加上登录埋点")
+            self.assertTrue(_wait(lambda: len(ex.sessions) == 2))
+            self.assertTrue(any("已拆成子任务并行" in t for t in self.texts(ob)))
+            x11 = ex.by_cwd(paths["MergeX11"])[0]
+            c3 = ex.by_cwd(paths["MergeCooking3"])[0]
+            self.assertIn("只处理本项目", x11.sent[0])
+            x11._on_result(ExecutionResult(ok=True, text="x11 埋点已加", session_id="a"))
+            self.assertFalse(any("多项目任务全部结束" in t for t in self.texts(ob)))
+            c3._on_result(ExecutionResult(ok=True, text="c3 埋点已加", session_id="b"))
+            summary = [t for t in self.texts(ob) if "多项目任务全部结束" in t]
+            self.assertEqual(len(summary), 1)
+            self.assertIn("MergeX11", summary[0])
+            self.assertIn("MergeCooking3", summary[0])
+
+    def test_sync_to_targets_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self.make(tmp)
+            t = "把 x11 的签到改动同步到 cooking3 和 foodflow"
+            svc.handle_message(_msg("m1", t), t)
+            self.assertTrue(_wait(lambda: len(ex.sessions) == 2))
+            self.assertEqual({s.cwd for s in ex.sessions}, {paths["MergeCooking3"], paths["FoodFlow1"]})
+
+
+class StatsDocScheduleTests(_Base):
+    def test_stats(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self.make(tmp)
+            svc.handle_message(_msg("m1", "x11 修闪退"), "x11 修闪退")
+            self.assertTrue(_wait(lambda: len(ex.sessions) == 1))
+            svc.handle_message(_msg("m2", "改派 cooking3"), "改派 cooking3")
+            self.assertTrue(_wait(lambda: svc.route_stats()["sum"]["reassigned"] == 1))
+            s = svc.route_stats()
+            self.assertEqual(s["sum"]["total"], 1)
+            self.assertEqual(s["reassign_rate"], 100.0)
+            svc.handle_message(_msg("m3", "/stats"), "/stats")
+            self.assertTrue(any("分诊统计" in t for t in self.texts(ob)))
+
+    def test_long_reply_goes_to_doc(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self.make(tmp, cfg={"long_reply_chars": 500})
+            made = []
+            svc.doc_creator = lambda name, content: (made.append((name, content)) or "https://alidocs.example/doc1")
+            svc.handle_message(_msg("m1", "x11 写个方案"), "x11 写个方案")
+            self.assertTrue(_wait(lambda: len(ex.sessions) == 1))
+            long_text = "结论：可以做。\n\n" + "细节。" * 400
+            ex.sessions[0]._on_result(ExecutionResult(ok=True, text=long_text, session_id="s1"))
+            self.assertEqual(len(made), 1)
+            body = self.texts(ob)[-1]
+            self.assertIn("https://alidocs.example/doc1", body)
+            self.assertLess(len(body), 1500)
+            local = [m for m in svc.store.list_messages(20) if m.get("role") == "assistant"][-1]["text"]
+            self.assertGreater(len(local), 1000)  # 本地控制台保存完整内容
+
+    def test_schedule_parse_and_fire(self):
+        spec, body = gf.parse_schedule("每天 10 点 x11 看下昨晚 Jenkins 构建")
+        self.assertEqual((spec["kind"], spec["h"], spec["m"]), ("daily", 10, 0))
+        self.assertEqual(body, "x11 看下昨晚 Jenkins 构建")
+        spec2, _ = gf.parse_schedule("每周五下午 3:30 发周报")
+        self.assertEqual((spec2["kind"], spec2["wd"], spec2["h"], spec2["m"]), ("weekly", 4, 15, 30))
+        self.assertIsNone(gf.parse_schedule("帮我看下每天的数据"))
+        nxt = gf.next_run_ts({"kind": "daily", "h": 10, "m": 0}, time.mktime((2026, 12, 26, 11, 0, 0, 0, 0, -1)))
+        self.assertEqual(time.localtime(nxt)[:5], (2026, 12, 27, 10, 0))
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self.make(tmp)
+            svc.handle_message(_msg("m1", "每天 10 点 x11 看下昨晚 Jenkins 构建"), "每天 10 点 x11 看下昨晚 Jenkins 构建")
+            items = svc.store.get_kv("schedules")
+            self.assertEqual(len(items), 1)
+            self.assertEqual(len(ex.sessions), 0)  # 创建定时任务本身不派活
+            items[0]["next_ts"] = time.time() - 1
+            svc.store.set_kv("schedules", items)
+            svc._run_due_schedules()
+            self.assertTrue(_wait(lambda: len(ex.by_cwd(paths["MergeX11"])) == 1))
+            self.assertGreater(svc.store.get_kv("schedules")[0]["next_ts"], time.time())
+
+    def test_digest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self.make(tmp)
+            svc.store.append_message(role="user", source="dingtalk", sender="主人", text="x11 修闪退", msg_id="m1")
+            svc.handle_message(_msg("m1", "x11 修闪退"), "x11 修闪退")
+            self.assertTrue(_wait(lambda: len(ex.sessions) == 1))
+            d = svc.build_digest()
+            self.assertIn("MergeX11", d)
+            self.assertIn("进行中", d)
+            svc.handle_message(_msg("m2", "/digest on 9:30"), "/digest on 9:30")
+            self.assertEqual(svc.store.get_kv("schedules")[0]["kind"], "digest")
+
+
+class TerminalAndFileTests(_Base):
+    def test_resume_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self.make(tmp)
+            self.assertEqual(svc.resume_command(paths["MergeX11"])[0], "")
+            svc.store.set_session("sess-123", paths["MergeX11"], "opus", project="MergeX11")
+            cmd, _cwd = svc.resume_command(paths["MergeX11"])
+            self.assertIn("--resume sess-123", cmd)
+            svc.handle_message(_msg("m1", "/resume x11"), "/resume x11")
+            self.assertTrue(any("--resume sess-123" in t for t in self.texts(ob)))
+            ov = [x for x in svc.sessions_overview() if x["key"] == paths["MergeX11"]][0]
+            self.assertTrue(ov["has_session"])
+
+    def test_files_in_reply_are_sent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self.make(tmp)
+            img = os.path.join(tmp, "shot.png")
+            open(img, "wb").write(b"png")
+            sent = []
+            svc.file_sender = lambda p, proj: (sent.append(p) or (True, ""))
+            svc.handle_message(_msg("m1", "x11 截个图"), "x11 截个图")
+            self.assertTrue(_wait(lambda: len(ex.sessions) == 1))
+            self.assertIn("[发送文件]", ex.sessions[0].sent[0])  # 首条提示里告诉 Claude 怎么发文件
+            ex.sessions[0]._on_result(ExecutionResult(ok=True, text=f"截好了\n[发送文件]({img})\n![x](/nope/missing.png)", session_id="s1"))
+            self.assertEqual(sent, [img])
+            body = self.texts(ob)[-1]
+            self.assertIn("已发到群：`shot.png`", body)
+
+
+class ChildEnvTests(unittest.TestCase):
+    def test_host_markers_not_passed_to_claude(self):
+        from unittest import mock
+        from gateway import compat
+
+        with mock.patch.dict(os.environ, {"CSM_AUTOSTART_CHILD": "1", "CSM_ASSISTANT_DATA": "/real", "CSM_ASSISTANT_PORT": "8787", "KEEP_ME": "1"}):
+            env = compat.clean_child_env()
+        self.assertNotIn("CSM_AUTOSTART_CHILD", env)
+        self.assertNotIn("CSM_ASSISTANT_DATA", env)
+        self.assertNotIn("CSM_ASSISTANT_PORT", env)
+        self.assertEqual(env.get("KEEP_ME"), "1")
+
+
+if __name__ == "__main__":
+    unittest.main()

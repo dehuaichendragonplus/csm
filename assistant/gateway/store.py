@@ -1,6 +1,7 @@
 """持久化状态与审计日志（state.json + history.jsonl）。"""
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -90,6 +91,12 @@ def _default_state() -> dict[str, Any]:
         "usage_session": _empty_bucket(),
         "usage_daily": {},        # YYYY-MM-DD -> bucket
         "usage_by_model": {},     # model -> bucket
+        "inflight": {},           # cwd -> {"project", "prompts": [..], "reply_to", "ts"}（重启后自动续接）
+        "route_stats": {},        # YYYY-MM-DD -> {"total", "auto", "asked", "reassigned", "merged", "by_source": {..}}
+        "schedules": [],          # [{"id", "spec", "text", "project", "next_ts", "last_ts", "enabled"}]
+        "restart_pending": None,  # {"ts", "reply_to"} /restart 发起后，重启完成时回报
+        "closeloop": {},          # tag -> {"source", "reply", "project", "ts"} 待确认的需求闭环回复
+        "fanout": {},             # gid -> {"text", "items": {cwd: {"project", "status", "summary"}}, "ts"}
     }
 
 
@@ -312,6 +319,41 @@ class GatewayStore:
     def route_examples(self) -> list[dict[str, Any]]:
         with self._lock:
             return [dict(x) for x in (self._state.get("route_examples") or [])]
+
+    # ---------- 通用键值（新功能的持久化状态） ----------
+    def get_kv(self, key: str, default: Any = None) -> Any:
+        with self._lock:
+            v = self._state.get(key, default)
+            return copy.deepcopy(v)
+
+    def set_kv(self, key: str, value: Any) -> None:
+        with self._lock:
+            self._state[key] = copy.deepcopy(value)
+            self._save_unlocked()
+
+    def update_kv(self, key: str, fn, default: Any = None) -> Any:
+        """原子读改写：fn(旧值副本) -> 新值。"""
+        with self._lock:
+            cur = copy.deepcopy(self._state.get(key, default))
+            new = fn(cur)
+            self._state[key] = new
+            self._save_unlocked()
+            return copy.deepcopy(new)
+
+    def bump_route_stat(self, field: str, source: str = "") -> None:
+        day = datetime.now().strftime("%Y-%m-%d")
+
+        def _f(st):
+            st = st if isinstance(st, dict) else {}
+            d = st.setdefault(day, {"total": 0, "auto": 0, "asked": 0, "reassigned": 0, "merged": 0, "by_source": {}})
+            d[field] = int(d.get(field) or 0) + 1
+            if source:
+                d["by_source"][source] = int(d["by_source"].get(source) or 0) + 1
+            for k in sorted(st)[:-30]:  # 只留 30 天
+                st.pop(k, None)
+            return st
+
+        self.update_kv("route_stats", _f, {})
 
     def get_pinned(self) -> str:
         with self._lock:

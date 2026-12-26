@@ -1248,6 +1248,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, json.dumps(gateway_bridge.status(), ensure_ascii=False))
         if path_only == "/api/gateway/groups":
             return self.send(200, json.dumps(gateway_bridge.groups(), ensure_ascii=False))
+        if path_only == "/api/gateway/stats":
+            return self.send(200, json.dumps(gateway_bridge.stats(), ensure_ascii=False))
         if path_only == "/api/gateway/messages":
             qs = urllib.parse.parse_qs(parsed_req.query)
             try:
@@ -1648,6 +1650,11 @@ class Handler(BaseHTTPRequestHandler):
                 str(b.get("data_base64") or ""),
                 filename=str(b.get("filename") or ""),
             ), ensure_ascii=False))
+        if path_only == "/api/gateway/demand":
+            return self.send(200, json.dumps(gateway_demand((body or {}).get("ids") or []), ensure_ascii=False))
+        if path_only == "/api/gateway/approval":
+            b = body or {}
+            return self.send(200, json.dumps(gateway_bridge.decide_approval(str(b.get("id") or ""), bool(b.get("allow"))), ensure_ascii=False))
         if path_only == "/api/gateway/clear-messages":
             return self.send(200, json.dumps(gateway_bridge.clear_messages(), ensure_ascii=False))
         if path_only == "/api/gm/oauth/start":
@@ -2545,6 +2552,38 @@ def chat_text(e):
     return transcript_text(msgs)
 
 
+def gateway_close_loop(mid, content):
+    """网关需求闭环：引用原消息 @ 提需求的人（复用 reply_api 的去重、回执与「已处理」标记）"""
+    items = reply_items([mid])
+    if not items:
+        return False, "failed", "找不到这条需求的原消息"
+    me = [n for n in (refine._me or [me_name()]) if n]
+    info = reply.prepare(items, me)
+    ok, res = reply_api("send", {"ids": [mid], "content": content, "at": info.get("at") or [],
+                                 "target": info.get("target") or mid, "direct": bool(info.get("direct"))})
+    status = res.get("status") or ("delivered" if ok else "failed")
+    if res.get("dup"):
+        return False, "failed", res.get("msg") or "已经回复过"
+    return ok, status, res.get("detail") or res.get("msg") or ""
+
+
+def gateway_demand(ids):
+    """控制台「交给网关」：把需求原文（含来源群、提出人）交给网关智能分诊处理，做完自动闭环"""
+    items = reply_items(ids or [])
+    if not items:
+        return {"ok": False, "msg": "找不到这条需求"}
+    lead = items[0]
+    lines = []
+    for it in items:
+        lines.append(f"[{(it.get('when') or '')[5:16]}] {it.get('sender') or ''}：{(it.get('clean_content') or it.get('content') or '').strip()[:1500]}")
+    ai = lead.get("ai") or {}
+    a = {**ai, **(ai.get("merged") or {})}
+    head = f"钉钉群「{lead.get('chat') or lead.get('conversation_title') or ''}」的需求" + (f"（项目：{lead.get('project')}）" if lead.get("project") else "")
+    summary = f"\nAI 研判：{a.get('title')}" if a.get("title") else ""
+    text = f"{head}{summary}\n\n" + "\n".join(lines)
+    return gateway_bridge.demand(text, lead["message_id"])
+
+
 def reply_api(action, body):
     """需求闭环：处理完后回原群引用原消息 @ 提需求的人"""
     items = reply_items(body.get("ids") or [])
@@ -2957,6 +2996,7 @@ def main():
                    ledger=autorun.ledger, add_reminder=extras.add_reminder)
     gm_review.init(projects_fn=lambda: list(CFG.get("projects") or []), notify_fn=agent.notify)
     threading.Thread(target=gm_review.loop, daemon=True).start()
+    gateway_bridge.set_close_loop(gateway_close_loop)
     gateway_bridge.start_if_enabled()
     try:
         autostart.ensure_host_key(DATA_DIR)

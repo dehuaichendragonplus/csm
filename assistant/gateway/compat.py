@@ -132,12 +132,17 @@ def build_utf8_env(extra: dict[str, str] | None = None, base: dict[str, str] | N
     return env
 
 
+# CSM 后台自身的运行标记：传给 Claude 会话后，会话里跑的测试 / 脚本会把真实后台当成目标
+# （2026-12-26 实际发生过：会话里跑 autostart 测试把正在运行的后台服务停掉了）
+HOST_ENV_KEYS = {"CSM_AUTOSTART_CHILD", "CSM_ASSISTANT_DATA", "CSM_ASSISTANT_PORT", "DINGTALK_GATEWAY_DATA"}
+
+
 def clean_child_env() -> dict[str, str]:
-    """剥离父 Claude 会话变量与已知敏感凭证，防止嵌套或密钥泄漏。"""
+    """剥离父 Claude 会话变量、CSM 后台运行标记与已知敏感凭证，防止嵌套、误伤真实后台或密钥泄漏。"""
     return {
         k: v
         for k, v in os.environ.items()
-        if not (k.startswith("CLAUDE") or k in ("AI_AGENT", "__CFBundleIdentifier") or k in SECRET_ENV_KEYS)
+        if not (k.startswith("CLAUDE") or k in ("AI_AGENT", "__CFBundleIdentifier") or k in SECRET_ENV_KEYS or k in HOST_ENV_KEYS)
     }
 
 

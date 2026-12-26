@@ -11,6 +11,11 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 
 import platform_compat
 
+# 测试绝不能碰真实后台：从 CSM 后台 / 网关会话里跑测试时会继承这些运行标记
+for _k in ("CSM_AUTOSTART_CHILD", "CSM_ASSISTANT_DATA", "CSM_ASSISTANT_PORT", "DINGTALK_GATEWAY_DATA"):
+    os.environ.pop(_k, None)
+
+
 
 class TestPlatformCompat(unittest.TestCase):
     def test_find_executable_respects_windows_pathext(self):

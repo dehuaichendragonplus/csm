@@ -35,6 +35,20 @@ COMMAND_ALIASES = {
     "ps": "projects",
     "to": "to",
     "mv": "to",
+    "approve": "approve",
+    "allow": "approve",
+    "deny": "deny",
+    "reject": "deny",
+    "restart": "restart",
+    "stats": "stats",
+    "schedule": "schedule",
+    "cron": "schedule",
+    "every": "schedule",
+    "digest": "digest",
+    "queue": "queue",
+    "q": "queue",
+    "resume": "resume",
+    "term": "resume",
 }
 
 # 自然语言的切换 / 改派（仅整句匹配，避免误伤正常需求）
@@ -120,6 +134,9 @@ def format_help(cfg: dict[str, Any]) -> str:
             "- `/projects`：查看可分配项目与各项目会话状态\n"
             "- `/to <项目>`（或引用后说「改派 cooking3」）：把派错的消息改派到别的项目，网关会记住这次纠正\n"
             "- `/stop <项目>`：只停某个项目；`/new <项目>`：只重开某个项目的会话\n"
+            "- 一句话点名多个项目要分别做（如「x11 和 cooking3 都加上埋点」）：自动拆成子任务并行，最后汇总\n"
+            "- 项目正在忙时：纠正 / 补充实时并入当前任务；新需求自动排队（`/queue` 查看，回「插队」立即发）\n"
+            "- `/stats`：分诊统计（追问率、改派率）\n"
         )
     return (
         "### Claude 网关说明\n\n"
@@ -132,6 +149,12 @@ def format_help(cfg: dict[str, Any]) -> str:
         "- `/cwd [目录]`：查看或切换工作目录\n"
         "- `/status`：查看当前状态、模型、思考度与目录\n"
         "- `/stop`：中止当前正在执行的任务\n"
+        "- 高风险操作（推送、发版、Jenkins / GM 正式服写操作…）会先发审批，回「允许 / 拒绝」；`全部允许` 一次放行\n"
+        "- `/restart`：build 并重启 CSM（`/restart nobuild` 只重启），进行中的任务重启后自动续接\n"
+        "- 定时任务：直接说「每天 10 点 x11 看下昨晚 Jenkins 构建」；`/schedule` 查看 / 删除；`/digest on 9:30` 每日简报，`/digest` 立即看\n"
+        "- `/resume <项目>`：给出在电脑终端接着同一会话聊的命令\n"
+        "- 回复太长时钉钉里只发结论，完整内容存成钉钉文档；Claude 可以把截图 / 文件直接发到群\n"
+        "- 带 `[来源消息 xxx]` 的需求（控制台「交给网关」）做完会自动引用原消息回复提需求的人\n"
         "- **其他任意 `/命令`**（如 `/compact`、`/init`、`/review`、自定义 Skill/Command）：会**原样透传给 Claude CLI 执行**"
         f"{pf_hint}\n{smart}"
     )

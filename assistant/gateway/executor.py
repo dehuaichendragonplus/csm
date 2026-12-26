@@ -161,6 +161,7 @@ class ClaudeExecutor:
         permission_mode: str = "acceptEdits",
         timeout_sec: int = 300,
         task_id: str = "",
+        extra_args: list[str] | None = None,
     ) -> ExecutionResult:
         ok, exe_or_err = self.available()
         if not ok:
@@ -194,6 +195,8 @@ class ClaudeExecutor:
                 ]
         else:
             cmd += ["--allowedTools", *READONLY_TOOLS, "--disallowedTools", *DENY_EDIT_TOOLS]
+        if extra_args:
+            cmd += list(extra_args)
 
         started = time.monotonic()
         with self._lock:
@@ -295,6 +298,7 @@ class ClaudeExecutor:
         on_session=None,
         on_activity=None,
         on_exit=None,
+        extra_args: list[str] | None = None,
     ) -> "PersistentClaudeSession":
         ok, exe_or_err = self.available()
         if not ok:
@@ -311,6 +315,7 @@ class ClaudeExecutor:
             on_session=on_session,
             on_activity=on_activity,
             on_exit=on_exit,
+            extra_args=extra_args,
         )
 
 
@@ -382,6 +387,7 @@ class PersistentClaudeSession:
         on_session=None,
         on_activity=None,
         on_exit=None,
+        extra_args: list[str] | None = None,
     ):
         self.cwd = cwd if cwd and os.path.isdir(cwd) else os.getcwd()
         self.session_id = (session_id or "").strip()
@@ -418,6 +424,8 @@ class PersistentClaudeSession:
             tool_mode=self.tool_mode,
             permission_mode=self.permission_mode,
         )
+        if extra_args:
+            cmd += list(extra_args)
 
         self._proc = subprocess.Popen(
             compat.wrap_cmd(cmd),

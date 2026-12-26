@@ -1785,6 +1785,7 @@ function reqActs(g, reqTask, inModal = false) {
     liveDone && item("", `openApprove("${esc(live.id)}")`, "查看结果", "", false),
     runBusy && `<button class="btn sm" disabled title="${esc(run.started || '')} 开始">查证中…</button>`,
     !liveDone && !runBusy && handled,
+    !["reply", "promise"].includes(mode) && item("", `gwDemand(${I})`, "交给网关", "交给钉钉 AI 网关：自动分到项目会话处理，做完自动引用原消息回复提需求的人；进度在 AI 网关里看", false),
     !["reply", "promise"].includes(mode) && item("", `handleReq(${I})`, "桌面处理", "在桌面版 Claude 里新建会话，预填这条需求的上下文，自己动手处理；发送后这里会显示进度"),
     item("", `openHandlePick("${esc(root)}",${I},"${esc(l.message_id)}","${mode}",${!!l.handle_set},${canDev})`, "换种方式处理…", "选一种方式直接开始；选的会作为先例，下次同类消息照此判断", false),
     item("subtle-danger", `overrideReq("${esc(l.message_id)}",false)`, isAsk || !isMine ? "不是我的" : "不是需求", "移到已否决")]
@@ -2614,6 +2615,11 @@ const HANDLE_ACT = { dev: "交给 AI", verify: "查证", reply: "回复", promis
 // 按处理方式开始第一步：查证只读，回复和承诺都先打开窗口由我核对，只有「交给 AI」会直接派活
 function runHandle(mode, ids, leadId) {
   return mode === "verify" ? startVerify(ids) : mode === "reply" ? openReply(ids) : mode === "promise" ? promiseFromReq(leadId, ids) : startReq(ids);
+}
+async function gwDemand(ids) {
+  const r = await post("/api/gateway/demand", { ids });
+  toast(r.msg || (r.ok ? "已交给网关" : "交给网关失败"), r.ok ? 3200 : 6000);
+  if (r.ok) closeModal();
 }
 async function startVerify(ids) {
   toast("正在开始查证…", 8000);
