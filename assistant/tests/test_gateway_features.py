@@ -81,7 +81,7 @@ class ApprovalTests(_Base):
         self.assertTrue(approval.classify("Bash", {"command": "make deploy-prod"}, ["deploy-prod"]))
 
     def test_hook_allow_deny_and_timeout(self):
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
             payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git push --force"}, "cwd": d})
             # 普通命令：不输出
             import io
@@ -132,7 +132,7 @@ class ApprovalTests(_Base):
         self.assertEqual(len(ids), len(set(ids)))
 
     def test_config_rules_reach_hook(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self.make(tmp)
             pub = svc.update_config({"approval_mode": "critical", "approval_rules": {"git_push": True}})
             self.assertIn("approval_catalog", pub)
@@ -146,7 +146,7 @@ class ApprovalTests(_Base):
             self.assertFalse(svc.get_config()["approval_enabled"])
 
     def test_approval_from_subdir_joins_project_session(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self.make(tmp)
             sub = os.path.join(paths["MergeX11"], "Assets", "Scripts")
             os.makedirs(sub, exist_ok=True)
@@ -164,7 +164,7 @@ class ApprovalTests(_Base):
             self.assertTrue(any("旧消息" in m["text"] for m in msgs))
 
     def test_settings_written_and_passed_to_session(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self.make(tmp)
             args = svc.approval_args(svc.get_config())
             self.assertEqual(args[0], "--settings")
@@ -177,7 +177,7 @@ class ApprovalTests(_Base):
             self.assertTrue(os.path.exists(os.path.join(svc.approval_dir(), "disabled")))
 
     def test_dingtalk_approve_flow(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self.make(tmp)
             d = svc.approval_dir()
             os.makedirs(d, exist_ok=True)
@@ -191,7 +191,7 @@ class ApprovalTests(_Base):
             self.assertEqual(len(ex.sessions), 0)  # 审批回复不进分诊
 
     def test_multiple_pending_requires_choice(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self.make(tmp)
             d = svc.approval_dir()
             os.makedirs(d, exist_ok=True)
@@ -208,7 +208,7 @@ class ApprovalTests(_Base):
 
     def test_approval_message_has_buttons(self):
         import urllib.parse as up
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self.make(tmp)
             d = svc.approval_dir()
             os.makedirs(d, exist_ok=True)
@@ -225,7 +225,7 @@ class ApprovalTests(_Base):
 
 class ResumeAndQueueTests(_Base):
     def test_inflight_persisted_and_resumed(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self.make(tmp)
             svc.handle_message(_msg("m1", "x11 修一下引导"), "x11 修一下引导")
             self.assertTrue(_wait(lambda: len(ex.sessions) == 1))
@@ -243,7 +243,7 @@ class ResumeAndQueueTests(_Base):
             self.assertTrue(any("已自动续接" in t for t in self.texts(ob2)))
 
     def test_done_clears_inflight(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self.make(tmp)
             svc.handle_message(_msg("m1", "x11 修一下引导"), "x11 修一下引导")
             self.assertTrue(_wait(lambda: len(ex.sessions) == 1))
@@ -251,7 +251,7 @@ class ResumeAndQueueTests(_Base):
             self.assertEqual(svc.store.get_kv("inflight"), {})
 
     def test_new_request_queued_while_busy(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             ai = lambda _p: '{"project": "MergeX11", "confidence": 0.9, "reason": "另一张单子", "kind": "new", "projects": []}'
             svc, ex, ob, paths = self.make(tmp, ai=ai)
             svc.handle_message(_msg("m1", "x11 修一下引导"), "x11 修一下引导")
@@ -265,7 +265,7 @@ class ResumeAndQueueTests(_Base):
             self.assertIn("商店价格表", ex.sessions[0].sent[1])
 
     def test_jump_queue(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             ai = lambda _p: '{"project": "MergeX11", "confidence": 0.9, "reason": "x", "kind": "new"}'
             svc, ex, ob, paths = self.make(tmp, ai=ai)
             svc.handle_message(_msg("m1", "x11 修一下引导"), "x11 修一下引导")
@@ -279,7 +279,7 @@ class ResumeAndQueueTests(_Base):
 
 class CloseLoopTests(_Base):
     def test_auto_reply_when_done(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self.make(tmp)
             calls = []
             svc.close_loop_cb = lambda mid, content: (calls.append((mid, content)) or (True, "delivered", "msg1"))
@@ -292,7 +292,7 @@ class CloseLoopTests(_Base):
             self.assertTrue(any("已引用原消息回复" in t for t in self.texts(ob)))
 
     def test_unclear_status_waits_for_confirm(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self.make(tmp)
             calls = []
             svc.close_loop_cb = lambda mid, content: (calls.append((mid, content)) or (True, "delivered", ""))
@@ -307,7 +307,7 @@ class CloseLoopTests(_Base):
 
 class FanoutTests(_Base):
     def test_split_and_summary(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self.make(tmp)
             svc.handle_message(_msg("m1", "x11 和 cooking3 都加上登录埋点"), "x11 和 cooking3 都加上登录埋点")
             self.assertTrue(_wait(lambda: len(ex.sessions) == 2))
@@ -324,7 +324,7 @@ class FanoutTests(_Base):
             self.assertIn("MergeCooking3", summary[0])
 
     def test_sync_to_targets_only(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self.make(tmp)
             t = "把 x11 的签到改动同步到 cooking3 和 foodflow"
             svc.handle_message(_msg("m1", t), t)
@@ -334,7 +334,7 @@ class FanoutTests(_Base):
 
 class StatsDocScheduleTests(_Base):
     def test_stats(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self.make(tmp)
             svc.handle_message(_msg("m1", "x11 修闪退"), "x11 修闪退")
             self.assertTrue(_wait(lambda: len(ex.sessions) == 1))
@@ -347,7 +347,7 @@ class StatsDocScheduleTests(_Base):
             self.assertTrue(any("分诊统计" in t for t in self.texts(ob)))
 
     def test_long_reply_goes_to_doc(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self.make(tmp, cfg={"long_reply_chars": 500})
             made = []
             svc.doc_creator = lambda name, content: (made.append((name, content)) or "https://alidocs.example/doc1")
@@ -371,7 +371,7 @@ class StatsDocScheduleTests(_Base):
         self.assertIsNone(gf.parse_schedule("帮我看下每天的数据"))
         nxt = gf.next_run_ts({"kind": "daily", "h": 10, "m": 0}, time.mktime((2026, 12, 26, 11, 0, 0, 0, 0, -1)))
         self.assertEqual(time.localtime(nxt)[:5], (2026, 12, 27, 10, 0))
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self.make(tmp)
             svc.handle_message(_msg("m1", "每天 10 点 x11 看下昨晚 Jenkins 构建"), "每天 10 点 x11 看下昨晚 Jenkins 构建")
             items = svc.store.get_kv("schedules")
@@ -384,7 +384,7 @@ class StatsDocScheduleTests(_Base):
             self.assertGreater(svc.store.get_kv("schedules")[0]["next_ts"], time.time())
 
     def test_digest(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self.make(tmp)
             svc.store.append_message(role="user", source="dingtalk", sender="主人", text="x11 修闪退", msg_id="m1")
             svc.handle_message(_msg("m1", "x11 修闪退"), "x11 修闪退")
@@ -398,7 +398,7 @@ class StatsDocScheduleTests(_Base):
 
 class TerminalAndFileTests(_Base):
     def test_resume_command(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self.make(tmp)
             self.assertEqual(svc.resume_command(paths["MergeX11"])[0], "")
             svc.store.set_session("sess-123", paths["MergeX11"], "opus", project="MergeX11")
@@ -410,7 +410,7 @@ class TerminalAndFileTests(_Base):
             self.assertTrue(ov["has_session"])
 
     def test_files_in_reply_are_sent(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self.make(tmp)
             img = os.path.join(tmp, "shot.png")
             open(img, "wb").write(b"png")

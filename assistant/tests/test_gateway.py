@@ -304,7 +304,7 @@ class TransportAndRouterTests(unittest.TestCase):
         self.assertEqual(len(refs), 1)
         self.assertEqual(refs[0]["media_id"], "$orig_id")
         self.assertEqual(gw_media.strip_media_hints("看下 [图片消息](mediaId=$abc123)"), "看下 [图片]")
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             fp, _ = gw_media.resolve_cached_file(tmp, "../../etc/passwd")
             self.assertIsNone(fp)
             cdir = gw_media.cache_dir(tmp)
@@ -353,7 +353,7 @@ class GatewayServiceTests(unittest.TestCase):
         return pred()
 
     def test_first_poll_seeds_cursor_without_replaying_history(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             old_msg = GatewayMessage("m_old", "cid_gw", "owner_1", "主人", "历史消息", 100.0, "2026-12-26 10:00:00")
             new_msg = GatewayMessage("m_new", "cid_gw", "owner_1", "主人", "你好 Claude", 200.0, "2026-12-26 12:00:00")
             svc, ob, ex = self._make_service(tmp, [(True, [old_msg], ""), (True, [old_msg, new_msg], "")])
@@ -369,7 +369,7 @@ class GatewayServiceTests(unittest.TestCase):
             self.assertEqual(ex.calls[0]["tool_mode"], "edit")
 
     def test_filters_unauthorized_bot_and_own_sent_echo(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             echo_text = "这是助手刚发的回复"
             m_other = GatewayMessage("m1", "cid_gw", "stranger", "陌生人", "rm -rf", 201.0)
             m_bot = GatewayMessage("m2", "cid_gw", "bot", "ClaudeBot", "机器人的话", 202.0)
@@ -386,7 +386,7 @@ class GatewayServiceTests(unittest.TestCase):
             self.assertTrue(any(h.get("event") == "ignored_unauthorized" for h in hist))
 
     def test_task_lifecycle_and_followup_by_tag(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             ex = FakeExecutor(
                 [
                     ExecutionResult(
@@ -425,13 +425,13 @@ class GatewayServiceTests(unittest.TestCase):
             self.assertEqual(svc.store.get_task(tid)["status"], "done")
 
     def test_standalone_cli_init(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             rc = gw_main.main(["--data", tmp, "--init"])
             self.assertEqual(rc, 0)
             self.assertTrue(os.path.isfile(os.path.join(tmp, "config.json")))
 
     def test_token_usage_recording_and_summary(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             from gateway.executor import extract_tokens
 
             tok = extract_tokens(
@@ -504,7 +504,7 @@ class GatewayServiceTests(unittest.TestCase):
                 self.sessions.append(s)
                 return s
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             ex = StreamingFakeExecutor()
             svc, ob, _ = self._make_service(tmp, [(True, [], "")], executor=ex)
             m1 = GatewayMessage("m1", "cid_gw", "owner_1", "主人", "开始分析项目", 200.0)
@@ -526,7 +526,7 @@ class GatewayServiceTests(unittest.TestCase):
             self.assertTrue(any("已按补充优先看 backend" in item["markdown"] for item in ob.sent))
 
     def test_send_from_ui_works_without_group_and_persists_messages(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             ex = FakeExecutor([ExecutionResult(ok=True, text="本地回复 OK", session_id="s_ui")])
             svc = GatewayService(
                 tmp,
@@ -547,7 +547,7 @@ class GatewayServiceTests(unittest.TestCase):
             self.assertEqual(svc.store.list_messages(10), [])
 
     def test_clear_and_passthrough_claude_slash_command(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             ex = FakeExecutor([ExecutionResult(ok=True, text="上下文已压缩", session_id="s_cli")])
             svc, ob, _ = self._make_service(tmp, [(True, [], "")], executor=ex)
             m1 = GatewayMessage("m1", "cid_gw", "owner_1", "主人", "/compact", 200.0)
@@ -595,7 +595,7 @@ class GatewayServiceTests(unittest.TestCase):
         self.assertTrue(_summarize_tool_use("Bash", {"command": "python3   -m   unittest"}).startswith("Bash python3 -m unittest"))
         self.assertEqual(_summarize_tool_use("Grep", {"pattern": "tables_to_lists"}), "Grep tables_to_lists")
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, _, _ = self._make_service(tmp, [(True, [], "")])
             with svc._state_lock:
                 svc._active_turn = {"stage": "处理中", "steps": []}
@@ -609,7 +609,7 @@ class GatewayServiceTests(unittest.TestCase):
             self.assertEqual(turn["stage"], "Read file_7.py")
 
     def test_budget_warning_text_thresholds(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, _, _ = self._make_service(
                 tmp,
                 [(True, [], "")],
@@ -638,7 +638,7 @@ class GatewayServiceTests(unittest.TestCase):
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
         )
         data_url = "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             ok, name, err = gw_media.save_uploaded_image(tmp, data_base64=data_url, filename="shot.png")
             self.assertTrue(ok, err)
             self.assertTrue(name.endswith(".png"))
@@ -711,7 +711,7 @@ sys.stdin.readline()
     def test_progress_notes_in_active_turn(self):
         from gateway import service as gw_service
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc = GatewayService(tmp, executor=FakeExecutor(), owner_loader=lambda _b: {})
             slot = gw_service._LiveSlot(tmp, "P")
             slot.in_flight, slot.turn = 1, {"id": "chat", "started_ts": 1}
@@ -732,7 +732,7 @@ sys.stdin.readline()
     def test_result_reports_absorbed_count(self):
         from gateway.executor import PersistentClaudeSession
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             exe = os.path.join(tmp, "claude")
             with open(exe, "w", encoding="utf-8") as f:
                 f.write(self.FAKE)
@@ -861,7 +861,7 @@ class ProjectRegistryAndAssignerTests(unittest.TestCase):
         self.assertEqual(m, [r"D:\Work\MergeX11\Assets", "e:/repo/foo"])
         self.assertEqual([x.group(0) for x in gw_assign.ABS_PATH_RE.finditer("比例 3:4 时间 10:30")], [])
         # Windows 下路径大小写不敏感：模拟 normcase 小写化
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             src, paths = _make_projects(tmp)
             with mock.patch.object(gw_projects, "_path_key", lambda p: p.lower() if p else ""):
                 reg = ProjectRegistry([src])
@@ -880,7 +880,7 @@ class ProjectRegistryAndAssignerTests(unittest.TestCase):
             )
 
     def test_registry_reads_files_and_scans_siblings(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             src, paths = _make_projects(tmp)
             reg = ProjectRegistry([src])
             names = {p.name: p for p in reg.projects()}
@@ -896,7 +896,7 @@ class ProjectRegistryAndAssignerTests(unittest.TestCase):
             self.assertEqual(reg.find_by_path(os.path.join(paths["FoodFlow1"], "Assets")).name, "FoodFlow1")
 
     def test_rule_routing(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             src, paths = _make_projects(tmp)
             a = ProjectAssigner(ProjectRegistry([src]))
             cases = {
@@ -916,7 +916,7 @@ class ProjectRegistryAndAssignerTests(unittest.TestCase):
             self.assertEqual({p.name for p in multi.candidates}, {"MergeX11", "MergeCooking3"})
 
     def test_ai_routing_and_general(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             src, _paths = _make_projects(tmp)
             prompts = []
 
@@ -983,7 +983,7 @@ class SmartRoutingServiceTests(unittest.TestCase):
             calls.append(prompt)
             return '{"project": "MergeX11", "confidence": 0.6, "reason": "猜的"}'
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self._svc(tmp, ai=ai, cfg={"route_media_hold_sec": 1})
             svc.handle_message(self._msg("m1", "cooking3 出个测试包"), "cooking3 出个测试包")
             self.assertTrue(self._wait(lambda: len(ex.by_cwd(paths["MergeCooking3"])) == 1))
@@ -995,7 +995,7 @@ class SmartRoutingServiceTests(unittest.TestCase):
 
     def test_image_only_without_recent_route_goes_general(self):
         """没有可承接对话的单独图片：先等文字说明，等不到再按通用问题处理，绝不丢。"""
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self._svc(tmp, cfg={"route_media_hold_sec": 1})
             svc.handle_message(self._msg("m1", "[图片]"), "[图片]")
             time.sleep(0.3)
@@ -1005,7 +1005,7 @@ class SmartRoutingServiceTests(unittest.TestCase):
 
     def test_image_then_text_are_routed_together(self):
         """先发截图、再发文字说明：两条合在一起分配到同一个项目会话。"""
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self._svc(tmp, cfg={"route_media_hold_sec": 10})
             img = "[图片]\n\n[已下载图片到本地，可用 Read 工具直接查看]\n- /tmp/a.jpg"
             svc.handle_message(self._msg("m1", img), img)
@@ -1018,7 +1018,7 @@ class SmartRoutingServiceTests(unittest.TestCase):
 
     def test_followup_goes_into_busy_project_session(self):
         """某项目正在干活时，没点名的纠正 / 补充直接注入它的当前会话，不追问。"""
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             ai = lambda _p: '{"project": "", "confidence": 0.2, "reason": "没有线索"}'
             svc, ex, ob, paths = self._svc(tmp, ai=ai)
             svc.handle_message(self._msg("m1", "x11 修一下引导闪退"), "x11 修一下引导闪退")
@@ -1033,7 +1033,7 @@ class SmartRoutingServiceTests(unittest.TestCase):
 
     def test_pending_question_merges_instead_of_overwriting(self):
         """连续几条都判不出：并入同一个待确认问题，选完后一起处理，前面的消息不丢。"""
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             ai = lambda _p: '{"project": "", "confidence": 0.2, "reason": "没有线索"}'
             svc, ex, ob, paths = self._svc(tmp, ai=ai)
             svc.assigner.keyword_scores = lambda _t: []
@@ -1055,7 +1055,7 @@ class SmartRoutingServiceTests(unittest.TestCase):
             self.assertIn("第二句补充", sent)
 
     def test_parallel_projects_each_get_own_session(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self._svc(tmp)
             svc.handle_message(self._msg("m1", "x11 帮我修闪退"), "x11 帮我修闪退")
             svc.handle_message(self._msg("m2", "cooking3 出个测试包"), "cooking3 出个测试包")
@@ -1075,7 +1075,7 @@ class SmartRoutingServiceTests(unittest.TestCase):
             self.assertEqual(svc.store.get_session(paths["MergeCooking3"])["project"], "MergeCooking3")
 
     def test_quote_reply_returns_to_same_project_and_sticky(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self._svc(tmp)
             svc.handle_message(self._msg("m1", "x11 看下引导"), "x11 看下引导")
             self.assertTrue(self._wait(lambda: len(ex.sessions) == 1))
@@ -1093,7 +1093,7 @@ class SmartRoutingServiceTests(unittest.TestCase):
             self.assertFalse(any("交给哪个项目" in o["markdown"] for o in ob.sent))
 
     def test_ai_low_confidence_asks_and_choice_learns(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             ai = lambda _p: '{"project": "MergeX11", "confidence": 0.4, "reason": "可能是棋盘"}'
             svc, ex, ob, paths = self._svc(tmp, ai=ai)
             svc.handle_message(self._msg("m1", "订单界面卡顿"), "订单界面卡顿")
@@ -1111,7 +1111,7 @@ class SmartRoutingServiceTests(unittest.TestCase):
 
     def test_ai_medium_confidence_dispatches_without_asking(self):
         """把握一般（0.5~0.85）：直接派发并附上可改派提示，不打断用户。"""
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             ai = lambda _p: '{"project": "MergeX11", "confidence": 0.6, "reason": "可能是棋盘"}'
             svc, ex, ob, paths = self._svc(tmp, ai=ai)
             svc.handle_message(self._msg("m1", "订单界面卡顿"), "订单界面卡顿")
@@ -1123,7 +1123,7 @@ class SmartRoutingServiceTests(unittest.TestCase):
 
     def test_merged_followups_clear_busy_state(self):
         """追加消息被并进当前任务、只回一个 result：在途数归零，重启也不会重跑。"""
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self._svc(tmp)
             x11 = paths["MergeX11"]
             svc.handle_message(self._msg("m1", "x11 看下引导"), "x11 看下引导")
@@ -1139,7 +1139,7 @@ class SmartRoutingServiceTests(unittest.TestCase):
 
     def test_partly_consumed_keeps_only_the_rest(self):
         """并了一条、还剩一条单独成轮：续接记录里只留没做的那条。"""
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self._svc(tmp)
             x11 = paths["MergeX11"]
             for i, t in ((1, "x11 看下引导"), (2, "还有 x11 的按钮"), (3, "另外 x11 的颜色")):
@@ -1151,7 +1151,7 @@ class SmartRoutingServiceTests(unittest.TestCase):
 
     def test_ai_failure_asks_instead_of_gluing_to_last_project(self):
         """AI 判断暂时失败（如 CLI 正在升级）：新需求不能默默塞进上一条的项目，补充口吻的才承接。"""
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self._svc(tmp, ai=lambda _p: "")
             svc.handle_message(self._msg("m1", "x11 看下引导"), "x11 看下引导")
             self.assertTrue(self._wait(lambda: len(ex.sessions) == 1 and len(ex.sessions[0].sent) == 1))
@@ -1164,7 +1164,7 @@ class SmartRoutingServiceTests(unittest.TestCase):
             self.assertTrue(self._wait(lambda: len(ex.sessions[0].sent) == 2))
 
     def test_ai_says_new_but_unknown_project_asks(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             ai = lambda _p: '{"project": "", "confidence": 0.3, "reason": "像是一件新事务", "kind": "new"}'
             svc, ex, ob, paths = self._svc(tmp, ai=ai)
             svc.handle_message(self._msg("m1", "x11 看下引导"), "x11 看下引导")
@@ -1181,7 +1181,7 @@ class SmartRoutingServiceTests(unittest.TestCase):
             prompts.append(p)
             return '{"project": "MergeCooking3", "confidence": 0.9, "reason": "订单", "kind": "new"}'
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self._svc(tmp, ai=ai, cfg={"route_media_hold_sec": 30})
             svc.handle_message(self._msg("m1", "x11 看下引导"), "x11 看下引导")
             self.assertTrue(self._wait(lambda: len(ex.sessions) == 1))
@@ -1196,7 +1196,7 @@ class SmartRoutingServiceTests(unittest.TestCase):
             self.assertIn("MC3-174", prompts[-1])
 
     def test_general_question_goes_to_default_cwd(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             ai = lambda _p: '{"project": "__general__", "confidence": 0.95, "reason": "天气"}'
             svc, ex, ob, _paths = self._svc(tmp, ai=ai)
             svc.handle_message(self._msg("m1", "明天天气怎么样"), "明天天气怎么样")
@@ -1205,7 +1205,7 @@ class SmartRoutingServiceTests(unittest.TestCase):
             self.assertNotIn("智能分配到项目", ex.sessions[0].sent[0])
 
     def test_reassign_and_pin_and_stop_project(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self._svc(tmp)
             svc.handle_message(self._msg("m1", "x11 厨房订单改一下"), "x11 厨房订单改一下")
             self.assertTrue(self._wait(lambda: len(ex.sessions) == 1))
@@ -1229,7 +1229,7 @@ class SmartRoutingServiceTests(unittest.TestCase):
 
     def test_console_scope_overview_and_targeted_send(self):
         """控制台会话栏：消息按项目归属可筛选、总览列出各会话、指定会话发送跳过智能分配。"""
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self._svc(tmp)
             svc.store.append_message(role="user", source="dingtalk", sender="主人", text="x11 修闪退", msg_id="m1")
             svc.handle_message(self._msg("m1", "x11 修闪退"), "x11 修闪退")
@@ -1255,7 +1255,7 @@ class SmartRoutingServiceTests(unittest.TestCase):
 
     def test_reaper_runs_without_group_polling(self):
         """未启动钉钉群监听（纯控制台本地对话）时，空闲会话进程也要按时回收，且保留 session_id 可续接。"""
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self._svc(tmp, cfg={"live_idle_sec": 60})
             svc._reaper_interval = 0.05
             self.assertFalse(svc.is_running())
@@ -1275,7 +1275,7 @@ class SmartRoutingServiceTests(unittest.TestCase):
 
     def test_long_idle_session_starts_fresh(self):
         """会话超过 session_fresh_idle_sec 没对话：下一条自动开新会话，并在回复里说明。"""
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self._svc(tmp, cfg={"session_fresh_idle_sec": 3600})
             key = paths["MergeX11"]
             svc.handle_message(self._msg("m1", "x11 看下"), "x11 看下")
@@ -1306,7 +1306,7 @@ class SmartRoutingServiceTests(unittest.TestCase):
             self.assertEqual(svc._maybe_fresh_session(key, svc.get_config()), "")
 
     def test_capacity_evicts_idle_lru(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self._svc(tmp, cfg={"max_live_sessions": 1})
             svc.handle_message(self._msg("m1", "x11 看下"), "x11 看下")
             self.assertTrue(self._wait(lambda: len(ex.sessions) == 1))
