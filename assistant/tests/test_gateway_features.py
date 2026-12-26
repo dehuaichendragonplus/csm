@@ -1,5 +1,6 @@
 """网关进阶功能：审批、重启续接、需求闭环、多项目拆分、排队、统计、长回复、定时任务、终端接手、回传文件。"""
 import json
+import re
 import os
 import sys
 import tempfile
@@ -149,6 +150,23 @@ class ApprovalTests(_Base):
             svc.handle_message(_msg("m3", "全部允许"), "全部允许")
             self.assertTrue(json.load(open(approval.dec_path(d, "ap-000001"), encoding="utf-8"))["allow"])
 
+
+    def test_approval_message_has_buttons(self):
+        import urllib.parse as up
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self.make(tmp)
+            d = svc.approval_dir()
+            os.makedirs(d, exist_ok=True)
+            approval._atomic_write(approval.req_path(d, "ap-00000a"), {"id": "ap-00000a", "ts": time.time(), "tool": "Bash", "detail": "git push", "reason": "推送", "cwd": tmp})
+            svc._scan_approvals()
+            md = self.texts(ob)[-1]
+            links = re.findall(r"dtmd://dingtalkclient/sendMessage\?content=([^)]+)", md)
+            self.assertEqual([up.unquote(x) for x in links], ["允许 ap-00000a", "拒绝 ap-00000a"])
+            local = [m for m in svc.store.list_messages(50) if "需要你批准" in m.get("text", "")]
+            self.assertTrue(local and "dtmd://" not in local[-1]["text"])
+            # 点按钮 = 用户发出按钮里的那句话
+            svc.handle_message(_msg("b1", "允许 ap-00000a"), "允许 ap-00000a")
+            self.assertTrue(json.load(open(approval.dec_path(d, "ap-00000a"), encoding="utf-8"))["allow"])
 
 class ResumeAndQueueTests(_Base):
     def test_inflight_persisted_and_resumed(self):

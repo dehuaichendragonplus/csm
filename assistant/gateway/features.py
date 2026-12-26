@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import urllib.parse
 import re
 import shlex
 import subprocess
@@ -131,6 +132,18 @@ def _find_url(obj: Any) -> str:
     return ""
 
 
+def dtmd_button(label: str, content: str) -> str:
+    """钉钉消息内的「点一下就替你发一句话」按钮（dtmd 协议，手机和电脑客户端都支持）。"""
+    return f"[{label}](dtmd://dingtalkclient/sendMessage?content={urllib.parse.quote(content)})"
+
+
+def approval_buttons(rid: str, *, many: bool = False) -> str:
+    btns = [dtmd_button("✅ 允许", f"允许 {rid}"), dtmd_button("🚫 拒绝", f"拒绝 {rid}")]
+    if many:
+        btns.append(dtmd_button("✅ 全部允许", "全部允许"))
+    return " ｜ ".join(f"**{b}**" for b in btns)
+
+
 class FeaturesMixin:
     """依赖宿主提供：store / registry / push / get_config / _slots / _live_lock / _stop_event /
     _enqueue_route / _launch_turn / data_dir / executor。"""
@@ -221,12 +234,17 @@ class FeaturesMixin:
             tag = self._new_tag()
             self._approval_open[rid] = {**r, "project": pname, "tag": tag}
             detail = str(r.get("detail") or "").replace("```", "'''")
-            body = (
-                f"🔐 **需要你批准**【{pname}】：{r.get('reason')}\n\n```\n{detail}\n```\n\n"
-                f"回复 **允许** 或 **拒绝**（同时有多条待批时，引用本条或带上编号 `{rid}`；`全部允许` 一次放行）。"
+            head = f"🔐 **需要你批准**【{pname}】：{r.get('reason')}\n\n```\n{detail}\n```\n\n"
+            tail = (
+                f"点按钮或回复 **允许** / **拒绝**（编号 `{rid}`）。"
                 f"{max(1, timeout // 60)} 分钟内不处理会自动拒绝。"
             )
-            self.push("需要审批", body, tag=tag, ref_info={"kind": "approval", "id": rid, "cwd": str(r.get("cwd") or ""), "project": pname})
+            buttons = approval_buttons(rid, many=len(reqs) > 1)
+            self.push(
+                "需要审批", head + buttons + "\n\n" + tail, tag=tag,
+                ref_info={"kind": "approval", "id": rid, "cwd": str(r.get("cwd") or ""), "project": pname},
+                local_text=head + tail,  # 控制台有自己的审批按钮，本地记录里不放钉钉专用链接
+            )
             self.store.append_history("approval_ask", id=rid, project=pname, reason=str(r.get("reason"))[:60], detail=detail[:120])
         # 请求文件消失 = 已决定或 hook 超时退出
         for rid in list(self._approval_open):
