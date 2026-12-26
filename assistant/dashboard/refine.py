@@ -73,6 +73,7 @@ IMG_STORE = os.path.join(DATA_DIR, "img_desc.json")
 img_desc = {}                 # message_id → AI 识图描述（纯图片消息靠它判断项目和内容）
 OVERRIDES = lambda: {}  # message_id -> True(认领为我的)/False(不是我的)
 HANDLE_OVERRIDES = lambda: {}  # 需求根消息 id -> 我改过的处理方式（handling.MODES 的键）
+GATEWAY_BOT = lambda: ("", "")  # 由 server 注入：(AI 网关所在群的会话 id, 网关机器人的名字)
 CONTEXT = lambda: {}    # 由 server 注入：{"state": state.json, "tasks": [自动执行任务]}
 UI_RE = re.compile(r"psd|psb|figma|效果图|设计稿|换皮|换界面|界面替换|替换界面|ui\s*替换|替换\s*ui|切图|还原.{0,6}界面|界面.{0,6}还原|新界面|改版界面", re.I)
 
@@ -179,6 +180,12 @@ def is_jira_notification(e):
     return False
 
 
+def is_gateway_bot(e):
+    """AI 网关机器人在网关群里发的回复和进度播报：是助手在向我汇报，不是谁提的需求（常会 @我，规则和 AI 都容易误判）"""
+    group, bot = GATEWAY_BOT()
+    return bool(group and bot and e.get("conversation_id") == group and (e.get("sender") or "") == bot)
+
+
 def scan_new_jira_notices(path, offset):
     """增量读取事件日志 offset 之后新增的完整行，判断其中是否有 Jira 工作通知。
 
@@ -218,6 +225,8 @@ def rule_eval(e):
     其余消息都进 AI 候选，规则命中与否只作为 AI 不可用时的兜底和给 AI 的提示。"""
     if is_jira_notification(e):
         return False, "Jira 工作通知", False
+    if is_gateway_bot(e):
+        return False, "网关机器人播报", False
     kind, sender, text, chat = e.get("kind"), e.get("sender") or "", e.get("content") or "", e.get("chat") or ""
     is_direct = kind == "all-direct"
     me = list(_me or [])

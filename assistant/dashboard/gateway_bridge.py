@@ -45,6 +45,12 @@ def start_if_enabled() -> None:
             svc.start()
 
 
+def bot_identity() -> tuple[str, str]:
+    """(网关群的会话 id, 机器人名字)：需求研判靠它认出网关自己的播报"""
+    cfg = get_service().get_config()
+    return str(cfg.get("group_id") or ""), str(cfg.get("bot_name") or "")
+
+
 def summary() -> dict:
     svc = get_service()
     cfg = svc.get_config()

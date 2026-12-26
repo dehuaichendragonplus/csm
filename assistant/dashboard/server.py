@@ -415,6 +415,8 @@ def collect_messages():
             mid = e.get("message_id")
             if refine.is_jira_notification(e) and mid not in overrides:
                 continue  # Jira 通知已在「我的 Jira」展示，避免在「钉钉新需求」重复出现
+            if refine.is_gateway_bot(e) and not overrides.get(mid):
+                continue  # 网关机器人的播报不是需求；以前误判进来的也不再显示
             v = verdicts.get(mid)
             if when[:10] < since and not v:
                 continue
@@ -768,6 +770,47 @@ def resolve_jira(key):
     return True, f"{key} 当前已是「{res['to_status']}」" if res.get("already") else f"{key} 已流转为「{res['to_status']}」"
 
 
+JIRA_IN_TEXT_RE = re.compile(r"(?<![A-Za-z0-9])[A-Z][A-Z0-9]*-\d+(?!\d)")
+
+
+def jira_done_at(key):
+    """工单现在是完成状态时，返回最近一次流转到完成状态的本地时间，否则空串。
+    不看 resolutiondate：我们的工作流流转「已解决」后它是空的。"""
+    issue = autorun.jira_call("GET", f"/rest/api/2/issue/{key}?fields=status&expand=changelog")
+    if autorun._jira_status_name(issue).strip().lower() not in autorun.JIRA_DONE_STATUSES:
+        return ""
+    return max((reopen.jtime(h["created"]) for h in (issue.get("changelog") or {}).get("histories") or []
+                for it in h.get("items") or []
+                if it.get("field") == "status" and (it.get("toString") or "").strip().lower() in autorun.JIRA_DONE_STATUSES),
+               default="")
+
+
+def settle_jira_reqs():
+    """钉钉里「去做某张 Jira 单」的需求，单子解决后跟着收进「已处理」。只收有把握的：
+    标题只指向一张单、处理方式是要开发、解决之后没人再说话、没有进行中的自主任务。"""
+    with lock:
+        rows = [r for r in data.get("requirements") or [] if r.get("show") and not r.get("handled")]
+    groups = {}
+    for r in rows:
+        groups.setdefault(r.get("req_root") or r["message_id"], []).append(r)
+    busy = {t.get("ref") for t in list(autorun.S["tasks"].values()) if t.get("status") in autorun.ACTIVE}
+    for root, items in groups.items():
+        ids = [r["message_id"] for r in items]
+        ai = next((r for r in items if r["message_id"] == root), items[0]).get("ai") or {}
+        titles = f'{ai.get("title") or ""} {(ai.get("merged") or {}).get("title") or ""}'
+        keys = set(JIRA_IN_TEXT_RE.findall(titles))
+        if len(keys) != 1 or items[0].get("handle") != "dev" or busy & {root, *ids}:
+            continue
+        key = keys.pop()
+        try:
+            done_at = jira_done_at(key)
+        except Exception:
+            continue          # 单子不存在或 Jira 一时不通：留着，下一轮再看
+        if done_at and done_at > max(r.get("when") or "" for r in items):
+            mark_req_handled(ids)
+            autorun.ledger("-", "req_jira_done", True, f"{key} 已解决，对应的钉钉需求收进「已处理」")
+
+
 JIRA_NOTICE_TICK = 10
 _jira_notice = {"offset": None}
 _jira_wake = threading.Event()   # 项目的 Jira Key / 别名改了：马上重新查询并归属，不等 5 分钟轮询
@@ -798,6 +841,10 @@ def jira_loop():
                               "fresh_active": fresh_active, "fresh_active_total": len(fresh_active)})
         except Exception as ex:
             set_part("jira", data.get("jira", {}), f"{ex}")
+        try:
+            settle_jira_reqs()
+        except Exception as ex:
+            autorun.ledger("-", "req_jira_done", False, f"按 Jira 状态收需求失败：{ex!r}")
         # 常规 5 分钟轮询；期间钉钉收到 Jira 工作通知（新建/流转/指派）就提前刷新，
         # 否则这类通知已被「钉钉新需求」过滤，面板会空窗最多 5 分钟
         deadline = time.time() + 300
@@ -2446,7 +2493,7 @@ def desk_takeover(source, ref):
     if not t:
         return None
     if t["status"] in ("running", "applying", "diagnosing"):
-        return False, f"自主任务{autorun.STATUS_CN[t['status']]}，两边同时改会冲突；等它做完或先在「AI 任务」里停止，再桌面处理"
+        return False, f"自主任务{autorun.STATUS_CN[t['status']]}，两边同时改会冲突；等它做完或先在「智能任务」里停止，再桌面处理"
     if t["status"] in ("review", "error", "desktop") and t.get("session_id") and autorun.wt_alive(t):
         return autorun.takeover(t["id"])
     return None
@@ -2568,7 +2615,7 @@ def gateway_close_loop(mid, content):
 
 
 def gateway_demand(ids):
-    """控制台「交给网关」：把需求原文（含来源群、提出人）交给网关智能分诊处理，做完自动闭环"""
+    """控制台「交给智能会话」：把需求原文（含来源群、提出人）交给网关智能分诊处理，做完自动闭环"""
     items = reply_items(ids or [])
     if not items:
         return {"ok": False, "msg": "找不到这条需求"}
@@ -2966,6 +3013,7 @@ def main():
     refine.OVERRIDES = lambda: load_json(STATE, {}).get("override") or {}
     refine.HANDLE_OVERRIDES = lambda: load_json(STATE, {}).get("handle_override") or {}
     handling.load()
+    refine.GATEWAY_BOT = gateway_bridge.bot_identity
     refine.CONTEXT = lambda: {"state": load_json(STATE, {}), "tasks": list((autorun.S.get("tasks") or {}).values())}
     threading.Thread(target=refine.loop, daemon=True).start()
     threading.Thread(target=weekly.sync_loop, args=(WEEKLY_CFG,), daemon=True).start()

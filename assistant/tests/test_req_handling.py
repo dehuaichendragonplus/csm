@@ -280,6 +280,59 @@ class TestCollect(unittest.TestCase):
                          [("promise", True), ("promise", True), ("reply", True)])
 
 
+class TestGatewayAndJira(Base):
+    """网关机器人自己的播报不是需求；需求对应的 Jira 单解决后自动收进「已处理」"""
+    def test_gateway_bot_messages_are_not_requirements(self):
+        bot = {"message_id": "g1", "conversation_id": "gw", "chat": "助手群", "sender": "机器人", "kind": "all-group",
+               "mentioned": True, "content": "@我 AB1-7 已修好并推送，请确认", "create_time": f"{datetime.now():%F %T}"}
+        human = dict(bot, message_id="g2", sender="李四", content="@我 帮忙修一下登录报错")
+        other = dict(bot, message_id="g3", conversation_id="c9")          # 别的群里同名的人不受影响
+        events, state = os.path.join(self.tmp.name, "events.jsonl"), os.path.join(self.tmp.name, "state.json")
+        with open(events, "w", encoding="utf-8") as f:
+            f.writelines(json.dumps(e, ensure_ascii=False) + "\n" for e in (bot, human, other))
+        verdicts = {m: {"is_req": True, "confidence": 0.95, "title": m, "handle": "dev"} for m in ("g1", "g2", "g3")}
+        with mock.patch.object(server, "EVENTS", events), mock.patch.object(server, "STATE", state), \
+                mock.patch.object(refine, "EVENTS", events), mock.patch.object(refine, "_me", ["我"]), \
+                mock.patch.object(refine, "GATEWAY_BOT", lambda: ("gw", "机器人")), \
+                mock.patch.object(server, "me_name", lambda: "我"), mock.patch.object(refine, "verdicts", verdicts):
+            server.collect_messages()
+            self.assertEqual({r["message_id"] for r in server.data["requirements"]}, {"g2", "g3"})   # 以前误判的也不再显示
+            self.assertEqual({e["message_id"] for e in refine.candidates()[0]}, {"g2", "g3"})        # 也不再送去研判、弹横幅
+
+    def settle(self, issue, reqs, tasks=None):
+        done = []
+        with mock.patch.dict(server.data, {"requirements": reqs}), \
+                mock.patch.object(server, "collect_messages", lambda: None), \
+                mock.patch.object(server, "mark_req_handled", done.extend), \
+                mock.patch.dict(server.autorun.S, {"tasks": tasks or {}}), \
+                mock.patch.object(server.autorun, "jira_call", lambda *a, **k: issue):
+            server.settle_jira_reqs()
+        return done
+
+    def test_requirement_closes_when_its_issue_is_resolved(self):
+        def r(mid, when, title="修复 AB1-7 登录报错", **kw):
+            return {"message_id": mid, "req_root": "m1", "show": True, "handled": None, "handle": "dev",
+                    "when": when, "ai": {"title": title}, **kw}
+
+        rows = [r("m1", "2026-12-26 10:00:00"), r("m2", "2026-12-26 11:00:00")]
+        def issue(at, status="已解决", to="Resolved"):
+            return {"fields": {"status": {"name": status}}, "changelog": {"histories": [
+                {"created": "2026-12-26T09:00:00.000+0800", "items": [{"field": "status", "toString": "In Progress"}]},
+                {"created": at, "items": [{"field": "assignee", "toString": "x"}, {"field": "status", "toString": to}]}]}}
+
+        local = lambda t: datetime.strptime(t, "%Y-%m-%d %H:%M:%S").astimezone().strftime("%Y-%m-%dT%H:%M:%S.000%z")
+        ok = issue(local("2026-12-26 12:00:00"))
+        self.assertEqual(sorted(self.settle(ok, rows)), ["m1", "m2"])
+        self.assertEqual(self.settle(issue(local("2026-12-26 12:00:00"), "处理中", "In Progress"), rows), [])
+        self.assertEqual(self.settle(issue(local("2026-12-26 10:30:00")), rows), [])      # 解决在最后一条消息之前
+        late = rows + [r("m3", "2026-12-26 12:30:00")]                    # 解决之后又有人提：说明还有事
+        self.assertEqual(self.settle(ok, late), [])
+        self.assertEqual(self.settle(ok, [r("m1", "2026-12-26 10:00:00", "修 AB1-7 和 AB1-8")]), [])   # 不止一张单
+        self.assertEqual(self.settle(ok, [r("m1", "2026-12-26 10:00:00", handle="verify")]), [])       # 等我回话的不收
+        task = {"t": {"id": "t", "source": "req", "ref": "m1", "status": "review"}}
+        self.assertEqual(self.settle(ok, rows, task), [])                 # 任务还没收尾
+
+
 class TestFoldAsks(unittest.TestCase):
     """同一段讨论只问我一次：拿不准的消息并进已有需求、跟着我的否决走，或连成一组"""
     def r(self, mid, minute, kind, conv="c1", **kw):
