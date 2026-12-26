@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -334,6 +335,9 @@ class GatewayServiceTests(unittest.TestCase):
             "sender_mode": "webhook",
             "bot_name": "ClaudeBot",
             "allow_self": True,
+            # 测试与本机环境隔离：不读取真实钉钉助手项目数据
+            "project_sources": [],
+            "scan_sibling_repos": False,
         }
         if cfg_patch:
             base.update(cfg_patch)
@@ -677,6 +681,302 @@ class GatewayServiceTests(unittest.TestCase):
         self.assertEqual(v_no_text["media_id"], "$v2")
 
         self.assertIsNone(gw_media.extract_voice("普通文本", {"messageType": "text"}))
+
+
+# ======================= 智能项目分配 =======================
+from gateway.assign import ProjectAssigner  # noqa: E402
+from gateway.projects import ProjectRegistry, derive_short_aliases, normalize_text  # noqa: E402
+
+
+class _FakeLive:
+    def __init__(self, cwd, on_result, on_session):
+        self.cwd = cwd
+        self.sent = []
+        self.stopped = False
+        self._on_result = on_result
+        self._on_session = on_session
+
+    def is_alive(self):
+        return not self.stopped
+
+    def matches(self, **kw):
+        return not self.stopped and kw.get("cwd") == self.cwd
+
+    def send(self, prompt):
+        self.sent.append(prompt)
+        return True
+
+    def stop(self):
+        self.stopped = True
+
+
+class _MultiLiveExecutor:
+    def __init__(self):
+        self.sessions = []
+        self.lock = threading.Lock()
+
+    def available(self):
+        return True, "/fake/claude"
+
+    def cancel(self, _tid):
+        return True
+
+    def run(self, prompt, **kw):
+        return ExecutionResult(ok=True, text="fallback", session_id="s_fb")
+
+    def open_session(self, cwd="", on_result=None, on_session=None, **_kw):
+        s = _FakeLive(cwd, on_result, on_session)
+        with self.lock:
+            self.sessions.append(s)
+        return s
+
+    def by_cwd(self, cwd):
+        return [s for s in self.sessions if s.cwd == cwd]
+
+
+def _make_projects(root):
+    """构造三个假项目目录 + 钉钉助手格式的 projects.json / module_index.json。"""
+    paths = {}
+    for name in ("MergeX11", "MergeCooking3", "FoodFlow1"):
+        d = os.path.join(root, "work", name)
+        os.makedirs(os.path.join(d, ".git"))
+        paths[name] = d
+    os.makedirs(os.path.join(root, "work", "SideTool", ".git"))  # 同级未登记仓库 → 自动发现
+    src = os.path.join(root, "assistant-data")
+    os.makedirs(src)
+    with open(os.path.join(src, "projects.json"), "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "projects": [
+                    {"name": "MergeX11", "jira": "MX11", "aliases": ["mergex11", "mx11"], "repos": [{"path": paths["MergeX11"]}]},
+                    {"name": "MergeCooking3", "jira": "MC3", "aliases": ["mc3"], "repos": [{"path": paths["MergeCooking3"]}]},
+                    {"name": "FoodFlow1", "jira": "FOODF1", "aliases": ["foodflow"], "repos": [{"path": paths["FoodFlow1"]}]},
+                ]
+            },
+            f,
+        )
+    with open(os.path.join(src, "module_index.json"), "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "repos": {
+                    paths["MergeX11"]: {"terms": {"收集箱": {"a": 30}, "棋盘": {"a": 20}, "优化": {"a": 9}}},
+                    paths["MergeCooking3"]: {"terms": {"厨房": {"a": 25}, "订单": {"a": 18}, "优化": {"a": 9}}},
+                    paths["FoodFlow1"]: {"terms": {"传送带": {"a": 22}, "优化": {"a": 9}}},
+                }
+            },
+            f,
+        )
+    return src, paths
+
+
+class ProjectRegistryAndAssignerTests(unittest.TestCase):
+    def test_normalize_handles_voice_and_spacing(self):
+        self.assertEqual(normalize_text("Merge X 十一"), "mergex11")
+        self.assertEqual(normalize_text("么几叉十一闪退"), "么几x11闪退")
+        self.assertEqual(normalize_text("看一下十分钟"), "看一下十分钟")  # 普通中文数字不改
+
+    def test_registry_reads_files_and_scans_siblings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, paths = _make_projects(tmp)
+            reg = ProjectRegistry([src])
+            names = {p.name: p for p in reg.projects()}
+            self.assertIn("MergeX11", names)
+            self.assertIn("SideTool", names)  # 自动发现
+            self.assertEqual(names["SideTool"].source, "scan")
+            self.assertEqual(names["MergeX11"].jira, "MX11")
+            self.assertIn("收集箱", names["MergeX11"].keywords)
+            self.assertNotIn("优化", names["MergeX11"].keywords)  # 各项目都有的通用词被过滤
+            shorts = derive_short_aliases(reg.projects())
+            self.assertIn("x11", shorts[paths["MergeX11"]])
+            self.assertIn("cooking3", shorts[paths["MergeCooking3"]])
+            self.assertEqual(reg.find_by_path(os.path.join(paths["FoodFlow1"], "Assets")).name, "FoodFlow1")
+
+    def test_rule_routing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, paths = _make_projects(tmp)
+            a = ProjectAssigner(ProjectRegistry([src]))
+            cases = {
+                "x11 闪退修一下": "MergeX11",
+                "merge x 十一 的引导": "MergeX11",
+                "MC3-88 这个单看下": "MergeCooking3",
+                f"看下 {paths['FoodFlow1']}/Assets/a.cs 报错": "FoodFlow1",
+                "cooking 3 出个测试包": "MergeCooking3",
+            }
+            for text, want in cases.items():
+                res = a.assign(text)
+                self.assertEqual(res.label, want, text)
+                self.assertGreaterEqual(res.confidence, 0.95, text)
+            self.assertEqual(a.assign("buff1 数值调一下").label, "")  # 不能被 ff1 之类简称误伤
+            multi = a.assign("把 x11 的配置同步到 cooking3")
+            self.assertIsNone(multi.project)
+            self.assertEqual({p.name for p in multi.candidates}, {"MergeX11", "MergeCooking3"})
+
+    def test_ai_routing_and_general(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, _paths = _make_projects(tmp)
+            prompts = []
+
+            def fake_ai(prompt):
+                prompts.append(prompt)
+                if "天气" in prompt.split("## 待判定消息")[-1]:
+                    return '{"project": "__general__", "confidence": 0.95, "reason": "天气"}'
+                return '```json\n{"project": "MergeCooking3", "confidence": 0.9, "reason": "厨房订单"}\n```'
+
+            a = ProjectAssigner(ProjectRegistry([src]), ai_call=fake_ai)
+            r1 = a.assign("厨房订单的按钮颜色改一下")
+            self.assertEqual((r1.label, r1.source), ("MergeCooking3", "ai"))
+            self.assertIn("厨房", prompts[0])  # 关键词画像进入了 AI 判定
+            r2 = a.assign("明天天气怎么样")
+            self.assertTrue(r2.general)
+            # AI 不可用时：关键词兜底
+            b = ProjectAssigner(ProjectRegistry([src]))
+            self.assertEqual(b.assign("收集箱的棋盘有问题").label, "MergeX11")
+
+
+class SmartRoutingServiceTests(unittest.TestCase):
+    def _svc(self, tmp, ai=None, cfg=None):
+        src, paths = _make_projects(tmp)
+        ex = _MultiLiveExecutor()
+        ob = FakeOutbound()
+        data = os.path.join(tmp, "gw")
+        svc = GatewayService(
+            data,
+            inbound=FakeInbound([]),
+            outbound=ob,
+            executor=ex,
+            owner_loader=lambda _b: {"user_id": "owner_1", "user_name": "主人"},
+            route_ai_call=ai,
+        )
+        base = {
+            "group_id": "cid_gw",
+            "sender_mode": "webhook",
+            "bot_name": "ClaudeBot",
+            "project_sources": [src],
+            "scan_sibling_repos": False,
+            "default_cwd": tmp,
+        }
+        base.update(cfg or {})
+        svc.update_config(base)
+        return svc, ex, ob, paths
+
+    @staticmethod
+    def _wait(pred, timeout=3.0):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if pred():
+                return True
+            time.sleep(0.02)
+        return False
+
+    @staticmethod
+    def _msg(mid, text, quoted_text=""):
+        return GatewayMessage(mid, "cid_gw", "owner_1", "主人", text, 100.0, quoted_text=quoted_text)
+
+    def test_parallel_projects_each_get_own_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self._svc(tmp)
+            svc.handle_message(self._msg("m1", "x11 帮我修闪退"), "x11 帮我修闪退")
+            svc.handle_message(self._msg("m2", "cooking3 出个测试包"), "cooking3 出个测试包")
+            self.assertTrue(self._wait(lambda: len(ex.sessions) == 2))
+            x11 = ex.by_cwd(paths["MergeX11"])[0]
+            c3 = ex.by_cwd(paths["MergeCooking3"])[0]
+            self.assertIn("MergeX11", x11.sent[0])  # 首条带项目分配提示（MISROUTE 自检）
+            self.assertFalse(x11.stopped)  # 切到另一个项目不会中断前一个项目
+            self.assertEqual(len(svc.active_turns()), 2)
+            c3._on_result(ExecutionResult(ok=True, text="包已出", session_id="s_c3"))
+            x11._on_result(ExecutionResult(ok=True, text="闪退已修", session_id="s_x11"))
+            self.assertTrue(self._wait(lambda: len(ob.sent) == 2))
+            by_text = {("包已出" in o["markdown"]): o["markdown"] for o in ob.sent}
+            self.assertIn("【MergeCooking3】", by_text[True])
+            self.assertIn("分配依据", by_text[True])
+            self.assertEqual(svc.store.get_session(paths["MergeX11"])["session_id"], "s_x11")
+            self.assertEqual(svc.store.get_session(paths["MergeCooking3"])["project"], "MergeCooking3")
+
+    def test_quote_reply_returns_to_same_project_and_sticky(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self._svc(tmp)
+            svc.handle_message(self._msg("m1", "x11 看下引导"), "x11 看下引导")
+            self.assertTrue(self._wait(lambda: len(ex.sessions) == 1))
+            ex.sessions[0]._on_result(ExecutionResult(ok=True, text="引导看完了", session_id="s1"))
+            self.assertTrue(self._wait(lambda: len(ob.sent) == 1))
+            tag = re.search(r"#(gw-[0-9a-f]+)", ob.sent[0]["markdown"]).group(1)
+            # 引用回复：即使文字里点名了别的项目以外的内容，也回到 x11
+            svc.handle_message(self._msg("m2", "再把按钮往左挪", quoted_text=f"#{tag}"), "再把按钮往左挪")
+            self.assertTrue(self._wait(lambda: len(ex.sessions[0].sent) == 2))
+            self.assertEqual(len(ex.sessions), 1)
+            # 无线索短消息：承接上一条项目（AI 不可用时 sticky 置信度 0.7 < 0.85 → 会问一句，且第一个选项就是 x11）
+            svc.handle_message(self._msg("m3", "顺便把颜色也改了"), "顺便把颜色也改了")
+            self.assertTrue(self._wait(lambda: any("交给哪个项目" in o["markdown"] for o in ob.sent)))
+            ask = [o for o in ob.sent if "交给哪个项目" in o["markdown"]][-1]["markdown"]
+            self.assertIn("1️⃣ **MergeX11**", ask)
+            svc.handle_message(self._msg("m4", "1"), "1")
+            self.assertTrue(self._wait(lambda: len(ex.sessions[0].sent) == 3))
+            self.assertIn("顺便把颜色也改了", ex.sessions[0].sent[2])
+
+    def test_ai_low_confidence_asks_and_choice_learns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ai = lambda _p: '{"project": "MergeX11", "confidence": 0.6, "reason": "可能是棋盘"}'
+            svc, ex, ob, paths = self._svc(tmp, ai=ai)
+            svc.handle_message(self._msg("m1", "订单界面卡顿"), "订单界面卡顿")
+            self.assertTrue(self._wait(lambda: any("交给哪个项目" in o["markdown"] for o in ob.sent)))
+            self.assertEqual(len(ex.sessions), 0)  # 拿不准时绝不擅自派发
+            pending = svc.store.get_route_pending()
+            idx = pending["names"].index("MergeCooking3") + 1 if "MergeCooking3" in pending["names"] else None
+            if idx is None:  # 候选里没有就用名字回答（引用提问）
+                tag = pending["tag"]
+                svc.handle_message(self._msg("m2", "cooking3", quoted_text=f"#{tag}"), "cooking3")
+            else:
+                svc.handle_message(self._msg("m2", str(idx)), str(idx))
+            self.assertTrue(self._wait(lambda: len(ex.by_cwd(paths["MergeCooking3"])) == 1))
+            self.assertEqual(svc.store.route_examples()[-1]["project"], "MergeCooking3")
+
+    def test_general_question_goes_to_default_cwd(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ai = lambda _p: '{"project": "__general__", "confidence": 0.95, "reason": "天气"}'
+            svc, ex, ob, _paths = self._svc(tmp, ai=ai)
+            svc.handle_message(self._msg("m1", "明天天气怎么样"), "明天天气怎么样")
+            self.assertTrue(self._wait(lambda: len(ex.sessions) == 1))
+            self.assertEqual(ex.sessions[0].cwd, tmp)
+            self.assertNotIn("智能分配到项目", ex.sessions[0].sent[0])
+
+    def test_reassign_and_pin_and_stop_project(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self._svc(tmp)
+            svc.handle_message(self._msg("m1", "x11 厨房订单改一下"), "x11 厨房订单改一下")
+            self.assertTrue(self._wait(lambda: len(ex.sessions) == 1))
+            # 派错了：改派 cooking3 → 停掉 x11 的处理，原消息转给 cooking3，并记住纠正
+            svc.handle_message(self._msg("m2", "改派 cooking3"), "改派 cooking3")
+            self.assertTrue(self._wait(lambda: len(ex.by_cwd(paths["MergeCooking3"])) == 1))
+            self.assertTrue(ex.by_cwd(paths["MergeX11"])[0].stopped)
+            self.assertIn("厨房订单改一下", ex.by_cwd(paths["MergeCooking3"])[0].sent[0])
+            self.assertEqual(svc.store.route_examples()[-1]["project"], "MergeCooking3")
+            # 自然语言切换 = 固定项目
+            svc.handle_message(self._msg("m3", "切换到 foodflow"), "切换到 foodflow")
+            self.assertTrue(self._wait(lambda: svc.store.get_pinned() == paths["FoodFlow1"]))
+            svc.handle_message(self._msg("m4", "顺便看下日志"), "顺便看下日志")
+            self.assertTrue(self._wait(lambda: len(ex.by_cwd(paths["FoodFlow1"])) == 1))
+            # /stop 项目：只停该项目
+            svc.handle_message(self._msg("m5", "/stop foodflow"), "/stop foodflow")
+            self.assertTrue(ex.by_cwd(paths["FoodFlow1"])[0].stopped)
+            self.assertFalse(ex.by_cwd(paths["MergeCooking3"])[0].stopped)
+            svc.handle_message(self._msg("m6", "/projects"), "/projects")
+            self.assertTrue(any("项目看板" in o["markdown"] for o in ob.sent))
+
+    def test_capacity_evicts_idle_lru(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, ex, ob, paths = self._svc(tmp, cfg={"max_live_sessions": 1})
+            svc.handle_message(self._msg("m1", "x11 看下"), "x11 看下")
+            self.assertTrue(self._wait(lambda: len(ex.sessions) == 1))
+            # x11 正忙 → cooking3 开不了
+            svc.handle_message(self._msg("m2", "cooking3 看下"), "cooking3 看下")
+            self.assertTrue(self._wait(lambda: any("项目会话已满" in o["title"] for o in ob.sent)))
+            ex.sessions[0]._on_result(ExecutionResult(ok=True, text="ok", session_id="s1"))
+            self.assertTrue(self._wait(lambda: not svc.active_turns()))
+            # x11 空闲后 → 回收 x11，开 cooking3；x11 的 session_id 保留可续接
+            svc.handle_message(self._msg("m3", "cooking3 看下"), "cooking3 看下")
+            self.assertTrue(self._wait(lambda: len(ex.by_cwd(paths["MergeCooking3"])) == 1))
+            self.assertTrue(ex.sessions[0].stopped)
+            self.assertEqual(svc.store.get_session(paths["MergeX11"])["session_id"], "s1")
 
 
 if __name__ == "__main__":

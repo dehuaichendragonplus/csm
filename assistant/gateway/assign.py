@@ -1,0 +1,303 @@
+"""智能项目分配：把一条钉钉文字 / 语音转写判定到本机的某个项目工作目录。
+
+两段式：
+1. 规则（毫秒级、零成本、确定性）：Jira 单号 → 绝对路径 → 项目名 / 别名 / 派生简称（含语音谐音归一化）
+2. AI（仅规则判不出或多项目冲突时）：用 Haiku 结合项目画像、最近上下文、纠错样本给出 {project, confidence, reason}
+
+输出 Assignment，由 service 按置信度决定：直接派发 / 问一句 / 走通用会话。
+AI 调用通过注入的 `ai_call(prompt) -> str` 完成，便于单测与替换。
+"""
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import re
+import time
+from typing import Any, Callable
+
+from .projects import Project, ProjectRegistry, derive_short_aliases, normalize_text
+
+JIRA_RE = re.compile(r"(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]{1,9})-(\d{1,6})(?![A-Za-z0-9])")
+ABS_PATH_RE = re.compile(r"(?:~|/(?:Volumes|Users|home|opt|private|tmp))(?:/[^\s`'\"，。；、)）]+)+")
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
+_WORD_RE = re.compile(r"[a-z][a-z0-9_]{2,}")
+
+GENERAL = "__general__"  # AI 判定为与任何项目无关的通用问题（天气、闲聊、通用知识）
+
+
+@dataclasses.dataclass
+class Assignment:
+    project: Project | None = None
+    confidence: float = 0.0
+    source: str = ""          # jira | path | alias | ai | sticky | general | none
+    reason: str = ""
+    candidates: list[Project] = dataclasses.field(default_factory=list)
+    general: bool = False     # True：通用问题，走默认目录会话
+
+    @property
+    def label(self) -> str:
+        return self.project.name if self.project else ""
+
+
+def _alias_pattern(alias: str) -> re.Pattern[str]:
+    """别名 → 允许字符间有可选空格、且两侧不是字母数字的正则（mergex11 可命中「merge x 11」）。"""
+    chars = [re.escape(c) for c in normalize_text(alias) if c.strip()]
+    body = r"\s?".join(chars)
+    return re.compile(rf"(?<![a-z0-9]){body}(?![a-z0-9])")
+
+
+class ProjectAssigner:
+    def __init__(
+        self,
+        registry: ProjectRegistry,
+        *,
+        ai_call: Callable[[str], str] | None = None,
+    ):
+        self.registry = registry
+        self.ai_call = ai_call
+        self._alias_cache_sig: tuple = ()
+        self._alias_index: list[tuple[re.Pattern[str], str, Project, str]] = []
+
+    # ---------- 规则段 ----------
+    def _aliases(self) -> list[tuple[re.Pattern[str], str, Project, str]]:
+        projects = self.registry.projects()
+        sig = tuple((p.path, p.name, tuple(p.aliases)) for p in projects)
+        if sig == self._alias_cache_sig:
+            return self._alias_index
+        shorts = derive_short_aliases(projects)
+        idx: list[tuple[re.Pattern[str], str, Project, str]] = []
+        for p in projects:
+            seen: set[str] = set()
+            for kind, words in (("name", [p.name]), ("alias", p.aliases), ("short", shorts.get(p.path, []))):
+                for w in words:
+                    key = normalize_text(w)
+                    if len(key) < 2 or key in seen:
+                        continue
+                    seen.add(key)
+                    idx.append((_alias_pattern(key), key, p, kind))
+        idx.sort(key=lambda t: len(t[1]), reverse=True)  # 长别名优先，避免 x11 抢在 mergex11 前
+        self._alias_index, self._alias_cache_sig = idx, sig
+        return idx
+
+    def rule_hits(self, text: str) -> list[tuple[Project, str, str]]:
+        """返回 [(项目, 依据类型, 依据说明)]，按出现优先级去重。"""
+        hits: list[tuple[Project, str, str]] = []
+        seen: set[str] = set()
+
+        def add(p: Project | None, kind: str, why: str) -> None:
+            if p and p.path not in seen:
+                seen.add(p.path)
+                hits.append((p, kind, why))
+
+        projects = self.registry.projects()
+        by_jira = {p.jira.upper(): p for p in projects if p.jira}
+        for m in JIRA_RE.finditer(text or ""):
+            key = m.group(1).upper()
+            if key in by_jira:
+                add(by_jira[key], "jira", f"Jira 单号 {key}-{m.group(2)}")
+        for m in ABS_PATH_RE.finditer(text or ""):
+            p = self.registry.find_by_path(os.path.expanduser(m.group(0)))
+            add(p, "path", f"路径 {m.group(0)[:60]}")
+
+        norm = normalize_text(text, keep_spaces=True)
+        masked = norm
+        for pat, key, p, kind in self._aliases():
+            m = pat.search(masked)
+            if not m:
+                continue
+            masked = masked[: m.start()] + " " * (m.end() - m.start()) + masked[m.end():]
+            add(p, "alias", f"提到「{key}」")
+        return hits
+
+    def keyword_scores(self, text: str) -> list[tuple[Project, float, list[str]]]:
+        """用项目关键词画像给文本打分，作为 AI 段的线索与 AI 不可用时的候选排序。"""
+        norm = normalize_text(text, keep_spaces=True)
+        grams: set[str] = set()
+        for seg in _CJK_RE.findall(norm):
+            for n in (2, 3, 4):
+                for i in range(len(seg) - n + 1):
+                    grams.add(seg[i : i + n])
+        grams.update(_WORD_RE.findall(norm))
+        out: list[tuple[Project, float, list[str]]] = []
+        for p in self.registry.projects():
+            hit = [(k, w) for k, w in p.keywords.items() if k.lower() in grams]
+            if not hit:
+                continue
+            score = sum(w for _, w in hit)
+            out.append((p, score, [k for k, _ in sorted(hit, key=lambda kv: kv[1], reverse=True)[:5]]))
+        out.sort(key=lambda t: t[1], reverse=True)
+        return out
+
+    # ---------- 主入口 ----------
+    def assign(
+        self,
+        text: str,
+        *,
+        recent: list[dict[str, Any]] | None = None,
+        examples: list[dict[str, Any]] | None = None,
+        sticky: Project | None = None,
+        sticky_age_sec: float | None = None,
+        sticky_window_sec: float = 600.0,
+    ) -> Assignment:
+        projects = self.registry.projects()
+        if not projects:
+            return Assignment(source="none", reason="未登记任何项目", general=True)
+
+        hits = self.rule_hits(text)
+        strong = [h for h in hits if h[1] in ("jira", "path")]
+        if len(strong) == 1 or (strong and len({h[0].path for h in strong}) == 1):
+            p, kind, why = strong[0]
+            return Assignment(project=p, confidence=1.0, source=kind, reason=why)
+        if len(hits) == 1:
+            p, kind, why = hits[0]
+            return Assignment(project=p, confidence=0.95, source=kind, reason=why)
+
+        sticky_live = sticky is not None and sticky_age_sec is not None and sticky_age_sec <= sticky_window_sec
+        kw = self.keyword_scores(text)
+        # 多个项目同时被点名（如「把 X11 的配置同步到 Cooking3」）或没有任何点名 → AI 判定
+        candidates = [h[0] for h in hits] if len(hits) > 1 else []
+        if self.ai_call is not None:
+            ai = self._ai_assign(text, projects, candidates, kw, recent or [], examples or [], sticky if sticky_live else None)
+            if ai is not None:
+                if not ai.candidates:
+                    ai.candidates = candidates or [k[0] for k in kw[:3]]
+                return ai
+
+        # AI 不可用 / 失败的兜底
+        if candidates:
+            return Assignment(confidence=0.4, source="none", reason="同时提到多个项目", candidates=candidates)
+        if sticky_live and sticky is not None:
+            return Assignment(project=sticky, confidence=0.7, source="sticky", reason="沿用上一条消息的项目")
+        if kw:
+            top = kw[0]
+            second = kw[1][1] if len(kw) > 1 else 0.0
+            conf = 0.6 if top[1] > max(2.0, second * 2) else 0.35
+            return Assignment(
+                project=top[0] if conf >= 0.6 else None,
+                confidence=conf,
+                source="keyword",
+                reason=f"关键词：{'、'.join(top[2][:3])}",
+                candidates=[k[0] for k in kw[:3]],
+            )
+        return Assignment(source="none", confidence=0.0, reason="没有项目线索", general=True)
+
+    # ---------- AI 段 ----------
+    def build_ai_prompt(
+        self,
+        text: str,
+        projects: list[Project],
+        candidates: list[Project],
+        kw: list[tuple[Project, float, list[str]]],
+        recent: list[dict[str, Any]],
+        examples: list[dict[str, Any]],
+        sticky: Project | None,
+    ) -> str:
+        kw_map = {p.path: words for p, _s, words in kw}
+        lines = []
+        for p in projects:
+            top_kw = _clean_keywords(list(p.keywords)[:24])[:10]
+            parts = [f"- {p.name}"]
+            if p.aliases:
+                parts.append(f"别名:{'/'.join(p.aliases[:5])}")
+            if p.jira:
+                parts.append(f"Jira:{p.jira}")
+            if top_kw:
+                parts.append(f"近期关键词:{'、'.join(top_kw)}")
+            if p.description:
+                parts.append(f"简介:{p.description[:120]}")
+            if p.path in kw_map:
+                parts.append(f"【本条命中关键词:{'、'.join(kw_map[p.path])}】")
+            lines.append(" | ".join(parts))
+        recent_txt = "\n".join(
+            f"- {r.get('ago', '')}前 → {r.get('project') or '通用'}：{str(r.get('text') or '')[:60]}" for r in recent[-6:]
+        ) or "（无）"
+        ex_txt = "\n".join(f"- 「{str(e.get('text') or '')[:60]}」→ {e.get('project')}" for e in examples[-15:]) or "（无）"
+        cand_txt = "、".join(p.name for p in candidates) if candidates else "（无）"
+        sticky_txt = sticky.name if sticky else "（无）"
+        return (
+            "你是消息路由器。用户在钉钉群里给本机多个游戏项目派活，请判断下面这条消息应该交给哪个项目处理。\n"
+            "只输出一个 JSON，不要调用任何工具，不要输出其他文字：\n"
+            '{"project": "项目名 或 __general__ 或 空字符串", "confidence": 0~1, "reason": "一句话依据"}\n'
+            "规则：\n"
+            "- 与任何项目无关的通用问题（天气、闲聊、通用知识、电脑/网络设置等）→ project=\"__general__\"；\n"
+            "- 承接上文的短消息（如「再改一下」「那个按钮往左挪」）优先归给最近对话的项目；\n"
+            "- 用户纠正过的样本优先级最高；\n"
+            "- 拿不准就降低 confidence，不要硬猜；confidence ≥ 0.85 表示几乎确定。\n\n"
+            f"## 项目列表\n" + "\n".join(lines) + "\n\n"
+            f"## 规则段已点名的候选\n{cand_txt}\n\n"
+            f"## 最近对话所在项目\n{sticky_txt}\n\n"
+            f"## 最近路由记录\n{recent_txt}\n\n"
+            f"## 用户纠正过的样本\n{ex_txt}\n\n"
+            f"## 待判定消息\n{text.strip()[:1500]}"
+        )
+
+    def _ai_assign(self, text, projects, candidates, kw, recent, examples, sticky) -> Assignment | None:
+        prompt = self.build_ai_prompt(text, projects, candidates, kw, recent, examples, sticky)
+        try:
+            raw = self.ai_call(prompt) if self.ai_call else ""
+        except Exception:
+            return None
+        data = _parse_json_obj(raw)
+        if not data:
+            return None
+        name = str(data.get("project") or "").strip()
+        try:
+            conf = max(0.0, min(1.0, float(data.get("confidence") or 0)))
+        except (TypeError, ValueError):
+            conf = 0.0
+        reason = str(data.get("reason") or "").strip()[:80]
+        if name == GENERAL:
+            return Assignment(source="general", confidence=conf, reason=reason or "通用问题", general=True)
+        proj = self.registry.find_by_name(name) if name else None
+        if proj is None:
+            return Assignment(source="ai", confidence=min(conf, 0.3), reason=reason or "AI 未能确定项目")
+        return Assignment(project=proj, confidence=conf, source="ai", reason=reason)
+
+
+def _clean_keywords(words: list[str]) -> list[str]:
+    """去掉被更长关键词包含的 n-gram 碎片（「度小棋」被「深度小棋盘」覆盖时只留后者）。"""
+    out: list[str] = []
+    for w in sorted(words, key=len, reverse=True):
+        if any(w in o for o in out):
+            continue
+        out.append(w)
+    order = {w: i for i, w in enumerate(words)}
+    return sorted(out, key=lambda w: order.get(w, 0))
+
+
+def _parse_json_obj(raw: str) -> dict[str, Any] | None:
+    s = (raw or "").strip()
+    if not s:
+        return None
+    m = re.search(r"\{.*\}", s, re.S)
+    if not m:
+        return None
+    try:
+        obj = json.loads(m.group(0))
+    except Exception:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def make_cli_ai_call(executor: Any, *, model: str = "haiku", cwd: str = "", timeout_sec: int = 60, on_usage=None) -> Callable[[str], str]:
+    """用网关现有 ClaudeExecutor 以无工具模式调用小模型做路由判定。"""
+
+    def _call(prompt: str) -> str:
+        res = executor.run(
+            prompt,
+            cwd=cwd,
+            model=model,
+            effort="",
+            tool_mode="none",
+            timeout_sec=timeout_sec,
+            task_id=f"route-{int(time.time() * 1000)}",
+        )
+        if on_usage is not None and (getattr(res, "tokens", None) or getattr(res, "cost_usd", None) is not None):
+            try:
+                on_usage(res)
+            except Exception:
+                pass
+        return res.text if getattr(res, "ok", False) else ""
+
+    return _call

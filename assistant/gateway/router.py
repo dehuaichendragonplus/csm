@@ -27,7 +27,22 @@ COMMAND_ALIASES = {
     "task": "task",
     "do": "task",
     "run": "task",
+    "project": "project",
+    "proj": "project",
+    "p": "project",
+    "switch": "project",
+    "projects": "projects",
+    "ps": "projects",
+    "to": "to",
+    "mv": "to",
 }
+
+# 自然语言的切换 / 改派（仅整句匹配，避免误伤正常需求）
+SWITCH_RE = re.compile(r"^\s*(?:切换|切到|切去|进入|打开|去)(?:到|去)?\s*(?P<name>[^，,。]{2,30}?)\s*(?:项目|工程|仓库|目录)?\s*$")
+REASSIGN_RE = re.compile(
+    r"^\s*(?:改派|转派|转给|转到|派给|交给|改到|这(?:个|条)?(?:是|应该是|属于))\s*(?:到|给)?\s*(?P<name>[^，,。]{2,30}?)\s*(?:的|项目|那边)?\s*[。.!！]?\s*$"
+)
+CHOICE_RE = re.compile(r"^\s*(?P<n>[0-9])\s*[号个]?\s*$")
 
 # 识别像 /compact、/init、/review、/plugin:skill 这类 Claude CLI 命令（排除 /Volumes/Work/... 等路径）
 CLAUDE_SLASH_RE = re.compile(r"^/[A-Za-z][A-Za-z0-9_:-]*(?:\s|$)")
@@ -35,7 +50,7 @@ CLAUDE_SLASH_RE = re.compile(r"^/[A-Za-z][A-Za-z0-9_:-]*(?:\s|$)")
 
 @dataclasses.dataclass
 class ParsedCommand:
-    name: str  # help/status/new/cwd/model/tasks/stop/task
+    name: str  # help/status/new/cwd/model/tasks/stop/task/project/projects/to
     arg: str = ""
 
 
@@ -76,9 +91,36 @@ def extract_ref_tag(text: str) -> str:
     return m.group(1).lower() if m else ""
 
 
+def match_switch(text: str) -> str:
+    m = SWITCH_RE.match(text or "")
+    return m.group("name") if m else ""
+
+
+def match_reassign(text: str) -> str:
+    m = REASSIGN_RE.match(text or "")
+    return m.group("name") if m else ""
+
+
+def match_choice(text: str) -> int | None:
+    m = CHOICE_RE.match(text or "")
+    return int(m.group("n")) if m else None
+
+
 def format_help(cfg: dict[str, Any]) -> str:
     prefix = cfg.get("require_prefix") or ""
     pf_hint = f"\n- 当前触发前缀：`{prefix}`" if prefix else ""
+    smart = ""
+    if cfg.get("smart_routing", True):
+        smart = (
+            "\n**智能项目分配（多项目并行）**\n"
+            "- 直接说需求或发语音，网关会自动判断归属项目（提到项目名/别名/简称如 `x11`、Jira 单号、路径最准），各项目独立会话并行\n"
+            "- 判断不准时会问你，回复数字即可；通用问题（天气等）走通用助手\n"
+            "- 引用某条回复继续说：自动回到那条回复所在的项目\n"
+            "- `/project <项目>`（或说「切换到 x11」）：固定当前项目；`/project off` 取消固定\n"
+            "- `/projects`：查看可分配项目与各项目会话状态\n"
+            "- `/to <项目>`（或引用后说「改派 cooking3」）：把派错的消息改派到别的项目，网关会记住这次纠正\n"
+            "- `/stop <项目>`：只停某个项目；`/new <项目>`：只重开某个项目的会话\n"
+        )
     return (
         "### Claude 网关说明\n\n"
         "- 直接发消息即可：Claude 会自动判断是讨论咨询还是动手执行任务（支持多轮上下文）\n"
@@ -91,8 +133,42 @@ def format_help(cfg: dict[str, Any]) -> str:
         "- `/status`：查看当前状态、模型、思考度与目录\n"
         "- `/stop`：中止当前正在执行的任务\n"
         "- **其他任意 `/命令`**（如 `/compact`、`/init`、`/review`、自定义 Skill/Command）：会**原样透传给 Claude CLI 执行**"
-        f"{pf_hint}"
+        f"{pf_hint}\n{smart}"
     )
+
+
+def format_projects(
+    projects: list[Any],
+    sessions: list[dict[str, Any]],
+    live: list[dict[str, Any]],
+    pinned: str = "",
+) -> str:
+    """项目看板：可分配项目 + 各项目会话 / 运行状态。"""
+    live_by = {x.get("cwd"): x for x in live}
+    sess_by = {x.get("cwd"): x for x in sessions}
+    lines = ["### 项目看板", ""]
+    if pinned:
+        lines.append(f"📌 当前固定项目：**{pinned}**（`/project off` 取消）\n")
+    active = [p for p in projects if p.path in live_by or p.path in sess_by]
+    if active:
+        lines.append("**有会话的项目**")
+        for p in active:
+            lv = live_by.get(p.path) or {}
+            ss = sess_by.get(p.path) or {}
+            if lv.get("in_flight"):
+                st = f"⏳ 处理中（{lv['in_flight']} 条）" + (f" · {str(lv.get('stage') or '')[:30]}" if lv.get("stage") else "")
+            elif lv.get("alive"):
+                st = "🟢 空闲（进程常驻）"
+            else:
+                st = "💤 已回收（可续接）"
+            turns = ss.get("turns")
+            lines.append(f"- **{p.name}** · {st}" + (f" · {turns} 轮" if turns else ""))
+        lines.append("")
+    lines.append("**可分配项目**（名称 / 别名）")
+    for p in projects:
+        alias = "、".join(p.aliases[:3])
+        lines.append(f"- {p.name}" + (f"（{alias}）" if alias else "") + ("" if p.source != "scan" else " · 自动发现"))
+    return "\n".join(lines)
 
 
 def format_status(

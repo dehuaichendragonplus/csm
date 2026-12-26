@@ -99,9 +99,16 @@ def parse_structured_tail(text: str) -> dict[str, Any]:
         return {}
 
 
-def build_agent_prompt(user_prompt: str, cwd: str) -> str:
+def build_agent_prompt(user_prompt: str, cwd: str, project: str = "") -> str:
+    route_hint = (
+        f"本条消息由钉钉网关智能分配到项目「{project}」。如果需求明显不属于这个项目，不要改动任何文件，"
+        "直接以 `MISROUTE:` 开头回复并说明应该属于哪个项目。\n"
+        if project
+        else ""
+    )
     return (
         f"你是用户的 Claude 工作助手（默认工作目录：{cwd or '未指定'}）。\n"
+        f"{route_hint}"
         "请自己判断用户消息的意图，无需用户切换模式：\n"
         "- 如果是提问、讨论、头脑风暴、查资料或解释代码：直接清晰回答，不要擅自改动文件；\n"
         "- 如果是需要处理的工作、改代码、修 bug、排查问题或执行命令：直接在工作目录里动手完成，并简要说明做了什么与验证结果；\n"

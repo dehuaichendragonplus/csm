@@ -73,7 +73,12 @@ def _default_state() -> dict[str, Any]:
         "seen_ids": [],
         "sent_ids": [],
         "sent_fingerprints": [],  # [[fp, ts], ...]
-        "active_session": None,   # {"session_id", "cwd", "model", "updated_at", "turns"}
+        "active_session": None,   # {"session_id", "cwd", "model", "updated_at", "turns"}（最近一次使用的会话，兼容旧 UI）
+        "sessions": {},           # cwd -> {"session_id", "cwd", "model", "turns", "project", "updated_at"}（多项目并行）
+        "route_recent": [],       # [{"ts", "project", "cwd", "text"}] 最近路由记录（供承接上下文 / AI 判定）
+        "route_examples": [],     # [{"text", "project"}] 用户改派纠正样本
+        "route_pinned": "",       # /project 固定的项目目录
+        "route_pending": None,    # 待用户确认的分配 {"tag", "text", "options": [cwd], "names": [..], "ts", "msg"}
         "tasks": {},              # task_id -> task dict
         "task_order": [],         # [task_id, ...] newest last
         "msg_map": {},            # short_tag or message_id -> {"kind", "id", "session_id", "cwd"}
@@ -240,8 +245,89 @@ class GatewayStore:
     def clear_active_session(self) -> None:
         with self._lock:
             self._state["active_session"] = None
+            self._state["sessions"] = {}
             self._state["usage_session"] = _empty_bucket()
             self._save_unlocked()
+
+    # ---------- 多项目会话 ----------
+    def get_session(self, cwd: str) -> dict[str, Any] | None:
+        with self._lock:
+            sess = (self._state.get("sessions") or {}).get(cwd)
+            if isinstance(sess, dict):
+                return dict(sess)
+            act = self._state.get("active_session")
+            # 兼容升级前只记录单会话的数据
+            if isinstance(act, dict) and act.get("cwd") == cwd:
+                return dict(act)
+            return None
+
+    def set_session(self, session_id: str, cwd: str, model: str, turns: int = 1, project: str = "") -> None:
+        with self._lock:
+            rec = {
+                "session_id": session_id,
+                "cwd": cwd,
+                "model": model,
+                "turns": turns,
+                "project": project,
+                "updated_at": _now_str(),
+            }
+            self._state.setdefault("sessions", {})[cwd] = rec
+            self._state["active_session"] = dict(rec)
+            self._save_unlocked()
+
+    def clear_session(self, cwd: str) -> None:
+        with self._lock:
+            (self._state.get("sessions") or {}).pop(cwd, None)
+            act = self._state.get("active_session")
+            if isinstance(act, dict) and act.get("cwd") == cwd:
+                self._state["active_session"] = None
+            self._save_unlocked()
+
+    def list_sessions(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [dict(v) for v in (self._state.get("sessions") or {}).values() if isinstance(v, dict)]
+
+    # ---------- 路由记忆 ----------
+    def add_route_recent(self, project: str, cwd: str, text: str) -> None:
+        with self._lock:
+            lst = list(self._state.get("route_recent") or [])
+            lst.append({"ts": time.time(), "project": project, "cwd": cwd, "text": (text or "")[:200]})
+            self._state["route_recent"] = lst[-30:]
+            self._save_unlocked()
+
+    def route_recent(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [dict(x) for x in (self._state.get("route_recent") or [])]
+
+    def add_route_example(self, text: str, project: str) -> None:
+        with self._lock:
+            lst = [x for x in (self._state.get("route_examples") or []) if x.get("text") != (text or "")[:200]]
+            lst.append({"text": (text or "")[:200], "project": project, "at": _now_str()})
+            self._state["route_examples"] = lst[-60:]
+            self._save_unlocked()
+
+    def route_examples(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [dict(x) for x in (self._state.get("route_examples") or [])]
+
+    def get_pinned(self) -> str:
+        with self._lock:
+            return str(self._state.get("route_pinned") or "")
+
+    def set_pinned(self, cwd: str) -> None:
+        with self._lock:
+            self._state["route_pinned"] = cwd or ""
+            self._save_unlocked()
+
+    def set_route_pending(self, pending: dict[str, Any] | None) -> None:
+        with self._lock:
+            self._state["route_pending"] = dict(pending) if pending else None
+            self._save_unlocked()
+
+    def get_route_pending(self) -> dict[str, Any] | None:
+        with self._lock:
+            p = self._state.get("route_pending")
+            return dict(p) if isinstance(p, dict) else None
 
     def record_usage(
         self,

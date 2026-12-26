@@ -46,6 +46,18 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "asr_cmd": "",             # 可选：自定义本地语音转文字命令（支持 {audio} 占位符）
     "dws_bin": "",
     "claude_bin": "",
+    # ---- 智能项目分配（多项目并行会话） ----
+    "smart_routing": True,         # 开启后按消息内容自动分配到本机项目目录，各项目独立会话并行
+    "project_sources": ["~/Library/Application Support/CSM/dingtalk-assistant"],  # 只读：含 projects.json / module_index.json 的目录或文件
+    "projects_extra": [],          # 手工补充项目：[{"name", "path", "aliases", "keywords", "description"}]
+    "scan_sibling_repos": True,    # 自动把已登记项目同级目录下的其他 git 仓库也纳入候选
+    "route_ai": True,              # 规则判不出时用 AI 判定
+    "route_model": "haiku",
+    "route_auto_threshold": 0.85,  # ≥ 此置信度直接派发
+    "route_ask_threshold": 0.5,    # 介于两者之间：问一句（回数字确认）；低于：列候选反问
+    "route_sticky_sec": 600,       # 多久内的短消息默认承接上一条的项目
+    "max_live_sessions": 4,        # 最多同时保持的项目会话进程数
+    "live_idle_sec": 1800,         # 空闲多久回收会话进程（保留 session_id，可续接）
 }
 
 _VALID_SENDER_MODES = {"webhook", "dws_user"}
@@ -53,6 +65,14 @@ _VALID_CHAT_TOOLS = {"readonly", "none", "edit"}
 _VALID_TASK_TOOLS = {"edit", "readonly"}
 _VALID_PERM_MODES = {"acceptEdits", "auto", "bypassPermissions", "default"}
 _VALID_EFFORTS = {"", "low", "medium", "high", "xhigh", "max"}
+
+
+def _clamp_float(value: Any, default: float, lo: float, hi: float) -> float:
+    try:
+        f = float(value)
+    except Exception:
+        f = default
+    return max(lo, min(hi, f))
 
 
 def config_path(data_dir: str) -> str:
@@ -87,6 +107,17 @@ def normalize_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     cfg["notify_at_me"] = bool(cfg["notify_at_me"])
     cfg["notify_progress"] = bool(cfg["notify_progress"])
     cfg["reply_with_prefix"] = bool(cfg["reply_with_prefix"])
+    cfg["smart_routing"] = bool(cfg["smart_routing"])
+    cfg["scan_sibling_repos"] = bool(cfg["scan_sibling_repos"])
+    cfg["route_ai"] = bool(cfg["route_ai"])
+    cfg["project_sources"] = _clean_str_list(cfg.get("project_sources"))
+    cfg["projects_extra"] = [x for x in (cfg.get("projects_extra") or []) if isinstance(x, dict)] if isinstance(cfg.get("projects_extra"), list) else []
+    cfg["route_model"] = str(cfg.get("route_model") or "haiku").strip() or "haiku"
+    cfg["route_auto_threshold"] = _clamp_float(cfg.get("route_auto_threshold"), 0.85, 0.3, 1.0)
+    cfg["route_ask_threshold"] = min(_clamp_float(cfg.get("route_ask_threshold"), 0.5, 0.0, 1.0), cfg["route_auto_threshold"])
+    cfg["route_sticky_sec"] = _clamp_int(cfg.get("route_sticky_sec"), 600, 0, 86400)
+    cfg["max_live_sessions"] = _clamp_int(cfg.get("max_live_sessions"), 4, 1, 12)
+    cfg["live_idle_sec"] = _clamp_int(cfg.get("live_idle_sec"), 1800, 60, 86400)
     for k in (
         "group_id",
         "group_name",
