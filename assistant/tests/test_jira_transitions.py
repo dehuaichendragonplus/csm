@@ -295,10 +295,9 @@ class TestJiraTransitions(unittest.TestCase):
             self.assertIn("未变为「已解决」", msg)
             self.assertEqual(autorun.S["tasks"][tid]["status"], "review")
             self.assertNotIn("jira", autorun.S["tasks"][tid]["applied"])
-            self.assertEqual(len(wf_fail.comments), 1)
-            self.assertTrue(autorun.S["tasks"][tid].get("jira_comment_at"))
+            self.assertEqual(wf_fail.comments, [], "没流转成功就不发评论")
 
-            # 重试成功：不重复发评论；工作流已自动转给 chao.guo 时不再多调一次 PUT assignee
+            # 重试成功：补发一次评论；工作流已自动转回提单人时不再多调一次 PUT assignee
             wf_ok = FakeJiraWorkflow("处理中", BUB3_WORKFLOW, auto_assign_reporter_on_resolve=True)
             with mock.patch.object(autorun, "jira_call", side_effect=wf_ok.call), \
                  mock.patch.object(autorun.agent, "notify"), \
@@ -306,10 +305,50 @@ class TestJiraTransitions(unittest.TestCase):
                  mock.patch.object(autorun, "cleanup_worktree"):
                 ok2, _ = autorun.apply(tid, {"jira": True})
             self.assertTrue(ok2)
-            self.assertEqual(len(wf_ok.comments), 0)
+            self.assertEqual(len(wf_ok.comments), 1)
             self.assertEqual(wf_ok.assign_puts, [])
             self.assertEqual(autorun.S["tasks"][tid]["status"], "done")
             self.assertIn("jira", autorun.S["tasks"][tid]["applied"])
+        finally:
+            autorun.S["tasks"].pop(tid, None)
+
+    def test_apply_comments_after_resolved(self):
+        """评论通知带的是评论那一刻的工单状态：必须先流转再评论，否则钉钉会在「已解决」之后又收到一条「处理中」"""
+        tid = "t_jira_order"
+        autorun.S["tasks"][tid] = {
+            "id": tid, "source": "jira", "ref": "MX11-1", "title": "MX11-1 测试", "project": "MergeX11", "repo": "/tmp",
+            "base_branch": "main", "status": "review", "applied": {"merge": "x", "push": "x"}, "pushed_sha": "abc1234",
+            "meta": {}, "final": {"jira_comment": "【修复说明】已修复"},
+        }
+        wf = FakeJiraWorkflow("处理中", BUB3_WORKFLOW, auto_assign_reporter_on_resolve=True)
+        seen, fail = [], [True]
+
+        def call(method, path, body=None):
+            if method == "POST" and path.endswith("/comment"):
+                seen.append(wf.status)
+                if fail[0]:
+                    raise OSError("网络错误")
+            return wf.call(method, path, body)
+
+        try:
+            with mock.patch.object(autorun, "jira_call", side_effect=call), \
+                 mock.patch.object(autorun.agent, "notify"), \
+                 mock.patch.object(autorun, "save"), \
+                 mock.patch.object(autorun, "cleanup_worktree"):
+                ok, _ = autorun.apply(tid, {"jira": True})
+                t = autorun.S["tasks"][tid]
+                self.assertFalse(ok)
+                self.assertEqual(t["status"], "review")
+                # 已流转、评论没发出去：不能被当成「在别处解决」关掉，要留着重试
+                autorun._reassign_checked.clear()
+                with mock.patch.dict(autorun.HOOKS, {"jira_assigned": lambda k: False}):
+                    autorun.check_reassigned()
+                self.assertEqual(t["status"], "review")
+                fail[0] = False
+                ok, msg = autorun.apply(tid, {"jira": True})
+            self.assertTrue(ok, msg)
+            self.assertEqual(seen, ["已解决", "已解决"])
+            self.assertEqual(len(wf.comments), 1)
         finally:
             autorun.S["tasks"].pop(tid, None)
 

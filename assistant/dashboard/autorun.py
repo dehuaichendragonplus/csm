@@ -2391,6 +2391,7 @@ def _try_jira_start(t, tid, reason="开工", allow_reopen=False):
         if ok_js:
             with lock:
                 t["jira_started_at"] = now()
+                t.pop("jira_resolved_at", None)      # 打回后重新开工
                 save()
         ledger(tid, "jira_start", ok_js, f"[{reason}] {js_msg}")
     except Exception as ex:
@@ -2706,16 +2707,11 @@ def apply(tid, actions, reply_text=None, jira_text=None, auto=False, via="panel"
                 text = jira_text or final.get("jira_comment") or final.get("summary") or ""
                 if t.get("pushed_sha"):
                     text += f"\n\n分支 {base}，提交 {t['pushed_sha']}"
-                if not t.get("jira_comment_at"):
-                    if text.strip():
-                        jira_call("POST", f"/rest/api/2/issue/{t['ref']}/comment", {"body": text})
-                        with lock:
-                            t["jira_comment_at"] = now()
-                            save()
-                    c_note = "评论" if text.strip() else "跳过空评论"
-                else:
-                    c_note = "已评论（不重复发）"
+                # 先流转再评论：Jira 的钉钉通知带的是事件发生那一刻的状态，先评论的话「处理中」那条可能排在「已解决」后面，像是工单又被退回
                 res = jira_resolve_issue(t["ref"])
+                with lock:
+                    t["jira_resolved_at"] = now()      # 后面评论失败时，别把它当成在别处解决的单关掉
+                    save()
                 back = (t["meta"].get("reopen") or {}).get("assign_back")
                 assign_note = ""
                 if back and res.get("assignee_name") != back:        # 返工：工作流未自动转回时才补指派回打回的人
@@ -2726,7 +2722,16 @@ def apply(tid, actions, reply_text=None, jira_text=None, auto=False, via="panel"
                         ledger(tid, "jira_assign", False, f"指派回 {back} 失败：{ex}")
                 elif res.get("assignee_display"):
                     assign_note = f"（经办人：{res['assignee_display']}）"
-                ledger(tid, "jira", True, f"{c_note} + {res['detail']}{assign_note}")
+                if not t.get("jira_comment_at"):
+                    if text.strip():
+                        jira_call("POST", f"/rest/api/2/issue/{t['ref']}/comment", {"body": text})
+                        with lock:
+                            t["jira_comment_at"] = now()
+                            save()
+                    c_note = "评论" if text.strip() else "跳过空评论"
+                else:
+                    c_note = "已评论（不重复发）"
+                ledger(tid, "jira", True, f"{res['detail']}{assign_note} + {c_note}")
             elif a == "reply":
                 text = reply_text or final.get("reply_draft") or ""
                 if not text.strip():
@@ -3283,7 +3288,7 @@ def check_reassigned():
     for t in list(S["tasks"].values()):
         if t["source"] != "jira" or t["status"] not in ("awaiting", "queued", "running", "desktop", "review", "error"):
             continue
-        if (t.get("applied") or {}).get("jira"):      # 引擎自己流转的，后面的动作照常走完
+        if (t.get("applied") or {}).get("jira") or t.get("jira_resolved_at"):      # 引擎自己流转的，后面的动作照常走完
             continue
         if HOOKS["jira_assigned"](t["ref"]):
             t.pop("reassigned_to", None)      # 又回到我名下：之后再被改派要重新提醒
