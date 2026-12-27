@@ -12,6 +12,7 @@ import uuid
 from typing import Any
 
 from . import compat
+from .media import image_blocks
 
 
 READONLY_TOOLS = [
@@ -33,6 +34,27 @@ READONLY_TOOLS = [
 ]
 DENY_EDIT_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"]
 
+MISROUTE_HINT = (
+    "消息由钉钉网关自动分配到本项目，可能分错。如果某条用户消息（先看完它附带的截图）明显属于另一个项目，"
+    "不要在这里处理、也不要去改或查那个项目，在回复里单独写一行「MISROUTE: 项目名」，网关会把那条消息转过去；"
+    "正在做的本项目任务照常继续。用户明确要求在这里跨项目操作或对比时除外。"
+)
+WAIT_HINT = (
+    "后台任务约定：如果你结束这一轮只是为了等后台任务（run_in_background 的命令、Monitor、后台子代理等）的结果，"
+    "活还没做完、收到完成通知后会继续，就把回复的第一行写成「WAITING: 一句话说明在等什么」。"
+    "这种回复只显示在进度窗，不会发给用户，所以最终回复要写全结论，不要假设用户看过中间说明；"
+    "等待期间用户追加了消息，照常把答复写在这一行后面，会发给用户。"
+    "活已经做完、需要用户确认或操作、或者后台只是留着开发服务器这类常驻进程时，不要写 WAITING，正常回复。"
+)
+_WAITING_RE = re.compile(r"^[\s*_`>]*WAITING[*_`]*\s*[:：][*_`]*\s*", re.I)
+
+
+def strip_waiting(text: str) -> tuple[str, bool]:
+    """去掉回复开头的 WAITING 标记，返回 (正文, 是否带标记)。"""
+    body, n = _WAITING_RE.subn("", text or "", count=1)
+    return body.strip(), n > 0
+
+
 _JSON_BLOCK_RE = re.compile(r"```json\s*(\{[\s\S]*?\})\s*```", re.I)
 
 
@@ -50,6 +72,9 @@ class ExecutionResult:
     changes: list[str] = dataclasses.field(default_factory=list)
     error: str = ""
     consumed: int = 1  # 本次 result 处理了几条用户消息（执行中追加的会被并进当前轮，只回一个 result）
+    waiting: bool = False  # 只是停下来等后台任务，活还没做完：consumed 是目前挂着、等最终结论的消息条数
+    answers_user: bool = False  # waiting 时用户又发来消息，这一轮是在答复他，要发出去
+    auto: bool = False  # 没有对应的用户消息（后台任务完成后自动唤醒的一轮）
 
 
 def _friendly_error(msg: str) -> str:
@@ -104,7 +129,7 @@ def parse_structured_tail(text: str) -> dict[str, Any]:
 def build_agent_prompt(user_prompt: str, cwd: str, project: str = "") -> str:
     route_hint = (
         f"本条消息由钉钉网关智能分配到项目「{project}」。如果需求明显不属于这个项目，不要改动任何文件，"
-        "直接以 `MISROUTE:` 开头回复并说明应该属于哪个项目。\n"
+        "回复里单独写一行 `MISROUTE: 项目名`，网关会转过去。\n"
         if project
         else ""
     )
@@ -164,13 +189,22 @@ class ClaudeExecutor:
         timeout_sec: int = 300,
         task_id: str = "",
         extra_args: list[str] | None = None,
+        images: list[str] | None = None,
     ) -> ExecutionResult:
         ok, exe_or_err = self.available()
         if not ok:
             return ExecutionResult(ok=False, text="", status="error", error=exe_or_err)
 
         work_dir = cwd if cwd and os.path.isdir(cwd) else os.getcwd()
-        cmd = [exe_or_err, "-p", prompt, "--output-format", "json"]
+        blocks = image_blocks(images or [])
+        if blocks:  # 带图只能走 stream-json 输入
+            cmd = [exe_or_err, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+            payload = json.dumps(
+                {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": prompt}, *blocks]}}, ensure_ascii=False
+            ) + "\n"
+        else:
+            cmd = [exe_or_err, "-p", prompt, "--output-format", "json"]
+            payload = None
         if session_id:
             cmd += ["--resume", session_id]
         if model:
@@ -209,7 +243,7 @@ class ClaudeExecutor:
                 compat.wrap_cmd(cmd),
                 cwd=work_dir,
                 env=compat.build_utf8_env(base=compat.clean_child_env()),
-                stdin=subprocess.DEVNULL,  # 否则 CLI 会先等 3 秒 stdin
+                stdin=subprocess.PIPE if payload else subprocess.DEVNULL,  # 不给输入时要关掉，否则 CLI 会先等 3 秒 stdin
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -224,7 +258,7 @@ class ClaudeExecutor:
             with self._lock:
                 self._procs[task_id] = proc
         try:
-            stdout, stderr = proc.communicate(timeout=max(10, int(timeout_sec)))
+            stdout, stderr = proc.communicate(input=payload, timeout=max(10, int(timeout_sec)))
         except subprocess.TimeoutExpired:
             compat.terminate_process_tree(proc, timeout=5.0)
             dur = time.monotonic() - started
@@ -248,6 +282,10 @@ class ClaudeExecutor:
             return ExecutionResult(ok=False, text="", status="cancelled", duration_sec=dur, error="已按指令中止")
 
         try:
+            if payload:
+                stdout = next((ln for ln in reversed((stdout or "").splitlines()) if '"type":"result"' in ln.replace(" ", "")), "")
+                if not stdout:
+                    raise ValueError("no result")
             out = json.loads(stdout or "{}")
         except ValueError:
             err = _friendly_error(stderr or stdout or "claude CLI 无输出")
@@ -303,6 +341,9 @@ class ClaudeExecutor:
         on_activity=None,
         on_progress=None,
         on_exit=None,
+        on_turn=None,
+        on_background=None,
+        system_hint: str = "",
         extra_args: list[str] | None = None,
     ) -> "PersistentClaudeSession":
         ok, exe_or_err = self.available()
@@ -321,6 +362,9 @@ class ClaudeExecutor:
             on_activity=on_activity,
             on_progress=on_progress,
             on_exit=on_exit,
+            on_turn=on_turn,
+            on_background=on_background,
+            system_hint=system_hint,
             extra_args=extra_args,
         )
 
@@ -353,7 +397,16 @@ def progress_notes(ev: dict[str, Any]) -> list[str]:
     blocks = msg.get("content")
     if ev.get("type") != "assistant" or ev.get("parent_tool_use_id") or not isinstance(blocks, list):
         return []
-    return [str(b["text"]).strip()[:600] for b in blocks if isinstance(b, dict) and b.get("type") == "text" and str(b.get("text") or "").strip()]
+    texts = [strip_waiting(str(b.get("text") or ""))[0] for b in blocks if isinstance(b, dict) and b.get("type") == "text"]
+    return [t[:600] for t in texts if t]
+
+
+def _with_system_hint(cmd: list[str], hint: str) -> None:
+    """--append-system-prompt 只认一个：已有就接在后面。"""
+    if "--append-system-prompt" in cmd:
+        cmd[cmd.index("--append-system-prompt") + 1] += "\n" + hint
+    else:
+        cmd += ["--append-system-prompt", hint]
 
 
 def _append_permission_args(
@@ -403,6 +456,9 @@ class PersistentClaudeSession:
         on_activity=None,
         on_progress=None,
         on_exit=None,
+        on_turn=None,
+        on_background=None,
+        system_hint: str = "",
         extra_args: list[str] | None = None,
     ):
         self.cwd = cwd if cwd and os.path.isdir(cwd) else os.getcwd()
@@ -416,11 +472,18 @@ class PersistentClaudeSession:
         self._on_activity = on_activity
         self._on_progress = on_progress
         self._on_exit = on_exit
+        self._on_turn = on_turn  # 开始干活（含后台任务完成后的自动唤醒）
+        self._on_background = on_background  # 后台任务清单有变化
+        self.resumed_id = self.session_id  # 续接的旧会话：CLI 报的累计费用会接着旧值往上加
         self._write_lock = threading.Lock()
         self._closed = False
         self._stderr_lines: list[str] = []
         self._sent_ids: set[str] = set()  # 已写入 stdin、尚未被吸收的消息
         self._absorbed = 0  # 上一个 result 之后被吸收的条数
+        self._held = 0  # 已吸收、但在等后台任务出结论的条数
+        self._in_turn = False
+        self._background: list[str] = []  # 正在跑的后台任务说明
+        self._wake_due = False  # 后台任务已完成、通知还没被当前轮读到 → 本轮结束后会自动再起一轮
 
         cmd = [
             exe,
@@ -444,6 +507,7 @@ class PersistentClaudeSession:
             tool_mode=self.tool_mode,
             permission_mode=self.permission_mode,
         )
+        _with_system_hint(cmd, WAIT_HINT + (f"\n{system_hint}" if system_hint else ""))
         if extra_args:
             cmd += list(extra_args)
 
@@ -495,6 +559,44 @@ class PersistentClaudeSession:
             self._sent_ids.discard(mid)
             return False
 
+    def release_held(self) -> None:
+        """宿主不再等后台任务、已自行收尾：挂着的消息不再计入下一个 result。"""
+        self._held = 0
+
+    def _track_state(self, ev: dict[str, Any]) -> None:
+        """跟踪「在干活 / 后台还有什么在跑 / 会不会自动唤醒」。"""
+        kind, sub = ev.get("type"), ev.get("subtype")
+        if kind == "system" and sub == "background_tasks_changed":
+            tasks = ev.get("tasks") if isinstance(ev.get("tasks"), list) else []
+            self._background = [str(t.get("description") or t.get("task_type") or "后台任务").strip()[:80] for t in tasks if isinstance(t, dict)]
+            if self._on_background:
+                self._on_background(list(self._background))
+        elif kind == "system" and sub == "task_notification":
+            self._wake_due = True
+        elif ev.get("parent_tool_use_id"):
+            return  # 子代理内部的事件不代表主会话在干活
+        elif kind == "assistant" and not self._in_turn:
+            self._in_turn = True
+            self._wake_due = False
+            if self._on_turn:
+                self._on_turn()
+        elif kind == "user" and self._in_turn:
+            self._wake_due = False  # 工具结果返回时，排队的完成通知会一并被读到
+
+    def _settle(self, res: ExecutionResult) -> None:
+        """一轮结束：算清处理了几条消息，是真做完了还是在等后台任务。"""
+        fresh, self._absorbed = self._absorbed, 0
+        res.text, marked = strip_waiting(res.text)
+        res.auto = self._held + fresh == 0
+        res.waiting = bool(res.ok and marked and (self._background or self._wake_due))
+        if res.waiting:
+            res.answers_user = self._held > 0 and fresh > 0
+            self._held += fresh
+            res.consumed = self._held
+        else:
+            res.consumed, self._held = max(1, self._held + fresh), 0
+        self._in_turn = False
+
     def stop(self) -> None:
         self._closed = True
         try:
@@ -535,6 +637,7 @@ class PersistentClaudeSession:
                         self.session_id = sid
                         if self._on_session:
                             self._on_session(sid)
+                    self._track_state(ev)
                     # 解析 Claude 中间工具调用步骤，供桌面端实时进度卡片展示
                     if ev.get("type") == "assistant" and self._on_activity:
                         msg_obj = ev.get("message") if isinstance(ev.get("message"), dict) else {}
@@ -551,7 +654,6 @@ class PersistentClaudeSession:
                         self._absorbed += 1
                     if ev.get("type") != "result":
                         continue
-                    consumed, self._absorbed = max(1, self._absorbed), 0
                     dur = float(ev.get("duration_ms") or 0) / 1000.0
                     cost = ev.get("total_cost_usd")
                     tokens = extract_tokens(ev)
@@ -584,7 +686,7 @@ class PersistentClaudeSession:
                             questions=[str(q).strip() for q in (tail.get("questions") or []) if str(q).strip()],
                             changes=[str(c).strip() for c in (tail.get("changes") or []) if str(c).strip()],
                         )
-                    res.consumed = consumed
+                    self._settle(res)
                     if self._on_result:
                         self._on_result(res)
             except Exception:

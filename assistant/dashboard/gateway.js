@@ -930,6 +930,7 @@
       const run = it.in_flight > 0;
       const sub = run
         ? (it.stage ? stageLabel(it.stage) : `处理中（${it.in_flight} 条）`)
+        : it.background ? `后台还有 ${it.background} 个任务在跑`
         : (it.last_text ? `${it.last_role === "user" ? "我：" : ""}${it.last_text}` : (it.kind === "general" ? "天气、闲聊等与项目无关的问题" : "暂无消息"));
       const subQ = it.queued ? `${sub} · 排队 ${it.queued} 条` : sub;
       const k = encodeJsArg(it.key);
@@ -972,7 +973,7 @@
   }
 
   function calcSideSig() {
-    return JSON.stringify([SCOPE, OVERVIEW.map(x => [x.key, x.in_flight, x.alive, x.stage, x.last_ts, x.last_text, x.pinned, x.msg_count, x.queued, x.has_session]), TASKS.slice(0, 8).map(t => t.id + t.status), APPROVALS.map(a => a.id)]);
+    return JSON.stringify([SCOPE, OVERVIEW.map(x => [x.key, x.in_flight, x.background, x.alive, x.stage, x.last_ts, x.last_text, x.pinned, x.msg_count, x.queued, x.has_session]), TASKS.slice(0, 8).map(t => t.id + t.status), APPROVALS.map(a => a.id)]);
   }
 
   function patchSide() {

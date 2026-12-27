@@ -521,15 +521,22 @@ class FeaturesMixin:
             return []
         return projects
 
-    def _launch_fanout(self, projects: list, text: str, msg: GatewayMessage, cfg: dict[str, Any], note: str) -> None:
+    def _launch_fanout(self, projects: list, text: str, msg: GatewayMessage, cfg: dict[str, Any], note: str,
+                       parts: dict[str, dict[str, str]] | None = None, leftover: list[str] | None = None) -> None:
         gid = self._new_tag()
         items = {p.path: {"project": p.name, "status": "running", "summary": ""} for p in projects}
         self.store.update_kv("fanout", lambda st: {**{k: v for k, v in (st or {}).items() if time.time() - float(v.get("ts") or 0) < 86400}, gid: {"text": text[:300], "items": items, "ts": time.time()}}, {})
-        names = "、".join(p.name for p in projects)
-        self.push("已拆分", f"🔀 这条涉及 {len(projects)} 个项目，已拆成子任务并行：{names}。各自做完会分别回复，全部完成后再发汇总。", reply_to=self._reply_to_of(msg, cfg))
+        parts = parts or {}
+        mine = {p.path: str((parts.get(p.path) or {}).get("text") or "").strip() for p in projects}
+        if len(set(mine.values())) > 1:  # 各项目说的不是同一件事：把怎么拆的列出来，拆错了一眼能看到
+            names = "\n" + "\n".join(f"- **{p.name}**：{mine[p.path][:80] or '（见原消息）'}" for p in projects) + "\n\n"
+        else:
+            names = "、".join(p.name for p in projects) + "。"
+        lost = f"\n\n⚠️ 这部分没认出是哪个项目，请单独再说一次：{'；'.join(leftover)[:200]}" if leftover else ""
+        self.push("已拆分", f"🔀 这条涉及 {len(projects)} 个项目，已拆成子任务并行：{names}各自做完会分别回复，全部完成后再发汇总。{lost}", reply_to=self._reply_to_of(msg, cfg))
         for i, p in enumerate(projects, 1):
-            sub = f"{text}\n\n[多项目任务拆分：这是其中「{p.name}」的部分（{i}/{len(projects)}，其余项目：{'、'.join(q.name for q in projects if q.path != p.path)}）。只处理本项目。]"
-            decision = {"cwd": p.path, "project": p, "note": f"{note or '多项目拆分'}（{i}/{len(projects)}）", "text": sub, "meta": {"fanout": gid}}
+            sub = f"{text}\n\n[多项目任务拆分：这是其中「{p.name}」的部分（{i}/{len(projects)}，其余项目：{'、'.join(q.name for q in projects if q.path != p.path)}）。只处理本项目{f'的部分：「{mine[p.path]}」' if mine[p.path] else ''}。]"
+            decision = {"cwd": p.path, "project": p, "note": f"{note or '多项目拆分'}（{i}/{len(projects)}）", "text": sub, "meta": {"fanout": gid}, "kind": (parts.get(p.path) or {}).get("kind") or ""}
             self._launch_turn(decision, msg, cfg, sub)
 
     def _fanout_done(self, gid: str, cwd: str, ok: bool, text: str) -> None:

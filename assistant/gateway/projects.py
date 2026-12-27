@@ -16,6 +16,7 @@ import json
 import math
 import os
 import re
+import subprocess
 import threading
 import time
 from typing import Any
@@ -95,6 +96,43 @@ def _readme_brief(path: str) -> str:
 
 def _is_git_repo(path: str) -> bool:
     return os.path.exists(os.path.join(path, ".git"))
+
+
+def _origin_url(path: str) -> str:
+    """仓库 origin 地址（直接读 .git/config，不起子进程）；读不到返回空。"""
+    try:
+        with open(os.path.join(path, ".git", "config"), encoding="utf-8", errors="ignore") as f:
+            m = re.search(r'\[remote "origin"\][^\[]*?\n\s*url\s*=\s*(\S+)', f.read())
+    except OSError:
+        return ""
+    return re.sub(r"\.git$", "", m.group(1)).lower() if m else ""
+
+
+def infer_jira_prefix(name: str, log_text: str) -> str:
+    """没登记 Jira 前缀时，从提交记录里认：末尾数字与项目名一致、字母是项目名的缩写，且出现至少 3 次（SmashBlast1 → SMB1）。"""
+    tail = re.search(r"\d+$", name)
+    if not tail:
+        return ""
+    letters = re.sub(r"[^a-z]", "", name.lower())
+    count: dict[str, int] = {}
+    for m in re.finditer(r"(?<![A-Za-z0-9])([A-Z]{2,8})(\d+)-\d{1,6}(?![A-Za-z0-9])", log_text or ""):
+        abbr = m.group(1).lower()
+        it = iter(letters)
+        if m.group(2) == tail.group(0) and abbr[0] == letters[:1] and all(c in it for c in abbr):
+            count[m.group(1) + m.group(2)] = count.get(m.group(1) + m.group(2), 0) + 1
+    best = max(count, key=lambda k: count[k], default="")
+    return best if best and count[best] >= 3 else ""
+
+
+def _git_log_text(path: str) -> str:
+    try:
+        return subprocess.run(
+            ["git", "-C", path, "log", "-400", "--format=%s"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
 
 
 class ProjectRegistry:
@@ -194,6 +232,7 @@ class ProjectRegistry:
                 add(p)
         if self._scan_siblings:
             parents = {os.path.dirname(p.path) for p in by_path.values()}
+            origins = {u for p in by_path.values() if (u := _origin_url(p.path))}
             for parent in sorted(parents):
                 try:
                     names = sorted(os.listdir(parent))
@@ -205,6 +244,8 @@ class ProjectRegistry:
                     full = os.path.join(parent, n)
                     if _path_key(full) in by_path or not os.path.isdir(full) or not _is_git_repo(full):
                         continue
+                    if _origin_url(full) in origins:
+                        continue  # 已登记项目的临时克隆（复现 / 对比用），不是另一个项目
                     add(Project(name=n, path=full, source="scan"))
         # 登记路径在本机不存在的项目：按名字合并到扫描到的同名仓库（保留别名 / Jira Key）
         for u in unresolved:
@@ -220,6 +261,13 @@ class ProjectRegistry:
 
         projects = list(by_path.values())
         self._attach_keywords(projects, index_files)
+        taken = {p.jira for p in projects if p.jira}
+        for p in projects:
+            if not p.jira and re.search(r"\d$", p.name):
+                got = infer_jira_prefix(p.name, _git_log_text(p.path))
+                if got and got not in taken:
+                    p.jira = got
+                    taken.add(got)
         for p in projects:
             if not p.description:
                 p.description = _readme_brief(p.path)

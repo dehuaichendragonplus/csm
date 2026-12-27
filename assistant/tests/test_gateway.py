@@ -747,6 +747,62 @@ sys.stdin.readline()
             s.stop()
             self.assertEqual([r.consumed for r in got], [2, 1])
 
+    FAKE_BG = """#!/usr/bin/env python3
+import json, sys
+def out(d): print(json.dumps(d), flush=True)
+def say(t, parent=None): out({"type": "assistant", "parent_tool_use_id": parent, "message": {"content": [{"type": "text", "text": t}]}})
+def tool_result(): out({"type": "user", "message": {"content": [{"type": "tool_result", "content": "x"}]}})
+def done(t): out({"type": "result", "result": t, "session_id": "s"})
+def bg(*ds): out({"type": "system", "subtype": "background_tasks_changed", "tasks": [{"description": d} for d in ds]})
+def replay():
+    m = json.loads(sys.stdin.readline()); out({"type": "user", "isReplay": True, "uuid": m["uuid"], "message": m["message"]})
+replay(); bg("跑场景 A"); tool_result(); say("WAITING: 等场景 A"); done("WAITING: 等场景 A")
+say("子代理的话", "p1")
+replay(); say("**WAITING:** 还在跑"); done("**WAITING:** 还在跑")
+out({"type": "system", "subtype": "task_notification"}); bg()
+say("看结果"); out({"type": "system", "subtype": "task_notification"}); say("WAITING: 通知刚到"); done("WAITING: 通知刚到")
+say("全部通过"); done("全部通过")
+say("又被唤醒"); done("WAITING: 后台其实已经没有任务")
+sys.stdin.readline()
+"""
+
+    @unittest.skipIf(os.name == "nt", "假 CLI 用 shebang 脚本")
+    def test_waiting_for_background_is_not_a_final_result(self):
+        """等后台任务的中间汇报不算做完；真正做完时把挂着的消息一起结掉。"""
+        from gateway.executor import WAIT_HINT, PersistentClaudeSession
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            exe = os.path.join(tmp, "claude")
+            with open(exe, "w", encoding="utf-8") as f:
+                f.write(self.FAKE_BG)
+            os.chmod(exe, 0o755)
+            got, notes, turns, bgs = [], [], [], []
+            s = PersistentClaudeSession(
+                exe=exe, cwd=tmp, on_result=got.append, on_progress=notes.append, on_turn=lambda: turns.append(1), on_background=bgs.append
+            )
+            self.assertIn(WAIT_HINT, " ".join(s._proc.args))
+            s.send("a")
+            s.send("b")
+            end = time.monotonic() + 10
+            while len(got) < 5 and time.monotonic() < end:
+                time.sleep(0.02)
+            s.stop()
+            self.assertEqual([r.text for r in got], ["等场景 A", "还在跑", "通知刚到", "全部通过", "后台其实已经没有任务"])
+            self.assertEqual([r.waiting for r in got], [True, True, True, False, False])
+            self.assertEqual([r.consumed for r in got], [1, 2, 2, 2, 1])
+            self.assertEqual([r.answers_user for r in got], [False, True, False, False, False])
+            self.assertEqual([r.auto for r in got], [False, False, False, False, True])
+            self.assertEqual(len(turns), 5)  # 子代理的事件不算主会话开工
+            self.assertEqual(bgs, [["跑场景 A"], []])
+            self.assertEqual(notes[0], "等场景 A")
+
+    def test_system_hint_is_merged(self):
+        from gateway.executor import _with_system_hint
+
+        cmd = ["claude", "--append-system-prompt", "沙盒约束", "--x"]
+        _with_system_hint(cmd, "H")
+        self.assertEqual(cmd, ["claude", "--append-system-prompt", "沙盒约束\nH", "--x"])
+
     def test_route_call_retries_and_reports_error(self):
         from gateway.assign import make_cli_ai_call
 
@@ -937,6 +993,116 @@ class ProjectRegistryAndAssignerTests(unittest.TestCase):
             self.assertEqual(b.assign("收集箱的棋盘有问题").label, "MergeX11")
 
 
+class SmartRoutingAccuracyTests(unittest.TestCase):
+    """规则初筛 → AI 终审：截图证据、多条线混着聊、一条说几个项目、退回转派。"""
+
+    def _assigner(self, tmp, answer):
+        src, paths = _make_projects(tmp)
+        calls = []
+
+        def ai(prompt, images=None):
+            calls.append((prompt, images))
+            return json.dumps(answer, ensure_ascii=False)
+
+        return ProjectAssigner(ProjectRegistry([src]), ai_call=ai), calls, paths
+
+    @staticmethod
+    def _img(tmp, name="a.jpg"):
+        fp = os.path.join(tmp, name)
+        with open(fp, "wb") as f:
+            f.write(b"\xff\xd8\xff")
+        return fp, f"[图片]\n\n[已下载图片到本地，可用 Read 工具直接查看]\n- {fp}"
+
+    def test_screenshot_evidence_beats_context_guess(self):
+        """AI 只凭「刚聊过 x11」归给 x11，但截图群名是 FoodFlow1：以截图为准；文字点了名则以文字为准。"""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            ans = {"image": {"kind": "chat", "title": "FoodFlow1 项目群", "ids": ""}, "basis": "context", "project": "MergeX11", "confidence": 0.9, "kind": "followup"}
+            a, calls, _ = self._assigner(tmp, ans)
+            fp, img = self._img(tmp)
+            r = a.assign(f"{img}\n\n这里也看看对不对")
+            self.assertEqual((r.label, r.source, r.kind), ("FoodFlow1", "image", "new"))
+            self.assertEqual(calls[0][1], [fp])
+            self.assertNotIn(fp, calls[0][0])
+            ans.update(project="FoodFlow1", basis="explicit")
+            self.assertEqual(a.assign(f"{img}\n\nx11 有没有同样的问题").label, "MergeX11")
+            ans.update(project="SideTool", basis="content", image={"kind": "tool_ui", "title": "FoodFlow1", "ids": ""})
+            self.assertEqual(a.assign(f"{img}\n\n这里显示不对").label, "SideTool")  # 工具界面里列出的项目名不算
+
+    def test_ai_can_override_name_mention_only_with_evidence(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            ans = {"project": "SideTool", "confidence": 0.9, "basis": "content", "kind": "new"}
+            a, calls, _ = self._assigner(tmp, ans)
+            self.assertEqual(a.assign("网关把 x11 的消息分错了").label, "SideTool")
+            self.assertIn("提到「x11」", calls[0][0])
+            for weak in ({"basis": "context"}, {"confidence": 0.6}, {"project": ""}):
+                a2, _c, _p = self._assigner(tempfile.mkdtemp(dir=tmp), {**ans, **weak})
+                self.assertEqual(a2.assign("x11 出个包").label, "MergeX11", weak)
+            a.ai_call = lambda *_a: ""
+            self.assertEqual(a.assign("x11 出个包").confidence, 0.95)  # AI 不可用：直接用规则结果
+
+    def test_reply_to_fills_missing_project(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            a, calls, _ = self._assigner(tmp, {"project": "", "confidence": 0.2, "basis": "context", "reply_to": 1})
+            tl = [{"role": "assistant", "project": "FoodFlow1", "text": "先改客户端还是等后端？", "ago": "5分钟"},
+                  {"role": "user", "project": "MergeX11", "text": "出个包", "ago": "1分钟"}]
+            r = a.assign("先改客户端", timeline=tl, upcoming=["后面这句"])
+            self.assertEqual((r.label, r.confidence), ("FoodFlow1", 0.7))
+            self.assertIn("[1] 5分钟前 回复〔FoodFlow1〕先改客户端还是等后端？", calls[0][0])
+            self.assertIn("后面这句", calls[0][0])
+
+    def test_parts_split_and_leftover(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            parts = [{"project": "MergeX11", "text": "弹窗不用再弹", "kind": "followup"}, {"project": "FoodFlow1", "text": "先改客户端"}, {"project": "没这个", "text": "还有那个"}]
+            a, _c, paths = self._assigner(tmp, {"project": "MergeX11", "confidence": 0.9, "basis": "content", "parts": parts})
+            r = a.assign("弹窗不用再弹，传送带先改客户端，还有那个")
+            self.assertEqual([p.name for p in r.projects], ["MergeX11", "FoodFlow1"])
+            self.assertEqual(r.parts[paths["MergeX11"]], {"text": "弹窗不用再弹", "kind": "followup"})
+            self.assertEqual(r.leftover, ["还有那个"])
+
+    def test_registry_infers_jira_and_skips_clones(self):
+        from gateway.projects import infer_jira_prefix
+
+        self.assertEqual(infer_jira_prefix("SmashBlast1", "fix SMB1-1\nSMB1-2 x\nSMB1-3\nSFX-9 SFX-8 SFX-7 AB1-1 AB1-2 AB1-3"), "SMB1")
+        self.assertEqual(infer_jira_prefix("SmashBlast1", "SMB1-1"), "")  # 只出现一次不算
+        self.assertEqual(infer_jira_prefix("SyncManager", "BUB3-1 BUB3-2 BUB3-3"), "")
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            src, paths = _make_projects(tmp)
+            for name, url in (("MergeX11", "git@h:o/MergeX11.git"), ("MergeX11_copy", "git@h:o/MergeX11"), ("SideTool", "git@h:o/side.git")):
+                os.makedirs(os.path.join(tmp, "work", name, ".git"), exist_ok=True)
+                with open(os.path.join(tmp, "work", name, ".git", "config"), "w") as f:
+                    f.write(f'[core]\n\tbare = false\n[remote "origin"]\n\turl = {url}\n')
+            names = {p.name for p in ProjectRegistry([src]).projects()}
+            self.assertIn("SideTool", names)
+            self.assertNotIn("MergeX11_copy", names)
+
+    def test_run_with_images_uses_stream_input(self):
+        from unittest import mock
+
+        from gateway import executor as gw_exec
+
+        seen = {}
+
+        class P:
+            returncode, pid = 0, 1
+
+            def __init__(self, cmd, **kw):
+                seen["cmd"] = cmd
+
+            def communicate(self, input=None, timeout=None):
+                seen["input"] = input
+                return '{"type":"system"}\n{"type":"result","result":"好","session_id":"s"}\n', ""
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            fp, _ = self._img(tmp)
+            ex = gw_exec.ClaudeExecutor()
+            with mock.patch.object(ex, "available", return_value=(True, "claude")), mock.patch.object(gw_exec.subprocess, "Popen", P):
+                r = ex.run("看图", cwd=tmp, tool_mode="none", images=[fp])
+                self.assertEqual((r.ok, r.text), (True, "好"))
+                content = json.loads(seen["input"])["message"]["content"]
+                self.assertEqual([c["type"] for c in content], ["text", "image"])
+                self.assertNotIn("看图", seen["cmd"])
+
+
 class SmartRoutingServiceTests(unittest.TestCase):
     def _svc(self, tmp, ai=None, cfg=None):
         src, paths = _make_projects(tmp)
@@ -990,7 +1156,7 @@ class SmartRoutingServiceTests(unittest.TestCase):
             img = "[图片]\n\n[已下载图片到本地，可用 Read 工具直接查看]\n- /tmp/a.jpg"
             svc.handle_message(self._msg("m2", img), img)
             self.assertTrue(self._wait(lambda: len(ex.by_cwd(paths["MergeCooking3"])[0].sent) >= 2))
-            self.assertEqual(calls, [])  # 没有调 AI，也没有追问
+            self.assertEqual(len(calls), 1)  # 图片读不到：不为它调 AI，也没有追问
             self.assertFalse(any("交给哪个项目" in o["markdown"] for o in ob.sent))
 
     def test_image_only_without_recent_route_goes_general(self):
@@ -1149,6 +1315,123 @@ class SmartRoutingServiceTests(unittest.TestCase):
             self.assertEqual(svc._slots[x11].in_flight, 1)
             self.assertEqual(svc.store.get_kv("inflight", {})[x11]["prompts"], ["另外 x11 的颜色"])
 
+    def _x11_started(self, tmp, cfg=None):
+        svc, ex, ob, paths = self._svc(tmp, cfg=cfg)
+        svc.handle_message(self._msg("m1", "x11 看下存档"), "x11 看下存档")
+        self.assertTrue(self._wait(lambda: len(ex.sessions) == 1 and len(ex.sessions[0].sent) == 1))
+        return svc, ex.sessions[0], ob, paths["MergeX11"]
+
+    def test_background_wait_keeps_progress_and_stays_silent(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            svc, live, ob, x11 = self._x11_started(tmp)
+            n = len(ob.sent)
+            svc._handle_live_background(x11, ["跑场景 A", "编译"])
+            live._on_result(ExecutionResult(ok=True, text="等场景 A", session_id="s1", waiting=True, cost_usd=1.0, duration_sec=10))
+            turn = svc.get_active_turn()
+            self.assertEqual(turn["stage"], "后台等待中：跑场景 A 等 2 项")
+            self.assertEqual(len(ob.sent), n)  # 中间汇报不发钉钉
+            self.assertIn(x11, svc.store.get_kv("inflight", {}))  # 此时重启也能续接
+            svc._slots[x11].last_used -= 86400
+            svc._reap_idle_slots(svc.get_config())
+            self.assertFalse(live.stopped)
+            # 后台任务完成 → 自动继续，过程照常显示
+            svc._handle_live_background(x11, [])
+            svc._handle_live_turn(x11)
+            svc._handle_live_progress("场景 A 通过", x11)
+            turn = svc.get_active_turn()
+            self.assertIn("继续处理", turn["stage"])
+            self.assertEqual(turn["notes"][-1]["text"], "场景 A 通过")
+            live._on_result(ExecutionResult(ok=True, text="修好了", session_id="s1", cost_usd=1.5, duration_sec=5))
+            self.assertEqual(len(ob.sent), n + 1)
+            self.assertIn("修好了", ob.sent[-1]["markdown"])
+            self.assertIn("15.0s · $1.5000", ob.sent[-1]["markdown"])  # 整个任务的用时和费用
+            self.assertIsNone(svc.get_active_turn())
+            self.assertNotIn(x11, svc.store.get_kv("inflight", {}))
+            self.assertAlmostEqual(svc.store.usage_summary()["today"]["cost_usd"], 1.5)  # 累计值不重复相加
+
+    def test_question_during_background_wait_is_answered(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            svc, live, ob, x11 = self._x11_started(tmp)
+            svc._handle_live_background(x11, ["跑场景 A"])
+            live._on_result(ExecutionResult(ok=True, text="等", session_id="s1", waiting=True))
+            svc.handle_message(self._msg("m2", "x11 汇报进度"), "x11 汇报进度")
+            self.assertTrue(self._wait(lambda: len(live.sent) == 2))
+            live._on_result(ExecutionResult(ok=True, text="做到一半", session_id="s1", waiting=True, consumed=2, answers_user=True))
+            self.assertIn("做到一半", ob.sent[-1]["markdown"])
+            self.assertIn("后台等待中", svc.get_active_turn()["stage"])
+            live._on_result(ExecutionResult(ok=True, text="完", session_id="s1", consumed=2))
+            self.assertEqual((svc._slots[x11].in_flight, len(svc._slots[x11].pending)), (0, 0))
+
+    def test_auto_wakeup_after_final_shows_progress(self):
+        """上一轮已按做完回复，后台任务又把会话唤醒：补进度窗；期间新发的消息不能被误消掉。"""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            svc, live, ob, x11 = self._x11_started(tmp)
+            live._on_result(ExecutionResult(ok=True, text="先到这", session_id="s1"))
+            self.assertIsNone(svc.get_active_turn())
+            svc._handle_live_turn(x11)
+            turn = svc.get_active_turn()
+            self.assertIn("继续处理", turn["stage"])
+            self.assertIn("x11", turn["title"])
+            svc.handle_message(self._msg("m2", "x11 再看下按钮"), "x11 再看下按钮")
+            self.assertTrue(self._wait(lambda: len(live.sent) == 2))
+            live._on_result(ExecutionResult(ok=True, text="后台结果", session_id="s1", auto=True))
+            self.assertEqual(svc._slots[x11].in_flight, 1)
+            self.assertEqual([p["prompt"] for p in svc._slots[x11].pending], ["x11 再看下按钮"])
+            live._on_result(ExecutionResult(ok=True, text="按钮好了", session_id="s1"))
+            self.assertEqual((svc._slots[x11].in_flight, len(svc._slots[x11].pending)), (0, 0))
+
+    def test_background_wait_fallbacks(self):
+        """后台任务没了却没自动继续 → 用最后一次汇报收尾；等太久 → 只提醒一次。"""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            svc, live, ob, x11 = self._x11_started(tmp)
+            cfg, slot = svc.get_config(), svc._slots[x11]
+            svc._handle_live_background(x11, ["跑场景 A"])
+            live._on_result(ExecutionResult(ok=True, text="等场景 A", session_id="s1", waiting=True))
+            n = len(ob.sent)
+            svc._check_waiting(cfg)
+            self.assertEqual(len(ob.sent), n)
+            slot.last_used -= 3600
+            svc._check_waiting(cfg)
+            svc._check_waiting(cfg)
+            self.assertEqual(len(ob.sent), n + 1)
+            self.assertIn("还没结果", ob.sent[-1]["markdown"])
+            svc._handle_live_background(x11, [])
+            svc._check_waiting(cfg)
+            self.assertIsNotNone(svc.get_active_turn())  # 刚结束，先等它自动继续
+            slot.background_ts -= 600
+            svc._check_waiting(cfg)
+            self.assertEqual(len(ob.sent), n + 2)
+            self.assertIn("等场景 A", ob.sent[-1]["markdown"])
+            self.assertIsNone(svc.get_active_turn())
+
+    def test_idle_session_with_background_task_is_kept(self):
+        """常驻后台任务（没标 WAITING）：照常回复，会话空闲半小时不回收，太久才回收。"""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            svc, live, ob, x11 = self._x11_started(tmp)
+            svc._handle_live_background(x11, ["开发服务器"])
+            live._on_result(ExecutionResult(ok=True, text="服务起好了", session_id="s1"))
+            self.assertIn("服务起好了", ob.sent[-1]["markdown"])
+            self.assertEqual([o["background"] for o in svc.sessions_overview() if o["key"].endswith("MergeX11")], [1])
+            svc._slots[x11].last_used -= 3600
+            svc._reap_idle_slots(svc.get_config())
+            self.assertFalse(live.stopped)
+            svc._slots[x11].last_used -= 86400
+            svc._reap_idle_slots(svc.get_config())
+            self.assertTrue(live.stopped)
+
+    def test_turn_cost_is_delta_of_cumulative_total(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            svc = GatewayService(tmp, executor=FakeExecutor(), owner_loader=lambda _b: {})
+            r = lambda c, sid="s": ExecutionResult(ok=True, text="", session_id=sid, cost_usd=c)
+            self.assertEqual(svc._turn_cost(r(4.0)), 4.0)
+            self.assertAlmostEqual(svc._turn_cost(r(4.2)), 0.2)
+            self.assertAlmostEqual(svc._turn_cost(r(4.5), "s"), 0.3)  # 重启后续接，累计值接着加
+            self.assertEqual(svc._turn_cost(r(0.0)), 0.0)  # 出错没花钱，不打乱基准
+            self.assertAlmostEqual(svc._turn_cost(r(4.6)), 0.1)
+            self.assertEqual(svc._turn_cost(r(1.0)), 1.0)  # 累计值重新起算
+            self.assertIsNone(svc._turn_cost(r(9.0, "old"), "old"))  # 续接的旧会话没有基准：不计
+            self.assertAlmostEqual(svc._turn_cost(r(9.5, "old"), "old"), 0.5)
+
     def test_ai_failure_asks_instead_of_gluing_to_last_project(self):
         """AI 判断暂时失败（如 CLI 正在升级）：新需求不能默默塞进上一条的项目，补充口吻的才承接。"""
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -1194,6 +1477,102 @@ class SmartRoutingServiceTests(unittest.TestCase):
             self.assertIn("这里显示不对", sent)
             self.assertEqual(len(ex.by_cwd(paths["MergeX11"])[0].sent), 1)
             self.assertIn("MC3-174", prompts[-1])
+
+    def _ai(self, fn):
+        calls = []
+
+        def ai(prompt, images=None):
+            calls.append(prompt)
+            return json.dumps(fn(prompt.rsplit("## 待判定消息", 1)[1], images), ensure_ascii=False)
+
+        return ai, calls
+
+    def test_mixed_talk_splits_and_keeps_timeline(self):
+        """几条线混着聊：一条消息答两个项目 → 各拿各的部分；后面的判断能看到每条线聊到哪。"""
+        def fn(text, _i):
+            if "传送带" in text:
+                return {"basis": "content", "project": "MergeX11", "confidence": 0.9, "parts": [
+                    {"project": "MergeX11", "text": "弹窗不用再弹", "kind": "followup"}, {"project": "FoodFlow1", "text": "传送带先改客户端", "kind": "followup"},
+                    {"project": "？", "text": "那个也看下"}]}
+            return {"project": "", "confidence": 0.1}
+
+        ai, calls = self._ai(fn)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            svc, ex, ob, paths = self._svc(tmp, ai=ai)
+            for mid, t in (("m1", "x11 改下签到弹窗"), ("m2", "foodflow 查下传送带卡住")):
+                svc.store.append_message(role="user", source="dingtalk", text=t, msg_id=mid)
+                svc.handle_message(self._msg(mid, t), t)
+            self.assertTrue(self._wait(lambda: len(ex.sessions) == 2))
+            svc.handle_message(self._msg("m3", "弹窗不用再弹，传送带先改客户端，那个也看下"), "弹窗不用再弹，传送带先改客户端，那个也看下")
+            self.assertTrue(self._wait(lambda: all(len(s.sent) == 2 for s in ex.sessions)))
+            self.assertIn("前 用户〔MergeX11〕x11 改下签到弹窗", calls[-1])
+            self.assertIn("前 用户〔FoodFlow1〕foodflow 查下传送带卡住", calls[-1])
+            self.assertIn("只处理本项目的部分：「弹窗不用再弹」", ex.by_cwd(paths["MergeX11"])[0].sent[1])
+            self.assertIn("只处理本项目的部分：「传送带先改客户端」", ex.by_cwd(paths["FoodFlow1"])[0].sent[1])
+            tip = next(o["markdown"] for o in ob.sent if "已拆成子任务" in o["markdown"])
+            self.assertIn("没认出是哪个项目，请单独再说一次：那个也看下", tip)
+
+    def test_vague_message_rejudged_with_next_one(self):
+        """「先看下那个」判不准，期间又来一条说明：带上后面的重判一次。"""
+        gate = threading.Event()
+
+        def fn(text, _i):
+            if "先看下那个" in text and not gate.is_set():
+                gate.set()
+                self.assertTrue(self._wait(lambda: len(svc._upcoming_msgs()) == 1))
+                return {"basis": "context", "project": "MergeX11", "confidence": 0.8}
+            return {"basis": "content", "project": "MergeCooking3", "confidence": 0.9}
+
+        ai, calls = self._ai(fn)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            svc, ex, ob, paths = self._svc(tmp, ai=ai)
+            svc.handle_message(self._msg("m1", "先看下那个"), "先看下那个")
+            self.assertTrue(gate.wait(3))
+            svc.handle_message(self._msg("m2", "就是订单卡顿"), "就是订单卡顿")
+            self.assertTrue(self._wait(lambda: len(ex.by_cwd(paths["MergeCooking3"])) == 1 and len(ex.sessions[0].sent) == 2))
+            self.assertEqual(ex.by_cwd(paths["MergeX11"]), [])
+            self.assertIn("## 紧跟着又发来的消息", calls[1])
+            self.assertIn("就是订单卡顿", calls[1])
+
+    def test_image_only_is_routed_by_its_content(self):
+        def fn(_t, images):
+            return {"image": {"kind": "jira", "title": "", "ids": "FOODF1-1"}, "project": "FoodFlow1", "confidence": 0.9} if images else {"project": ""}
+
+        ai, _c = self._ai(fn)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            svc, ex, ob, paths = self._svc(tmp, ai=ai, cfg={"route_media_hold_sec": 1})
+            svc.handle_message(self._msg("m1", "x11 看下引导"), "x11 看下引导")
+            self.assertTrue(self._wait(lambda: len(ex.sessions) == 1))
+            img = SmartRoutingAccuracyTests._img(tmp)[1]
+            svc.handle_message(self._msg("m2", img), img)
+            self.assertTrue(self._wait(lambda: len(ex.by_cwd(paths["FoodFlow1"])) == 1))
+            self.assertEqual(len(ex.by_cwd(paths["MergeX11"])[0].sent), 1)
+            svc._learn_route(f"{img}\n\n这个问题也看一下", "FoodFlow1")
+            self.assertEqual(svc.store.route_examples(), [])  # 线索在图里的不当样本
+
+    def test_misrouted_message_is_bounced_to_named_project(self):
+        ai, _c = self._ai(lambda t, _i: {"basis": "content", "project": "MergeX11", "confidence": 0.9, "kind": "followup"})
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            svc, ex, ob, paths = self._svc(tmp, ai=ai)
+            svc.handle_message(self._msg("m1", "导出按钮没反应"), "导出按钮没反应")
+            self.assertTrue(self._wait(lambda: len(ex.sessions) == 1))
+            x11 = ex.sessions[0]
+            x11._on_result(ExecutionResult(ok=True, text="这不是本项目的功能。\nMISROUTE: MergeCooking3", session_id="s1"))
+            self.assertTrue(self._wait(lambda: len(ex.by_cwd(paths["MergeCooking3"])) == 1))
+            self.assertIn("导出按钮没反应", ex.by_cwd(paths["MergeCooking3"])[0].sent[0])
+            self.assertTrue(self._wait(lambda: ob.sent))  # 新会话先开工，说明随后才发出
+            self.assertIn("已自动转过去处理", ob.sent[-1]["markdown"])
+            self.assertNotIn("MISROUTE", ob.sent[-1]["markdown"])
+            # 对方又退回来：不再转，避免来回踢
+            ex.by_cwd(paths["MergeCooking3"])[0]._on_result(ExecutionResult(ok=True, text="MISROUTE: MergeX11", session_id="s2"))
+            time.sleep(0.2)
+            self.assertEqual(len(x11.sent), 1)
+            # 用户自己点名的：听用户的，不转
+            svc.handle_message(self._msg("m2", "x11 看下导出"), "x11 看下导出")
+            self.assertTrue(self._wait(lambda: len(x11.sent) == 2))
+            x11._on_result(ExecutionResult(ok=True, text="MISROUTE: FoodFlow1", session_id="s1"))
+            time.sleep(0.2)
+            self.assertEqual(ex.by_cwd(paths["FoodFlow1"]), [])
 
     def test_general_question_goes_to_default_cwd(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:

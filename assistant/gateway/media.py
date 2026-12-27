@@ -41,6 +41,43 @@ def cache_key(media_id: str) -> str:
     return hashlib.sha1(f"mediaId:{media_id}".encode("utf-8")).hexdigest()[:20]
 
 
+_LOCAL_HINT_RE = re.compile(r"\n*\[已(?:下载|上传)(?:图片|群文件)到本地[^\]\n]*\]((?:\n- [^\n]+)*)")
+_IMAGE_TYPES = {k: v for k, v in _IMAGE_MIMES.items() if k in (".png", ".jpg", ".jpeg", ".gif", ".webp")}  # 模型能直接看的格式
+_MAX_IMAGE_BYTES = 3_500_000
+
+
+def split_local_images(text: str) -> tuple[str, list[str]]:
+    """拆出「已下载图片到本地」提示：返回 (只剩用户内容的文字, 本地图片路径)。"""
+    paths: list[str] = []
+
+    def _take(m: re.Match) -> str:
+        for ln in m.group(1).splitlines():
+            p = ln[2:].strip()
+            if os.path.splitext(p)[1].lower() in _IMAGE_TYPES and os.path.isfile(p) and os.path.getsize(p) <= _MAX_IMAGE_BYTES:
+                paths.append(p)
+        return ""
+
+    return strip_media_hints(_LOCAL_HINT_RE.sub(_take, str(text or ""))).strip(), paths
+
+
+def image_blocks(paths: list[str], *, limit: int = 3) -> list[dict[str, Any]]:
+    """把本地图片转成模型能直接看的内容块；读不到 / 太大的跳过。"""
+    out: list[dict[str, Any]] = []
+    for p in paths:
+        ctype = _IMAGE_TYPES.get(os.path.splitext(p)[1].lower())
+        try:
+            if not ctype or os.path.getsize(p) > _MAX_IMAGE_BYTES:
+                continue
+            with open(p, "rb") as f:
+                data = base64.b64encode(f.read()).decode("ascii")
+        except OSError:
+            continue
+        out.append({"type": "image", "source": {"type": "base64", "media_type": ctype, "data": data}})
+        if len(out) >= limit:
+            break
+    return out
+
+
 def strip_media_hints(text: str) -> str:
     """将 `[图片消息](mediaId=...)` 转为可读占位 `[图片]`（避免截断长 mediaId 污染标题/摘要）。"""
     return _MEDIA_MD_RE.sub(lambda m: "[图片]" if ("图片" in m.group(1) or "image" in m.group(1).lower()) else f"[{m.group(1)}]", str(text or ""))
