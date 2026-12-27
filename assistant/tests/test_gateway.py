@@ -1490,7 +1490,7 @@ class SmartRoutingServiceTests(unittest.TestCase):
     def test_mixed_talk_splits_and_keeps_timeline(self):
         """几条线混着聊：一条消息答两个项目 → 各拿各的部分；后面的判断能看到每条线聊到哪。"""
         def fn(text, _i):
-            if "传送带" in text:
+            if "传送带先改" in text:
                 return {"basis": "content", "project": "MergeX11", "confidence": 0.9, "parts": [
                     {"project": "MergeX11", "text": "弹窗不用再弹", "kind": "followup"}, {"project": "FoodFlow1", "text": "传送带先改客户端", "kind": "followup"},
                     {"project": "？", "text": "那个也看下"}]}
@@ -1555,10 +1555,10 @@ class SmartRoutingServiceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             svc, ex, ob, paths = self._svc(tmp, ai=ai)
             svc.handle_message(self._msg("m1", "导出按钮没反应"), "导出按钮没反应")
-            self.assertTrue(self._wait(lambda: len(ex.sessions) == 1))
+            self.assertTrue(self._wait(lambda: [len(x.sent) for x in ex.sessions] == [1]))
             x11 = ex.sessions[0]
             x11._on_result(ExecutionResult(ok=True, text="这不是本项目的功能。\nMISROUTE: MergeCooking3", session_id="s1"))
-            self.assertTrue(self._wait(lambda: len(ex.by_cwd(paths["MergeCooking3"])) == 1))
+            self.assertTrue(self._wait(lambda: [len(x.sent) for x in ex.by_cwd(paths["MergeCooking3"])] == [1]))
             self.assertIn("导出按钮没反应", ex.by_cwd(paths["MergeCooking3"])[0].sent[0])
             self.assertTrue(self._wait(lambda: ob.sent))  # 新会话先开工，说明随后才发出
             self.assertIn("已自动转过去处理", ob.sent[-1]["markdown"])
