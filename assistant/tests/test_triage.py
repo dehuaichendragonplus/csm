@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -68,6 +69,24 @@ class TriageTest(Base):
             self.assertEqual((t.jira(e), t.ignored(e), t.mine(e)), ("FTM2-9", False, "Jira 工单"))
         for e in (note(who="Hao Deng"), note("GENERIC", "处理中"), note("COMMENTED", "已解决"), note(chat="构建通知")):
             self.assertEqual((t.jira(e), t.ignored(e)), ("", True))
+
+    def test_closing_comment(self):
+        """自己发修复说明紧接着就解决，不用推；别人的评论要推"""
+        def note(kind, status, sec, key="FTM2-9"):
+            when = datetime.fromtimestamp(base + sec).strftime("%Y-%m-%d %H:%M:%S")
+            return ev(f"# JIRA  ISSUE_{kind}\n\n## [{key}](https://x/browse/{key}) 点了没反应\n\n类型: 故障 优先级: 重要 状态: {status} 经办人: Xiaoming Chen\n", f"{kind}{sec}{key}",
+                      chat="工作通知:某公司", sender="AI小龙", when=when)
+        t = self.make()
+        base = time.time() - 600
+        c = note("COMMENTED", "处理中", 0)
+        self.assertTrue(t.closing(c, [c, note("GENERIC", "已解决", 15)]))
+        self.assertIs(t.closing(c, [c]), False)
+        self.assertIs(t.closing(c, [c, note("GENERIC", "已解决", 15, "FTM2-8")]), False)
+        self.assertIs(t.closing(c, [c, note("GENERIC", "已解决", 400)]), False)
+        self.assertIs(t.closing(note("CREATED", "开放", 0), []), False)
+        base = time.time() - 10
+        c = note("COMMENTED", "处理中", 0)
+        self.assertIsNone(t.closing(c, [c]))
 
     def test_mine(self):
         t = self.make()

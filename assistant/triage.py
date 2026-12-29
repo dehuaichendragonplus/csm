@@ -51,6 +51,7 @@ BOT_RE = re.compile(r"千问小钉|助手|员工关怀|钉钉运动|钉钉电话
 # 工作通知里的 Jira 工单是机器人发的，但经办人是我的要当成找我的（2026-12-29 漏掉过 FOODF1-89）
 JIRA_RE = re.compile(r"JIRA\s+ISSUE_(\w+).*?\[([A-Z][A-Z0-9]+-\d+)\].*?状态[:：]\s*(\S+).*?经办人[:：]\s*([^\n]+)", re.S)
 JIRA_TODO = ("开放", "待办", "重新打开")
+CLOSING_SEC = 60  # 发完修复说明到流转「已解决」，实际都在 20 秒内
 JIRA_DONE = ("已解决", "已关闭", "完成", "待验收", "QA")
 QUOTE_RE = re.compile(r"\n?\[引用\]\s*([^:：\s]+)\s*[:：]\s*", re.S)
 NOISE_RE = re.compile(r"\(mediaId=[^)]*\)|\bfileId:\s*\S+|注意：如需下载[^\n]*")
@@ -156,6 +157,17 @@ class Triage:
         if not m or not self.jira_name or m[4].strip().lower() != self.jira_name.lower():
             return ""
         return m[2] if m[3] in JIRA_TODO or (m[1] == "COMMENTED" and m[3] not in JIRA_DONE) else ""
+
+    def closing(self, e: dict[str, Any], evs: list[dict[str, Any]]) -> bool | None:
+        """这条评论是不是自己收尾时发的修复说明：紧跟着就变成已解决。还没到时间、判断不了返回 None。"""
+        m = JIRA_RE.search(e.get("content") or "")
+        if not m or m[1] != "COMMENTED":
+            return False
+        for x in evs:
+            n = JIRA_RE.search(x.get("content") or "") if 0 <= _ts(x) - _ts(e) <= CLOSING_SEC else None
+            if n and n[2] == m[2] and n[3] in JIRA_DONE:
+                return True
+        return None if time.time() - _ts(e) < CLOSING_SEC else False
 
     def ignored(self, e: dict[str, Any]) -> bool:
         """自己发的、机器人发的、网关所在群（那边网关自己会处理）。"""
@@ -597,11 +609,16 @@ def watch(t: Triage, cursor: str, interval: float = 5.0) -> None:
             own = t.by_hand(e) and e.get("conversation_id") in busy
             if own or not t.ignored(e):
                 v = vs.get(mid)
+                closing = t.closing(e, evs) if t.jira(e) else False
+                if closing is None:
+                    continue
                 if v is None and not own and not t.jira(e) and time.time() - seen < VERDICT_WAIT_SEC:
                     continue
                 why = "我自己说的" if own else t.mine(e, v, evs)
                 ask = t.answering(e, evs) if why == "答我的提问" else None
                 rel = t.relevance(e, ask, evs) if ask else None
+                if closing:
+                    rel = {"related": "no", "why": "自己收尾时发的修复说明，工单随后已解决"}
                 if rel and rel["related"] == "no":  # 不推，但留底，复盘时能看出有没有误杀
                     _append(os.path.join(t.dir, "triage_log.jsonl"), {"at": e.get("create_time"), "msg": mid, "chat": e.get("chat"), "why_mine": why, "action": "skip", "reason": rel["why"]})
                     why = ""
