@@ -38,14 +38,16 @@ def rows():
     except OSError: return []
 if a[:2] == ["event", "+listen-im"]:
     kind = a[a.index("--kind") + 1]; key = KEYS[kind]
-    def bye(*_):
+    stop = []
+    signal.signal(signal.SIGTERM, lambda *_: stop.append(1))  # 只记一下：在处理函数里拿锁，打断的正好是持锁的 edit 就会锁死自己
+    def bye():
         time.sleep(float(os.environ.get("FAKE_SLOW") or 0))
         edit(lambda s: s.remove(key) if key in s else None); act("cancel " + kind); os._exit(0)
-    signal.signal(signal.SIGTERM, bye)
     edit(lambda s: None if key in s else s.append(key)); act("subscribe " + kind)
     n = len(rows())
     print("[event] ready event_key=" + key, file=sys.stderr, flush=True)
     while True:
+        if stop and not os.environ.get("FAKE_HANG"): bye()
         time.sleep(0.05); all_ = rows(); on = edit(lambda s: key in s)
         for r in all_[n:]:
             hit = r["singleChat"] if kind == "all-direct" else not r["singleChat"] and (kind == "all-group" or "@陈小明" in r["content"])
@@ -73,7 +75,7 @@ import monitor_dws as m
 m._dws_bin = @FAKE@
 m.platform_compat.emit_notification = lambda *a, **k: open(@NOTE@, "a").write(str(a[1]) + "\n")
 m.RESTART_BACKOFF = [1, 1]
-for k, v in dict(CHECK_FIRST=@CHECK@, CHECK_EVERY=@CHECK@, READY_SETTLE=0.3, READY_WAIT=6, FILL_RETRY=[1, 1], LOCK_POLL=0.2, REDO_WAIT=0.2, SETTLED=0.5).items():
+for k, v in dict(CHECK_FIRST=@CHECK@, CHECK_EVERY=@CHECK@, READY_SETTLE=0.3, READY_WAIT=6, FILL_RETRY=[1, 1], LOCK_POLL=0.2, REDO_WAIT=0.2, STOP_WAIT=3, SETTLED=0.5).items():
     setattr(m, k, v)
 m.main()
 '''
@@ -124,6 +126,14 @@ class ListenerTest(unittest.TestCase):
                 return f.read().splitlines()
         except OSError:
             return []
+
+    def set_subs(self, keys):
+        """和假 dws 用同一把锁，不然它读完还没写回时改的会被盖掉"""
+        import fcntl
+        with open(self.fake + "/lock", "w") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            with open(self.fake + "/subs.json", "w") as f:
+                json.dump(keys, f)
 
     def actions(self, prefix=""):
         return [x for x in self.read(self.fake + "/actions.log") if x.startswith(prefix)]
@@ -209,8 +219,7 @@ class ListenerTest(unittest.TestCase):
         self.start(check=1.5)
         self.ready()
         self.until(lambda: m.read_state(self.data).get("last_ok"), "首次自检通过")
-        with open(self.fake + "/subs.json", "w") as f:
-            json.dump([m.EVENT_KEYS["all-direct"], m.EVENT_KEYS["at-me"]], f)
+        self.set_subs([m.EVENT_KEYS["all-direct"], m.EVENT_KEYS["at-me"]])
         self.send("lost", "订阅没了时说的")
         self.until(lambda: "lost" in self.got() and len(self.subs()) == 3, "重建并补收")
         row = next(e for e in self.events() if e["message_id"] == "lost")
@@ -218,6 +227,17 @@ class ListenerTest(unittest.TestCase):
         self.assertEqual(self.actions("subscribe")[3:], ["subscribe all-group"])
         self.until(lambda: m.read_state(self.data).get("missing") == [], "状态恢复")
         self.assertTrue([x for x in self.read(os.path.join(self.data, "logs", "monitor.log")) if "订阅丢失：群消息" in x])
+
+    def test_hung_process_is_replaced(self):
+        """旧进程卡住、请它退也不退：强制结束，不然这一路永远重建不了"""
+        self.start(check=1.5, FAKE_HANG="1")
+        self.ready()
+        self.until(lambda: m.read_state(self.data).get("last_ok"), "首次自检通过")
+        kids = m.read_state(self.data)["children"]
+        self.addCleanup(lambda: [os.kill(p, signal.SIGKILL) for p in kids + m.read_state(self.data)["children"] if m.our_listener(p)])
+        self.set_subs([m.EVENT_KEYS["all-direct"], m.EVENT_KEYS["at-me"]])
+        self.until(lambda: len(self.subs()) == 3, "换掉卡住的进程")
+        self.assertEqual(self.actions("subscribe")[3:], ["subscribe all-group"])
 
     # ---------- 补收 ----------
     def test_fill_after_restart_without_duplicates(self):

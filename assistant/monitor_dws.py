@@ -440,6 +440,13 @@ def check_subs():
             for k in redo:
                 feeds[k].update(redo=True, ready=0.0)
         stop_procs(targets)
+        for pr in targets:
+            if pr.poll() is None and not platform_compat.is_windows():
+                log(f"订阅进程 {pr.pid} 不肯退出，强制结束")  # 不结束它，这一路就一直等着，永远重建不了
+                try:
+                    os.killpg(pr.pid, signal.SIGKILL)
+                except OSError:
+                    pass
 
 
 # ---------- 补收 ----------
