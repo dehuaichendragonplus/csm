@@ -43,6 +43,7 @@ from typing import Any, Callable
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from dashboard.platform_compat import default_data_dir  # noqa: E402
+from gateway import decision  # noqa: E402
 from gateway.assign import Assignment, ProjectAssigner, make_cli_ai_call  # noqa: E402
 from gateway.executor import ClaudeExecutor  # noqa: E402
 from gateway.projects import ProjectRegistry  # noqa: E402
@@ -60,6 +61,8 @@ NOISE_RE = re.compile(r"\(mediaId=[^)]*\)|\bfileId:\s*\S+|注意：如需下载[
 CONTEXT_SEC = 2 * 3600
 CONTEXT_MAX = 10
 TOPIC_SEC = 20 * 60  # 群里点过名的项目，之后这么久内没点名的话算接着它说
+PIC_SEC = 5 * 60  # 先发截图再说「这个项目」，隔这么久以内才算说的是图里那个
+THIS_RE = re.compile(r"(这个?|该)(老|新)?(项目|游戏|产品)")
 VERDICT_WAIT_SEC = 150  # 需求研判约 20 秒一批，等不到也照样放行
 TAIL_BYTES = 800_000
 ANSWER_SEC = 8 * 3600  # 我在群里 @ 过谁，之后这么久内对方没 @ 也没引用就直接说话，算在答我
@@ -264,19 +267,28 @@ class Triage:
         rows.sort(key=_ts)
         out = []
         for x in rows[-CONTEXT_MAX:]:
-            body = " ".join(NOISE_RE.sub("", split_quote(x.get("content") or "")[0]).split())
+            body = " ".join(self._said(x, e).split())
             named = {h[0].name for h in self.assigner.rule_hits(body)}  # 那条自己点了名就标上，后面几句没点名的才接得住
             proj = next(iter(named)) if len(named) == 1 else (vs.get(x["message_id"]) or {}).get("project") if hint else ""
             out.append({"role": "assistant" if x.get("sender") == self.me else "user", "project": proj or "",
-                        "text": f"{x.get('sender')}：{body[:160]}", "ago": f"{int((now - _ts(x)) // 60)}分钟"})
+                        "text": f"{x.get('sender')}：{body[:300 if "（图片内容：" in body else 160]}", "ago": f"{int((now - _ts(x)) // 60)}分钟"})
         return out
 
+    def _said(self, x: dict[str, Any], e: dict[str, Any]) -> str:
+        """上文里一条消息说了什么。一般只看正文；e 说「这个项目」时，同一个人刚发的截图也算，项目名常常只在图里。
+        不能放宽到所有图片：闲聊截图里的文字会把 AI 带偏（同一批 40 条，一致数从 38 掉到 31）。"""
+        body = NOISE_RE.sub("", split_quote(x.get("content") or "")[0])
+        if x.get("sender") != e.get("sender") or not 0 <= _ts(e) - _ts(x) <= PIC_SEC or not THIS_RE.search(split_quote(e.get("content") or "")[0]):
+            return body
+        img = _load(os.path.join(self.dir, "img_desc.json"), {}).get(x.get("message_id") or "", "")
+        return f"{body}（图片内容：{img[:200]}）" if img else body
+
     def topic(self, e: dict[str, Any], evs: list[dict[str, Any]]) -> Any:
-        """这个群刚才在聊的项目：最近 20 分钟的正文里只点过一个项目的名才算，点过两个就说不准。"""
+        """这个群刚才在聊的项目：最近 20 分钟里只点过一个项目的名才算，点过两个就说不准。"""
         now, found = _ts(e), {}
         for x in evs:
             if x.get("conversation_id") == e.get("conversation_id") and x.get("message_id") != e.get("message_id") and 0 <= now - _ts(x) <= TOPIC_SEC:
-                found.update({h[0].path: h[0] for h in self.assigner.rule_hits(NOISE_RE.sub("", split_quote(x.get("content") or "")[0]))})
+                found.update({h[0].path: h[0] for h in self.assigner.rule_hits(self._said(x, e))})
         return next(iter(found.values())) if len(found) == 1 else None
 
     def route(self, e: dict[str, Any], evs: list[dict[str, Any]] | None = None, *, hint: bool = True) -> dict[str, Any]:
@@ -418,6 +430,7 @@ class Tasks:
             row = {"refs": [], "project": project, "session": "", "title": title, "status": "queued", "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
             rows.append(row)
         row["refs"] = list(dict.fromkeys(row["refs"] + refs))
+        row["done"] = [x for x in row.get("done", []) if x not in refs]  # 做完的又登记一次 = 返工
         if row["status"] == "queued" and not any(x["status"] == "open" and x["project"] == row["project"] for x in live):
             row["status"] = "open"
         if row["status"] == "open" and session:
@@ -426,8 +439,12 @@ class Tasks:
         return row
 
     def close(self, ref: str) -> list[dict[str, Any]]:
+        """一个任务常并了好几张单：关一个来源只算它做完，全部做完才关任务；给会话 ID 则整条关掉。返回真正关掉的任务。"""
         rows = self.all()
         hit = [x for x in rows if x.get("status") in ("open", "queued") and (ref in x["refs"] or ref == x.get("session"))]
+        for x in hit:
+            x["done"] = list(dict.fromkeys(x.get("done", []) + ([ref] if ref in x["refs"] else x["refs"])))
+        hit = [x for x in hit if not set(x["refs"]) - set(x["done"])]
         for x in hit:
             x.update(status="closed", closed=datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
         self._save(rows)
@@ -586,6 +603,70 @@ def review(t: Triage, *, mark: bool = False) -> dict[str, Any]:
     return out
 
 
+# ---------- 要用户拍板的事 ----------
+def decision_dir(data_dir: str) -> str:
+    return os.path.join(data_dir, "gateway", "decision")
+
+
+def ask_decision(data_dir: str, title: str, text: str, options: list[str], *, wait: float = 20, **kw: str) -> dict[str, Any]:
+    """把问题推到网关群并 @ 用户。由助手里的网关发；它没开或还是旧版就撤回，不留一条将来突然冒出来的提问。"""
+    d = decision_dir(data_dir)
+    plain = lambda s: re.sub(r"\$\s?(\d[\d,]*(?:\.\d+)?)\s*", r"\1 美元", s).replace("$", "＄")  # noqa: E731  钉钉会吞掉两个 $ 之间的字
+    bad = SECRET_RE.search("\n".join([title, text, *options]))
+    if bad:
+        return {"ok": False, "msg": f"正文里有不该发到群里的内容：{bad.group(0)}"}
+    try:
+        x = decision.create(d, plain(title), plain(text), [plain(o) for o in options], **kw)
+    except ValueError as ex:
+        return {"ok": False, "msg": str(ex)}
+    end = time.time() + wait
+    while time.time() < end:
+        now = decision.load(d, x["id"]) or {}
+        if now.get("send_error"):
+            os.remove(decision.path(d, x["id"]))
+            return {"ok": False, "msg": f"没发出去：{now['send_error']}"}
+        if now.get("sent") and time.time() - now["sent"] > 3:  # 留几秒看有没有发送失败
+            return {"ok": True, "id": x["id"], "title": x["title"], "options": x["options"]}
+        time.sleep(0.5)
+    if (decision.load(d, x["id"]) or {}).get("sent"):
+        return {"ok": True, "id": x["id"], "title": x["title"], "options": x["options"]}
+    os.remove(decision.path(d, x["id"]))
+    return {"ok": False, "msg": "没推送：钉钉助手没在运行，或还是不支持决策推送的旧版，重启助手后再试"}
+
+
+def new_answers(data_dir: str, owner: str = "", did: str = "") -> list[dict[str, Any]]:
+    """用户刚在群里答复、还没领走的决策，只给发起方自己的。取走就记下，重挂监听不会重复报。"""
+    d, out = decision_dir(data_dir), []
+    for x in decision.rows(d):
+        if decision.owner(x) == (owner or decision.MONITOR) and did in ("", x["id"]) and x.get("answer") and not x.get("delivered"):
+            decision.patch(d, x["id"], delivered=time.time())
+            out.append({"decision": x["id"], "title": x["title"], "options": x["options"], "choice": x["answer"]["option"], "reply": x["answer"]["text"],
+                        "project": x.get("project"), "ref": x.get("ref"), "session": x.get("session"),
+                        "asked": datetime.fromtimestamp(x["ts"]).strftime("%Y-%m-%d %H:%M:%S"), "text": x.get("text")})
+    return out
+
+
+def wait_answer(data_dir: str, did: str, owner: str, *, timeout: float = 0, interval: float = 3) -> dict[str, Any]:
+    """监控会话以外的会话等自己发的那条决策。timeout 为 0 就一直等。"""
+    end = time.time() + timeout
+    while True:
+        x = decision.load(decision_dir(data_dir), did)
+        if x is None:
+            return {"ok": False, "msg": "没有这个决策"}
+        if decision.owner(x) != (owner or decision.MONITOR):
+            return {"ok": False, "msg": f"这条是「{decision.owner(x)}」发的，只能由它领"}
+        if x.get("closed"):
+            return {"ok": True, "decision": did, "closed": x["closed"]}
+        if x.get("delivered"):
+            return {"ok": False, "msg": "答复已经领过了", "answer": x["answer"]}
+        got = new_answers(data_dir, owner, did)
+        if got:
+            return {"ok": True, **got[0]}
+        if timeout and time.time() >= end:
+            return {"ok": False, "msg": "还没答复"}
+        time.sleep(interval)
+
+
 def watch(t: Triage, cursor: str, interval: float = 5.0) -> None:
     done = set(_load(cursor, [])) if os.path.exists(cursor) else None
     if done is None:  # 第一次运行只看新消息
@@ -606,6 +687,8 @@ def watch(t: Triage, cursor: str, interval: float = 5.0) -> None:
         if not alive and not down:
             print(json.dumps({"error": "钉钉助手的监听进程没在运行，收不到新消息"}, ensure_ascii=False), flush=True)
         down = not alive
+        for x in new_answers(t.dir):
+            print(json.dumps(x, ensure_ascii=False), flush=True)
         evs, vs = t.events(), t.verdicts()
         refs = {x for k in tasks.open() for x in k["refs"]}
         busy = {e.get("conversation_id") for e in evs if e["message_id"] in refs}
@@ -696,6 +779,17 @@ def main() -> int:
     k.add_argument("--project", default="")
     k.add_argument("--session", default="")
     k.add_argument("--title", default="")
+    dc = sub.add_parser("decide", help="要用户拍板时推到网关群并 @ 用户，带选项按钮；答复由 watch 输出")
+    dc.add_argument("op", choices=["ask", "list", "wait", "close"])
+    dc.add_argument("--title", default="", help="要定的那一件事，一句话")
+    dc.add_argument("--text", default="", help="背景、各选项的后果、推荐哪个；- 表示从标准输入读")
+    dc.add_argument("--option", action="append", default=[], help="选项，2 到 5 个，推荐的放第一个")
+    dc.add_argument("--project", default="")
+    dc.add_argument("--ref", default="", help="来源消息 ID 或 Jira 单号")
+    dc.add_argument("--session", default="", help="等这个答复的会话 ID")
+    dc.add_argument("--owner", default="", help="谁发的谁领：监控会话不填；其他会话填自己的会话 ID，ask 和 wait 要一致")
+    dc.add_argument("--id", action="append", default=[], help="close、wait 用：决策编号")
+    dc.add_argument("--result", default="", help="close 用：用户在会话里定的结果")
     rv = sub.add_parser("review", help="上次复盘以来的分诊情况和评测趋势")
     rv.add_argument("--mark", action="store_true", help="复盘完了，从现在重新计")
     un = sub.add_parser("unity", help="查项目开着的编辑器；--quit 在任务都做完后正常关闭")
@@ -750,7 +844,27 @@ def main() -> int:
                 left, p = ts.open(name), t.registry.find_by_name(name)
                 nxt[name] = {"next": next((x for x in left if x["status"] == "queued"), None) if not any(x["status"] == "open" for x in left) else None,
                              "left": len(left), "close_unity": unity_editors(p.path) if p and not left else []}
-            say({"closed": closed, "projects": nxt})
+            keep = [{"title": x["title"], "left": [r for r in x["refs"] if r not in x.get("done", [])]} for x in ts.open() if set(a.ref) & set(x["refs"])]
+            say({"closed": closed, "projects": nxt, **({"still_open": keep} if keep else {})})
+        return 0
+    if a.cmd == "decide":
+        d = decision_dir(t.dir)
+        if a.op == "ask":
+            res = ask_decision(t.dir, a.title, sys.stdin.read() if a.text == "-" else a.text, a.option, project=a.project, ref=a.ref, session=a.session, owner=a.owner)
+            say(res)
+            return 0 if res["ok"] else 1
+        if a.op == "list":
+            say([x for x in decision.rows(d) if decision.is_open(x)])
+            return 0
+        if a.op == "wait":
+            if len(a.id) != 1:
+                ap.error("wait 要给一个 --id")
+            res = wait_answer(t.dir, a.id[0], a.owner)
+            say(res)
+            return 0 if res["ok"] else 1
+        if not a.id or not a.result:
+            ap.error("close 要给 --id 和 --result")
+        say([{"id": i, "ok": bool(x and decision.is_open(x) and decision.patch(d, i, closed=a.result))} for i in a.id for x in [decision.load(d, i)]])
         return 0
     if a.cmd == "review":
         say(review(t, mark=a.mark))

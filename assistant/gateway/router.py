@@ -84,6 +84,13 @@ def strip_prefix(text: str, prefix: str) -> tuple[bool, str]:
     return True, raw[len(pf) :].strip()
 
 
+def strip_bot_mention(text: str, bot_name: str) -> str:
+    """去掉开头的「@机器人」。在群里点按钮，钉钉发出来的话会自动带上它，不去掉「允许 / 选项 / 数字」都认不出来
+    （2026-12-28 点了「允许」却按超时拒绝）。"""
+    name = (bot_name or "").strip()
+    return re.sub(rf"^(?:\s*@{re.escape(name)}(?=\s|$))+\s*", "", text or "") if name else text
+
+
 def parse_command(text: str) -> ParsedCommand | None:
     s = (text or "").strip()
     if not s.startswith("/"):

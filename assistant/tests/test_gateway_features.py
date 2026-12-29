@@ -12,7 +12,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
-from gateway import GatewayService, approval  # noqa: E402
+from gateway import GatewayService, approval, decision  # noqa: E402
 from gateway import features as gf  # noqa: E402
 from gateway.executor import ExecutionResult  # noqa: E402
 from gateway.transport import GatewayMessage  # noqa: E402
@@ -222,6 +222,89 @@ class ApprovalTests(_Base):
             # 点按钮 = 用户发出按钮里的那句话
             svc.handle_message(_msg("b1", "允许 ap-00000a"), "允许 ap-00000a")
             self.assertTrue(json.load(open(approval.dec_path(d, "ap-00000a"), encoding="utf-8"))["allow"])
+
+
+class DecisionTests(_Base):
+    def ask(self, svc, **kw):
+        return decision.create(svc.decision_dir(), "出 1.0.6 正式包吗", "已合 release", ["出整包", "先不出"], project="FoodFlow1", **kw)["id"]
+
+    def test_push_once_with_buttons_and_click(self):
+        import urllib.parse as up
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            svc, ex, ob, paths = self.make(tmp)
+            did = self.ask(svc)
+            svc._scan_decisions()
+            svc._scan_decisions()
+            asked = [x for x in self.texts(ob) if "需要你决定" in x]
+            self.assertEqual(len(asked), 1)
+            links = [up.unquote(x) for x in re.findall(r"dtmd://dingtalkclient/sendMessage\?content=([^)]+)", asked[0])]
+            self.assertEqual(links, [f"选 {did} 出整包", f"选 {did} 先不出"])
+            svc.handle_message(_msg("m1", links[1]), links[1])
+            self.assertEqual(decision.load(svc.decision_dir(), did)["answer"]["option"], "先不出")
+            svc.handle_message(_msg("m2", links[0]), links[0])  # 再点别的不改结果
+            self.assertEqual(decision.load(svc.decision_dir(), did)["answer"]["option"], "先不出")
+            self.assertIn("已经选了", self.texts(ob)[-1])
+            self.assertEqual(len(ex.sessions), 0)  # 决策答复不进分诊
+
+    def test_own_words_number_closed_and_unknown(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            svc, ex, ob, paths = self.make(tmp)
+            d = svc.decision_dir()
+            a, b, c = self.ask(svc), self.ask(svc), self.ask(svc)
+            svc.handle_message(_msg("m1", f"{a} 出整包，转包也开"), f"{a} 出整包，转包也开")
+            self.assertEqual({k: decision.load(d, a)["answer"][k] for k in ("option", "text")}, {"option": "", "text": "出整包，转包也开"})
+            svc.handle_message(_msg("m2", f"选 {b}"), f"选 {b}")
+            self.assertTrue(decision.is_open(decision.load(d, b)))
+            svc.handle_message(_msg("m3", f"{b} 2"), f"{b} 2")
+            self.assertEqual(decision.load(d, b)["answer"]["option"], "先不出")
+            decision.patch(d, c, closed="出整包")
+            svc.handle_message(_msg("m4", f"选 {c} 先不出"), f"选 {c} 先不出")
+            self.assertNotIn("answer", decision.load(d, c))
+            svc.handle_message(_msg("m5", "选 jc-ffffff 出整包"), "选 jc-ffffff 出整包")
+            self.assertIn("没有编号", self.texts(ob)[-1])
+            self.assertEqual(len(ex.sessions), 0)
+
+    def test_click_arrives_with_bot_mention(self):
+        """钉钉实际发出来的是「@Claude 选 jc-… 出整包」（2026-12-29 漏认，网关另开了一个会话去出包）。"""
+        for raw in ("@Claude 选 {} 出整包", "@Claude  {} 1", "选 {}：出整包。"):
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+                svc, ex, ob, paths = self.make(tmp)
+                did = self.ask(svc)
+                svc.handle_message(_msg("m1", raw.format(did)), raw.format(did))
+                self.assertEqual(decision.load(svc.decision_dir(), did)["answer"]["option"], "出整包", raw)
+                self.assertEqual(len(ex.sessions), 0)
+
+    def test_buttons_work_through_the_real_inbox(self):
+        """从收消息那一步走起：点按钮带来的「@Claude」要去掉，审批和决策都要认得（2026-12-28 审批点了允许却超时拒绝）。"""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            svc, ex, ob, paths = self.make(tmp)
+            did, d = self.ask(svc), svc.approval_dir()
+            os.makedirs(d, exist_ok=True)
+            approval._atomic_write(approval.req_path(d, "ap-00000a"), {"id": "ap-00000a", "ts": time.time(), "tool": "Bash", "detail": "git push -f", "reason": "强推", "cwd": tmp})
+            svc._scan_approvals()
+            svc._injected_inbound = FakeInbound([(True, [], ""), (True, [_msg("b1", "@Claude 允许 ap-00000a"), _msg("b2", f"@Claude 选 {did} 先不出")], "")])
+            svc.poll_once()
+            svc.store.mark_initialized(1.0, "", [])
+            svc.poll_once()
+            self.assertTrue(json.load(open(approval.dec_path(d, "ap-00000a"), encoding="utf-8"))["allow"])
+            self.assertEqual(decision.load(svc.decision_dir(), did)["answer"]["option"], "先不出")
+            self.assertEqual(len(ex.sessions), 0)
+
+    def test_any_message_with_an_id_never_starts_a_task(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            svc, ex, ob, paths = self.make(tmp)
+            did = self.ask(svc)
+            svc.handle_message(_msg("m1", f"那个 {did} 等明天再说"), f"那个 {did} 等明天再说")
+            self.assertEqual(decision.load(svc.decision_dir(), did)["answer"]["text"], "那个 等明天再说")
+            self.assertEqual(len(ex.sessions), 0)
+
+    def test_closed_before_sent_is_not_pushed(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            svc, ex, ob, paths = self.make(tmp)
+            decision.patch(svc.decision_dir(), self.ask(svc), closed="先不出")
+            svc._scan_decisions()
+            self.assertFalse(any("需要你决定" in x for x in self.texts(ob)))
+
 
 class ResumeAndQueueTests(_Base):
     def test_inflight_persisted_and_resumed(self):

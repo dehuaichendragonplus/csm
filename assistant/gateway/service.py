@@ -808,7 +808,7 @@ class GatewayService(FeaturesMixin, JobsMixin):
                     )
                 continue
 
-            matched, cleaned = router.strip_prefix(msg.text, cfg.get("require_prefix", ""))
+            matched, cleaned = router.strip_prefix(router.strip_bot_mention(msg.text, cfg.get("bot_name") or "Claude"), cfg.get("require_prefix", ""))
             if not matched or not cleaned:
                 continue
             with self._state_lock:
@@ -928,6 +928,10 @@ class GatewayService(FeaturesMixin, JobsMixin):
         cmd = router.parse_command(text)
         if cmd is not None:
             self._handle_command(cmd, msg, cfg)
+            return
+
+        # 决策答复带着自己的编号，最先认，绝不能漏进分诊当成新任务
+        if self._handle_decision_reply(text, msg, cfg):
             return
 
         # 优先检查引用消息或显式 #gw-xxxx 标签

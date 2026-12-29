@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from gateway.projects import ProjectRegistry  # noqa: E402
 from datetime import datetime  # noqa: E402
 
+import triage  # noqa: E402
 from triage import _append, learn_from_task, review, Tasks, Triage, pending, reply, split_quote, unity_editors  # noqa: E402
 
 
@@ -179,6 +180,21 @@ class TriageTest(Base):
             self.assertNotEqual(t.route(e, evs)["project"], "FindTM2")
         self.assertEqual(t.route(ev("roommatch 的图别换"), [near])["project"], "RoomMatch2")  # 本人点了名以本人为准
 
+    def test_project_named_only_in_recent_picture(self):
+        """先发一张截图再说「这个项目」：项目名只在图里。"""
+        t = self.make({"project": "__general__", "confidence": 0.3, "basis": "context", "reason": "没点名"})
+        e, pic = ev("这个项目要重新上线的话要做几件事", chat="roommatch核心讨论"), ev("[图片消息](mediaId=@x)拉一下人", "pic", when="2026-12-29 11:59:00")
+        self.assertNotEqual(t.route(e, [pic])["project"], "FindTM2")
+        self.put("img_desc.json", {"pic": "钉钉群「Findtm2市场研发沟通群」"})
+        r = t.route(e, [pic])
+        self.assertEqual((r["project"], r["action"]), ("FindTM2", "ask"))  # 承接上文，没有研判印证不直接派
+        self.assertIn("Findtm2市场研发沟通群", self.prompts[-1])
+        # 没说「这个项目」、别人发的图、隔太久的图，都不拿来判断
+        for e2, p2 in ((ev("要做几件事", chat="roommatch核心讨论"), pic), (e, {**pic, "sender": "别人"}),
+                       (e, {**pic, "create_time": "2026-12-29 11:50:00"})):
+            t.route(e2, [p2])
+            self.assertNotIn("Findtm2市场研发沟通群", self.prompts[-1])
+
     def test_content_guess_against_chat_name_asks(self):
         t = self.make({"project": "FindTM2", "confidence": 0.95, "basis": "content", "reason": "功能像"})
         self.assertEqual(t.route(ev("转盘按自然日重置", chat="roommatch核心讨论"), [])["action"], "ask")
@@ -326,6 +342,16 @@ class TasksTest(unittest.TestCase):
         self.t.add(["m2"], "A", "s1", "甲")
         self.assertEqual([x["refs"] for x in self.t.open("A")], [["m1", "m2"]])
 
+    def test_closing_one_ref_keeps_the_rest(self):
+        self.t.add(["J-1", "J-2"], "A", "s1", "甲")
+        self.assertEqual(self.t.close("J-1"), [])
+        self.assertEqual(len(self.t.open("A")), 1)
+        self.t.add(["J-1"], "A", "s1")  # 返工
+        self.assertEqual(self.t.close("J-2"), [])
+        self.assertEqual(len(self.t.close("J-1")), 1)
+        self.t.add(["J-3", "J-4"], "A", "s2", "乙")
+        self.assertEqual(len(self.t.close("s2")), 1)  # 给会话 ID 整条关掉
+
     def test_one_at_a_time_per_project(self):
         self.assertEqual(self.t.add(["m1"], "A", "", "甲")["status"], "open")
         self.assertEqual(self.t.add(["m1"], "A", "s1")["session"], "s1")
@@ -349,6 +375,42 @@ class UnityTest(unittest.TestCase):
         got = unity_editors("/w/FindTM2", ps)
         self.assertEqual(got, [{"pid": 11, "version": "2022.3.62f2", "path": "/w/FindTM2/FindTM2"}])
         self.assertEqual([x["pid"] for x in unity_editors("/w/My Game", ps)], [14])
+
+
+class DecisionTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.d = triage.decision_dir(self.tmp.name)
+
+    def test_withdrawn_when_gateway_is_down(self):
+        r = triage.ask_decision(self.tmp.name, "出包吗", "", ["出", "不出"], wait=0.1)
+        self.assertFalse(r["ok"])
+        self.assertEqual(triage.decision.rows(self.d), [])
+
+    def test_bad_input_is_refused(self):
+        for opts in (["出"], ["出", "出"], ["出", "x" * 21], ["出", "[不出]"]):
+            self.assertFalse(triage.ask_decision(self.tmp.name, "出包吗", "", opts, wait=0.1)["ok"])
+        self.assertIn("不该发", triage.ask_decision(self.tmp.name, "出包吗", "见 /Users/x/a.md", ["出", "不出"], wait=0.1)["msg"])
+
+    def test_only_the_asker_gets_the_answer(self):
+        mine = triage.decision.create(self.d, "我问的", "", ["出", "不出"])["id"]
+        other = triage.decision.create(self.d, "别人问的", "", ["出", "不出"], owner="local_x")["id"]
+        for i in (mine, other):
+            triage.decision.patch(self.d, i, answer={"option": "出", "text": "出"})
+        self.assertEqual([g["decision"] for g in triage.new_answers(self.tmp.name)], [mine])
+        self.assertIn("只能由它领", triage.wait_answer(self.tmp.name, other, "local_y")["msg"])
+        self.assertNotIn("delivered", triage.decision.load(self.d, other))  # 别人来领不影响它
+        self.assertEqual(triage.wait_answer(self.tmp.name, other, "local_x")["choice"], "出")
+        self.assertIn("领过", triage.wait_answer(self.tmp.name, other, "local_x")["msg"])
+
+    def test_answer_reported_once(self):
+        x = triage.decision.create(self.d, "出包吗", "背景", ["出", "不出"], project="A", session="local_1")
+        self.assertEqual(triage.new_answers(self.tmp.name), [])
+        triage.decision.patch(self.d, x["id"], answer={"option": "出", "text": "出"})
+        got = triage.new_answers(self.tmp.name)
+        self.assertEqual([(g["decision"], g["choice"], g["session"]) for g in got], [(x["id"], "出", "local_1")])
+        self.assertEqual(triage.new_answers(self.tmp.name), [])
 
 
 if __name__ == "__main__":

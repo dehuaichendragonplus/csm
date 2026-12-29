@@ -26,7 +26,7 @@ from collections import deque
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
-from . import approval, compat
+from . import approval, compat, decision
 from .executor import parse_structured_tail
 from .transport import GatewayMessage
 
@@ -182,6 +182,10 @@ class FeaturesMixin:
                 self._scan_approvals()
             except Exception as ex:
                 self.store.append_history("approval_error", error=str(ex)[:200])
+            try:
+                self._scan_decisions()
+            except Exception as ex:
+                self.store.append_history("decision_error", error=str(ex)[:200])
             if time.time() - last_sched >= 20:
                 last_sched = time.time()
                 try:
@@ -300,6 +304,48 @@ class FeaturesMixin:
                 self.store.append_history("approval_decide", id=rid, allow=allow)
         icon = "✅ 已批准" if allow else "🚫 已拒绝"
         self.push("审批结果", f"{icon}：" + "；".join(done) if done else "审批已结束", reply_to=reply_to)
+        return True
+
+    # ================= 1b. 决策推送 =================
+    def decision_dir(self) -> str:
+        return os.path.join(self.data_dir, "decision")
+
+    def _scan_decisions(self) -> None:
+        """把还没发出去的决策发到群里。只试一次，成败都写回文件，由提问的一方决定要不要重来。"""
+        d = self.decision_dir()
+        for x in decision.rows(d):
+            if x.get("sent") or not decision.is_open(x):
+                continue
+            did, opts = x["id"], x["options"]
+            decision.patch(d, did, sent=time.time())  # 先记再发：中途重启宁可漏发，不重复 @
+            head = f"🙋 **需要你决定**{'【' + x['project'] + '】' if x.get('project') else ''}：{x['title']}"
+            body = f"{head}\n\n{x['text']}" if x.get("text") else head
+            buttons = "\n\n".join(f"**{dtmd_button(f'{i}. {o}', f'选 {did} {o}')}**" for i, o in enumerate(opts, 1))
+            tail = f"点上面的选项就行。都不合适，回复「{did} 你的意见」。"
+            res = self.push("需要你决定", f"{body}\n\n{buttons}\n\n{tail}", local_text=f"{body}\n\n" + "\n".join(f"{i}. {o}" for i, o in enumerate(opts, 1)) + f"\n\n回复「{did} 序号或意见」。")
+            if not res.ok:
+                decision.patch(d, did, send_error=(res.error or "发送失败")[:200])
+            self.store.append_history("decision_ask", id=did, project=x.get("project"), title=x["title"][:60], ok=res.ok)
+
+    def _handle_decision_reply(self, text: str, msg: GatewayMessage, cfg: dict[str, Any]) -> bool:
+        got = decision.parse_reply(text)
+        if not got:
+            return False
+        (did, said), d, reply_to = got, self.decision_dir(), self._reply_to_of(msg, cfg)
+        x = decision.load(d, did)
+        if x is None:
+            self.push("没找到这个决策", f"没有编号 `{did}` 的决策，可能已经清理掉了。", reply_to=reply_to)
+        elif x.get("closed"):
+            self.push("已经定过了", f"「{x['title']}」已经在会话里定了：{x['closed']}。这次选择不生效。", reply_to=reply_to)
+        elif x.get("answer"):
+            self.push("已经选过了", f"「{x['title']}」已经选了：{x['answer']['option'] or x['answer']['text']}。要改主意，请直接在 Claude 会话里说。", reply_to=reply_to)
+        elif not said:
+            self.push("还差选项", f"「{x['title']}」选哪个？回复「{did} 序号或意见」：\n\n" + "\n".join(f"{i}. {o}" for i, o in enumerate(x["options"], 1)), reply_to=reply_to)
+        else:
+            ans = decision.match(x, said)
+            decision.patch(d, did, answer={**ans, "ts": time.time(), "msg": msg.message_id})
+            self.store.append_history("decision_answer", id=did, option=ans["option"], text=ans["text"][:120])
+            self.push("收到你的决定", f"✅ 「{x['title']}」：{ans['option'] or ans['text']}。已转给 Claude 会话。", reply_to=reply_to)
         return True
 
     # ================= 2. 重启续接 =================

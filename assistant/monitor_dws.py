@@ -270,17 +270,30 @@ def shutdown(signum, frame):
     sys.exit(0)
 
 
+def claim_pid(force=False):
+    """登记自己的进程号。重启时 App 和自启服务会各起一个监听，后起的改写了号又退出，
+    留下失效的号，别处就以为监听停了（2026-12-29）；所以运行中发现登记的进程没了就换成自己。"""
+    path = os.path.join(LOG_DIR, "monitor.pid")
+    try:
+        with open(path, encoding="utf-8") as f:
+            ok = platform_compat.is_process_alive(int(f.read().strip()))
+    except (OSError, ValueError):
+        ok = False
+    if force or not ok:
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(str(os.getpid()))
+        except OSError:
+            pass
+
+
 def main():
     global me_name
     signal.signal(signal.SIGTERM, shutdown)
     if hasattr(signal, "SIGINT"):
         signal.signal(signal.SIGINT, shutdown)
     os.makedirs(LOG_DIR, exist_ok=True)
-    try:
-        with open(os.path.join(LOG_DIR, "monitor.pid"), "w", encoding="utf-8") as f:
-            f.write(str(os.getpid()))
-    except OSError:
-        pass
+    claim_pid(force=True)
     cfg = load_config()
     me_name = get_me()
     my_names = [n for n in [me_name] + list(cfg.get("my_names") or []) if n]
@@ -293,8 +306,12 @@ def main():
     seen_set = set(seen)
     at_me_ids = set()
     pending = {}
+    pid_checked = time.time()
 
     while True:
+        if time.time() - pid_checked >= 5:
+            pid_checked = time.time()
+            claim_pid()
         try:
             kind, ev = events.get(timeout=1)
             mid = ev.get("message_id") or ev.get("event_id")
