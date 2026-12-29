@@ -55,13 +55,15 @@ def summary() -> dict:
     svc = get_service()
     cfg = svc.get_config()
     running = svc.is_running()
-    run_tasks = sum(1 for t in svc.store.list_tasks(50) if t.get("status") == "running")
+    jobs = svc.job_list()
     return {
         "running": running,
         "enabled": bool(cfg.get("enabled")),
         "group_name": cfg.get("group_name") or cfg.get("group_id") or "",
         "sender_mode": cfg.get("sender_mode") or "webhook",
-        "running_tasks": run_tasks,
+        "running_tasks": sum(1 for j in jobs if j["status"] in ("running", "approval")),
+        "jobs": jobs,
+        "job_history": svc.job_history(),
     }
 
 
@@ -119,7 +121,7 @@ def messages(limit: int = 120, cwd: str | None = None) -> dict:
     return {
         "ok": True,
         "running": svc.is_running(),
-        "last_error": svc.status().get("last_error") or "",
+        "listen_error": svc.status().get("listen_error") or "",
         "active_turn": svc.get_active_turn(),
         "active_turns": svc.active_turns(),
         "overview": svc.sessions_overview(),
@@ -174,8 +176,14 @@ def upload_image(data_base64: str, filename: str = "") -> dict:
     return {"ok": True, "file": name, "url": f"/api/gateway/media?file={name}"}
 
 
+def job_detail(jid: str) -> dict:
+    j = get_service().job_detail(jid)
+    return {"ok": True, "job": j} if j else {"ok": False, "msg": "这条任务已不在记录里"}
+
+
 def clear_messages() -> dict:
     get_service().store.clear_messages()
+    get_service().clear_job_history()
     return {"ok": True, "msg": "已清空本地聊天记录"}
 
 

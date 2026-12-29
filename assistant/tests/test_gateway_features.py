@@ -250,6 +250,80 @@ class ResumeAndQueueTests(_Base):
             ex.sessions[0]._on_result(ExecutionResult(ok=True, text="修好了", session_id="s1"))
             self.assertEqual(svc.store.get_kv("inflight"), {})
 
+    def test_job_list_previews_unfinished_session_work(self):
+        """「智能任务」列表预览：处理中 / 等审批 / 排队 / 等后台任务都要列出来，做完就消失。"""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            ai = lambda _p: '{"project": "MergeX11", "confidence": 0.9, "reason": "另一张单子", "kind": "new", "projects": []}'
+            svc, ex, ob, paths = self.make(tmp, ai=ai)
+            self.assertEqual(svc.job_list(), [])
+            svc.handle_message(_msg("m1", "x11 修一下引导"), "x11 修一下引导")
+            self.assertTrue(_wait(lambda: len(ex.sessions) == 1 and svc.job_list()))
+            x11 = paths["MergeX11"]
+            with svc._live_lock:
+                svc._slots[x11].turn["notes"] = [{"at": "10:00", "text": "**先看**引导代码"}, {"at": "10:01", "text": "", "acts": {"cmd": 1}}]
+            j = svc.job_list()[0]
+            self.assertEqual((j["status"], j["project"], j["key"], j["stop_key"], j["note"]), ("running", "MergeX11", x11, x11, "先看引导代码"))
+            self.assertIn("修一下引导", j["title"])
+            svc.handle_message(_msg("m2", "再看下商店价格表"), "再看下商店价格表")
+            self.assertTrue(_wait(lambda: [x["status"] for x in svc.job_list()] == ["running", "queued"]))
+            self.assertIn("商店价格表", svc.job_list()[1]["title"])
+            svc._approval_open["ap-1"] = {"id": "ap-1", "cwd": x11, "project": "MergeX11", "reason": "强制推送"}
+            j = svc.job_list()[0]
+            self.assertEqual(j["status"], "approval")
+            self.assertIn("强制推送", j["note"])
+            svc._approval_open.clear()
+            svc._queues.clear()
+            with svc._live_lock:
+                svc._slots[x11].background = ["等构建"]
+            ex.sessions[0]._on_result(ExecutionResult(ok=True, text="等构建结果", session_id="s1", waiting=True))
+            j = svc.job_list()[0]
+            self.assertEqual(j["status"], "background")
+            self.assertIn("等构建", j["note"])
+            ex.sessions[0]._on_result(ExecutionResult(ok=True, text="修好了", session_id="s1"))
+            self.assertEqual(svc.job_list(), [])
+
+    def test_job_history_and_detail(self):
+        """做完的会话任务进历史：详情 id 前后不变，带原话、过程、结果；重启后还在；清空聊天记录时一起清。"""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            svc, ex, ob, paths = self.make(tmp)
+            svc.handle_message(_msg("m1", "x11 修一下引导"), "x11 修一下引导")
+            self.assertTrue(_wait(lambda: len(ex.sessions) == 1 and svc.job_list()))
+            x11 = paths["MergeX11"]
+            jid = svc.job_list()[0]["id"]
+            self.assertNotIn("prompt", svc.job_list()[0])  # 列表只给摘要，全文走详情接口
+            svc._handle_live_progress("先看引导代码", x11)
+            svc._handle_live_activity("Bash git status", x11)
+            d = svc.job_detail(jid)
+            self.assertTrue(d["live"])
+            self.assertEqual((d["prompt"], d["notes"][0]["text"], d["notes"][0]["acts"]), ("x11 修一下引导", "先看引导代码", {"cmd": 1}))
+            # 中途追加一句：两段结论都保留，仍是同一条任务
+            svc.send_from_ui("还有按钮也改下", sync_to_group=False, target_cwd=x11)
+            self.assertTrue(_wait(lambda: svc._slots[x11].in_flight == 2))
+            ex.sessions[0]._on_result(ExecutionResult(ok=True, text="引导修好了", session_id="s1"))
+            self.assertEqual(svc.job_history(), [])
+            ex.sessions[0]._on_result(ExecutionResult(ok=True, text="按钮也改了", session_id="s1", cost_usd=0.2))
+            self.assertEqual([(h["id"], h["status"], h["project"]) for h in svc.job_history()], [(jid, "done", "MergeX11")])
+            d = svc.job_detail(jid)
+            self.assertFalse(d["live"])
+            self.assertIn("（追加）还有按钮也改下", d["prompt"])
+            self.assertIn("引导修好了", d["result"])
+            self.assertIn("按钮也改了", d["result"])
+            self.assertEqual(d["notes"][0]["text"], "先看引导代码")
+            # 中止的也留底
+            svc.send_from_ui("再看下日志", sync_to_group=False, target_cwd=x11)
+            self.assertTrue(_wait(lambda: svc.job_list()))
+            svc.session_action("stop", x11)
+            self.assertEqual(sorted(h["status"] for h in svc.job_history()), ["done", "stopped"])
+            # 重启后还在；App 退出打断的不算结束（会自动续接）
+            svc.send_from_ui("接着看", sync_to_group=False, target_cwd=x11)
+            self.assertTrue(_wait(lambda: svc.job_list()))
+            svc.stop()
+            svc2, _ex, _ob, _p = self.make(tmp, projects=(os.path.join(tmp, "assistant-data"), paths))
+            self.assertEqual(len(svc2.job_history()), 2)
+            self.assertIsNone(svc2.job_detail("nope"))
+            svc2.clear_job_history()
+            self.assertEqual(svc2.job_history(), [])
+
     def test_new_request_queued_while_busy(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             ai = lambda _p: '{"project": "MergeX11", "confidence": 0.9, "reason": "另一张单子", "kind": "new", "projects": []}'

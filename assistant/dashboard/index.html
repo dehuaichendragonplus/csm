@@ -1602,7 +1602,7 @@ function renderBadges() {
   ov.textContent = dec + reqs + jiraMine;
   ov.className = "nav-badge" + (dec ? " red" : "");
 
-  const activeTasks = ((D.auto || {}).tasks || []).filter(t => isMyProj(t.project) && ["diagnosing", "queued", "running", "desktop", "review", "applying"].includes(t.status)).length + deskRows().length;
+  const activeTasks = ((D.auto || {}).tasks || []).filter(t => isMyProj(t.project) && ["diagnosing", "queued", "running", "desktop", "review", "applying"].includes(t.status)).length + deskRows().length + gwJobs().length;
   const en = $("#nb-engine");
   en.textContent = activeTasks;
   en.className = "nav-badge" + (activeTasks ? " amber" : "");
@@ -2186,12 +2186,46 @@ function renderEngine() {
   const act = tasks.filter(isAct);
   const done = tasks.filter(t => !isAct(t));
   const desks = deskRows().filter(d => matchProj(d.project || ""));
-  $("#taskActiveCount").textContent = act.length + desks.length;
-  $("#taskActiveList").innerHTML = !act.length && !desks.length
-    ? `<div class="empty">当前没有进行中或待审的自主任务</div>`
-    : desks.map(renderDeskRow).join("") + act.map(renderTaskRow).join("");
-  $("#taskDoneSummary").textContent = `最近结束的任务（${done.length}）`;
-  $("#taskDoneList").innerHTML = done.slice(0, 20).map(renderTaskRow).join("");
+  const gws = gwJobs().filter(j => matchProj(j.project || ""));
+  $("#taskActiveCount").textContent = act.length + desks.length + gws.length;
+  $("#taskActiveList").innerHTML = !act.length && !desks.length && !gws.length
+    ? `<div class="empty">当前没有进行中或待审的任务</div>`
+    : gws.map(renderGwJobRow).join("") + desks.map(renderDeskRow).join("") + act.map(renderTaskRow).join("");
+  const ended = [
+    ...done.map(t => [t.finished || t.created || "", () => renderTaskRow(t)]),
+    ...gwHistory().filter(j => matchProj(j.project || "")).map(j => [j.ended_at || "", () => renderGwJobRow(j)]),
+  ].sort((a, b) => String(b[0]).localeCompare(String(a[0])));
+  $("#taskDoneSummary").textContent = `最近结束的任务（${ended.length}）`;
+  $("#taskDoneList").innerHTML = ended.slice(0, 40).map(x => x[1]()).join("");
+}
+
+// 智能会话里还没做完的事：点开看详情，做完进「最近结束的任务」。都是本人发起的，不按「我的项目」过滤
+const gwJobs = () => (D.gateway || {}).jobs || [];
+const gwHistory = () => (D.gateway || {}).job_history || [];
+function renderGwJobRow(j) {
+  const [lbl, cls] = window._gwJobLabel ? _gwJobLabel(j.status) : [j.status, ""];
+  const arg = v => `decodeURIComponent('${encodeURIComponent(v || "").replace(/'/g, "%27")}')`;
+  const open = `_gwOpenJob(${arg(j.id)})`, ended = !!j.ended_at, live = !ended && j.status !== "queued";
+  const stage = j.status === "running" && window._gwStageLabel ? _gwStageLabel(j.stage) : "";
+  const time = ended ? shortTime(j.ended_at) : live && j.started_ts && window._gwFmtElapsed ? `已进行 ${_gwFmtElapsed(j.started_ts)}` : "";
+  return `<div class="row"><div class="row-main open-detail" role="button" tabindex="0" onclick="${open}" onkeydown="openOnEnter(event)" title="点击或按 Enter 查看详情">
+    <div class="row-title"><span class="tag ${cls}">${j.status === "running" ? '<span class="req-pulse"></span>' : ''}${lbl}</span><span class="tag">智能会话</span><span class="tag ${j.project ? 'accent' : ''}">${esc(j.project || "通用助手")}</span><span>${esc(j.title || "会话任务")}</span></div>
+    <div class="row-desc">${esc(j.note || stage)}</div>
+    <div class="row-meta mono">${[time, j.note && stage, [j.model, j.effort].filter(Boolean).join(" · ")].filter(Boolean).map(x => `<span>${esc(x)}</span>`).join("")}</div>
+  </div><div class="row-acts">
+    ${j.status === "approval" ? `<button class="btn sm primary" onclick="openGwJob(${arg(j.key)})">去审批</button>` : ""}
+    ${moreIf("gw:" + j.id, j.title || "会话任务", [
+      `<button class="btn sm" onclick="openGwJob(${arg(j.key)})">打开会话</button>`,
+      live && `<button class="btn sm subtle-danger" onclick="stopGwJob(${arg(j.stop_key)}, ${arg(j.task_id)})">停止</button>`])}
+  </div></div>`;
+}
+async function openGwJob(key) {
+  switchView("gateway");
+  if (window._gwSelectScope) await _gwSelectScope(key);
+}
+async function stopGwJob(key, taskId) {
+  if (taskId) await _gwStopTask(taskId); else await _gwSessionAction("stop", key);
+  loadData();
 }
 
 function renderDeskRow(d) {

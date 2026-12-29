@@ -811,6 +811,48 @@ sys.stdin.readline()
         self.assertEqual(make_cli_ai_call(ex, retry_delays=(0,), on_error=lambda e, final: errs.append((e, final)))("p"), "{}")
         self.assertEqual(errs, [("未检测到本机 claude CLI", False)])
 
+    def test_listen_error_only_when_persistent_and_clears_on_recovery(self):
+        """偶发一次拉取失败不提示；连续失败才提示；监听恢复后立即清除，不用等下次发消息。"""
+        from unittest import mock
+
+        from gateway import service as svc_mod
+
+        fail = {"on": True}
+
+        class Inbound:
+            def fetch(self):
+                return (False, [], "连接钉钉失败（网络波动）") if fail["on"] else (True, [], "")
+
+        def wait(pred):
+            end = time.monotonic() + 3
+            while time.monotonic() < end and not pred():
+                time.sleep(0.01)
+            return pred()
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            svc = GatewayService(tmp, inbound=Inbound(), outbound=FakeOutbound(), executor=FakeExecutor([]), owner_loader=lambda _b: {"user_id": "u"})
+            svc.update_config({"group_id": "cid"})
+            svc._fail_count, svc._poll_error = 1, "偶发"
+            self.assertEqual(svc.status()["listen_error"], "")
+            svc._fail_count = 0
+            with mock.patch.object(svc_mod, "_BACKOFF_STEPS", (0.01,)):
+                svc.start()
+                try:
+                    self.assertTrue(wait(lambda: svc.status()["listen_error"] == "连接钉钉失败（网络波动）"))
+                    fail["on"] = False
+                    self.assertTrue(wait(lambda: svc.status()["listen_error"] == "" and svc.status()["last_error"] == ""))
+                finally:
+                    svc.stop()
+
+    def test_brief_error_makes_dws_json_readable(self):
+        from gateway.transport import brief_error
+
+        eof = json.dumps({"error": {"actions": ["检查网络"], "category": "api", "cause": 'Post "https://example.com": EOF', "code": 1}}, ensure_ascii=False, indent=2)
+        self.assertEqual(brief_error(eof), "连接钉钉失败（网络波动）")
+        self.assertEqual(brief_error('{"error": {"message": "机器人不在群里", "code": 2}}'), "机器人不在群里")
+        self.assertEqual(brief_error("未检测到 dws CLI"), "未检测到 dws CLI")
+        self.assertEqual(brief_error('{"error": 半截'), '{"error": 半截')
+
     def test_route_call_timeout_leaves_room_for_retry(self):
         """单次调用整个卡死时，不能耗光总时限：要留出时间重试。"""
         from gateway.assign import make_cli_ai_call

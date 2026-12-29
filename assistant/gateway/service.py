@@ -19,6 +19,7 @@ from . import router
 from .assign import Assignment, ProjectAssigner, is_followup, make_cli_ai_call
 from .executor import MISROUTE_HINT, ClaudeExecutor, ExecutionResult, build_agent_prompt, build_task_prompt
 from .features import CLOSE_LOOP_HINT, FILE_HINT, FeaturesMixin
+from .jobs import JobsMixin, add_prompt
 from .projects import Project, ProjectRegistry, _path_key, _norm_path
 from .store import GatewayStore
 from .transport import (
@@ -35,6 +36,7 @@ from .transport import (
 
 _NOISE_RE = re.compile(r"^\[(动画表情|表情|语音|图片|视频|红包|撤回|系统消息)\]$")
 _BACKOFF_STEPS = (4, 10, 30, 60)
+_LISTEN_ERROR_AFTER = 3  # 连续几次拉取群消息失败后才在界面提示
 
 
 def _now_str() -> str:
@@ -149,7 +151,7 @@ def _msg_ts(m: dict[str, Any]) -> float:
         return 0.0
 
 
-class GatewayService(FeaturesMixin):
+class GatewayService(FeaturesMixin, JobsMixin):
     """编排轮询、过滤、路由、Claude 执行与回发。
 
     支持注入 inbound / outbound / executor / task_hook 以便单元测试或宿主扩展。
@@ -183,7 +185,8 @@ class GatewayService(FeaturesMixin):
         self._task_sem = threading.Semaphore(max(1, int(self._cfg.get("max_concurrent_tasks") or 1)))
         self._state_lock = threading.Lock()
         self._last_poll_at = ""
-        self._last_error = ""
+        self._last_error = ""     # 最近一次发送失败（下次发送成功时清除）；对应的消息上也会标「同步钉钉失败」
+        self._poll_error = ""     # 监听群消息的失败原因（监听恢复就清除）
         self._fail_count = 0
         self._running = False
         self._handled_count = 0
@@ -209,6 +212,7 @@ class GatewayService(FeaturesMixin):
         self._injected_route_ai = route_ai_call
         self.assigner = ProjectAssigner(self.registry, ai_call=self._make_route_ai_call(self._cfg))
         self._features_init()
+        self._jobs_init()
 
     @staticmethod
     def _new_tag() -> str:
@@ -350,15 +354,19 @@ class GatewayService(FeaturesMixin):
             ok, err = self.poll_once()
             if ok:
                 self._fail_count = 0
+                with self._state_lock:
+                    self._poll_error = ""  # 监听恢复就清掉，别等到下次发消息
                 wait = max(2, int(cfg.get("poll_interval_sec") or 4))
             else:
                 self._fail_count += 1
                 idx = min(self._fail_count - 1, len(_BACKOFF_STEPS) - 1)
                 wait = _BACKOFF_STEPS[idx]
                 with self._state_lock:
-                    self._last_error = err
+                    self._poll_error = err
             self._stop_event.wait(wait)
         self._running = False
+        with self._state_lock:
+            self._poll_error = ""
 
     def _outbound_configured(self, cfg: dict[str, Any] | None = None) -> bool:
         if self._injected_outbound is not None:
@@ -586,12 +594,14 @@ class GatewayService(FeaturesMixin):
                 return False
             sess = slot.session
             was_busy = slot.in_flight > 0 or sess is not None
+            ended = slot.turn if slot.in_flight > 0 else None
             slot.session = None
             slot.in_flight = 0
             slot.pending.clear()
             slot.turn = None
             hb = slot.hb_stop
             slot.hb_stop = None
+        self._record_job(ended, key, slot.project, "stopped")
         if hb is not None:
             hb.set()
         if sess is not None:
@@ -1551,7 +1561,7 @@ class GatewayService(FeaturesMixin):
                 cfg=cfg,
                 active_session=self.store.get_active_session(),
                 tasks=self.store.list_tasks(20),
-                last_error=self._last_error,
+                last_error=self._poll_error or self._last_error,
                 usage=self.store.usage_summary(),
             )
             self.push("网关状态", st_md, reply_to=reply_to)
@@ -1790,6 +1800,7 @@ class GatewayService(FeaturesMixin):
             slot.in_flight = 1
             slot.turn = {
                 **slot.last_turn,
+                "prompt": add_prompt("", str(info.get("prompt") or "后台任务完成后自动继续")),
                 "id": "chat",
                 "cwd": key,
                 "project": slot.project,
@@ -1878,6 +1889,7 @@ class GatewayService(FeaturesMixin):
         return tag, head + text + misroute + footer + warn_note
 
     def _handle_live_result(self, key: str, res: ExecutionResult) -> None:
+        ended: dict[str, Any] | None = None
         with self._live_lock:
             slot = self._slots.get(key)
             if res.cost_usd is not None:
@@ -1926,8 +1938,10 @@ class GatewayService(FeaturesMixin):
                 if remaining == 0:
                     slot.hb_stop = None
                     slot.last_turn = {k: v for k, v in (slot.turn or {}).items() if k in ("title", "model", "effort", "permission_mode")}
-                    slot.turn = None
+                    ended, slot.turn = slot.turn, None
                 elif slot.turn is not None:
+                    if res.text.strip():  # 还有追加的话没做完：先记下这一段结论，最后一起进历史
+                        slot.turn["answers"] = [*(slot.turn.get("answers") or []), res.text.strip()]
                     slot.turn["stage"] = f"Claude 正在处理（剩余 {remaining} 条）…"
         if hb is not None:
             hb.set()
@@ -1937,6 +1951,8 @@ class GatewayService(FeaturesMixin):
         self._record_live_turn(key, spent, model, project)
 
         res = self._bounce_misrouted(key, res, infos, cfg, project)
+        self._record_job(ended, key, project, "done" if res.ok else "error", result=res.text or "", error=res.error,
+                         cost_usd=res.cost_usd, tokens=int((res.tokens or {}).get("total") or 0))
         label = f"【{project}】" if project else ""
         try:
             if not res.ok:
@@ -1999,6 +2015,8 @@ class GatewayService(FeaturesMixin):
             slot.held_sec += res.duration_sec or 0.0
             if slot.turn is not None:
                 slot.turn["stage"] = slot.wait_stage()
+                if res.answers_user and res.text.strip():
+                    slot.turn["answers"] = [*(slot.turn.get("answers") or []), res.text.strip()]
             users = [x for x in slot.pending if not x.get("auto")]
             info = dict(users[min(res.consumed, len(users)) - 1]) if users else {}
             held = users[: res.consumed]
@@ -2043,11 +2061,14 @@ class GatewayService(FeaturesMixin):
             slot.in_flight = 0
             hb = slot.hb_stop
             slot.hb_stop = None
-            slot.turn = None
+            ended, slot.turn = slot.turn, None
             info = slot.pending[-1] if slot.pending else {}
             slot.pending.clear()
             project = slot.project
             self._slots.pop(key, None)
+        if had_flight:
+            failed = code not in (0, None)
+            self._record_job(ended, key, project, "error" if failed else "stopped", error=f"进程退出（code={code}）{stderr_tail[:240]}" if failed else "")
         if hb is not None:
             hb.set()
         if self._queues.get(key):
@@ -2120,6 +2141,8 @@ class GatewayService(FeaturesMixin):
                     cwd=cwd, model=model, effort=effort, tool_mode=tool_mode, permission_mode=perm_mode
                 ):
                     old = slot.session
+                    if slot.in_flight > 0:  # 换了模型 / 权限要重开进程，正在做的那轮到此为止
+                        self._record_job(slot.turn, key, slot.project, "stopped")
                     slot.session = None
                     slot.in_flight = 0
                     slot.pending.clear()
@@ -2218,6 +2241,8 @@ class GatewayService(FeaturesMixin):
                     "cwd": key,
                     "project": pname,
                     "title": short_title,
+                    "prompt": add_prompt(str((slot.turn or {}).get("prompt") or "") if injected else "", text),
+                    "answers": list((slot.turn or {}).get("answers") or []) if injected else [],
                     "stage": stage,
                     "steps": list((slot.turn or {}).get("steps") or []) if injected else [],
                     "notes": list((slot.turn or {}).get("notes") or []) if injected else [],
@@ -2279,9 +2304,12 @@ class GatewayService(FeaturesMixin):
             stage = "正在执行 Claude 命令…" if is_slash else "Claude 正在分析与执行…"
             started_ts = time.time()
             with self._state_lock:
-                self._active_turn = {
+                self._active_turn = turn = {
                     "id": "chat",
+                    "cwd": cwd,
+                    "project": pname,
                     "title": short_title,
+                    "prompt": add_prompt("", text),
                     "stage": stage,
                     "started_ts": started_ts,
                     "started_at": _now_str(),
@@ -2343,6 +2371,8 @@ class GatewayService(FeaturesMixin):
                 turns = int((sess or {}).get("turns") or 0) + 1 if sess and sess.get("session_id") == res.session_id else 1
                 self.store.set_session(res.session_id, cwd, model, turns=turns, project=pname)
 
+        self._record_job(turn, cwd, pname, "done" if res.ok else "stopped" if res.status == "cancelled" else "error", result=res.text or "",
+                         error=res.error, cost_usd=res.cost_usd, tokens=int((res.tokens or {}).get("total") or 0))
         label = f"【{pname}】" if pname else ""
         if not res.ok:
             self.push(f"{label}Claude 对话出错", f"{label}执行失败：{res.error}", reply_to=reply_to, scope={"cwd": cwd, "project": pname})
@@ -2677,7 +2707,9 @@ class GatewayService(FeaturesMixin):
         with self._state_lock:
             stats = {
                 "last_poll_at": self._last_poll_at,
-                "last_error": self._last_error,
+                "last_error": self._poll_error or self._last_error,
+                # 偶发一次会自动重试，连着几次收不到消息才值得提示
+                "listen_error": self._poll_error if self._fail_count >= _LISTEN_ERROR_AFTER else "",
                 "handled_count": self._handled_count,
                 "sent_count": self._sent_count,
             }

@@ -260,6 +260,7 @@
       .gw-foot-meta { font-size: 10.5px; color: var(--ink-3); display: flex; gap: 6px; padding: 0 2px; }
       .gw-tag { font-family: "IBM Plex Mono", ui-monospace, monospace; color: var(--dt-blue); cursor: pointer; border: none; background: none; padding: 0; font-size: 10.5px; }
       .gw-err { color: var(--red); }
+      .gw-listen-err { align-self: center; font-size: 11px; color: var(--red); padding: 2px 8px; text-align: center; }
 
       .gw-thinking {
         align-self: flex-start; display: flex; flex-direction: column; gap: 5px;
@@ -561,11 +562,6 @@
       .gw-ft-btn.ghost { background: transparent; border-color: transparent; color: var(--ink-2); }
       .gw-ft-btn.ghost:hover { background: var(--surface-hover); color: var(--ink); }
 
-      .gw-alert {
-        font-size: 12px; color: var(--red); padding: 9px 12px;
-        border-radius: 9px; background: var(--red-bg); border: 1px solid var(--red-bd);
-        line-height: 1.45;
-      }
       .gw-code-line {
         font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 11px;
         padding: 7px 10px; border-radius: 8px; background: var(--bg);
@@ -638,6 +634,13 @@
       .gw-pimg button { position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; border-radius: 999px; border: none; background: rgba(0,0,0,.68); color: #fff; font-size: 12px; line-height: 1; cursor: pointer; padding: 0; }
       .gw-file-chip { display: inline-flex; align-items: center; gap: 5px; margin-top: 4px; padding: 4px 9px; border-radius: 7px; border: 1px solid var(--border-strong); background: var(--surface); font-size: 11.5px; color: var(--ink-2); }
       .gw-notes { display: flex; flex-direction: column; gap: 7px; margin-top: 4px; padding-top: 8px; border-top: 1px dashed var(--border); max-height: 180px; overflow-y: auto; overscroll-behavior: contain; }
+      .gw-jd { display: flex; flex-direction: column; gap: 14px; }
+      .gw-jd-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 11.5px; color: var(--ink-3); }
+      .gw-jd-stage { font-size: 12.5px; color: var(--ink-2); }
+      .gw-jd-sec h4 { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--ink-2); }
+      .gw-jd-box { font-size: 13px; line-height: 1.6; padding: 9px 12px; border-radius: 9px; background: var(--surface-2); overflow-wrap: anywhere; max-height: 200px; overflow-y: auto; }
+      .gw-jd .gw-jd-res { max-width: none; width: auto; }
+      .gw-jd .gw-notes { max-height: 300px; margin-top: 0; }
       .gw-note { flex-shrink: 0; font-size: 13px; line-height: 1.6; color: var(--ink); overflow-wrap: anywhere; }
       .gw-note p { margin: 0; }
       .gw-acts { flex-shrink: 0; font-size: 11.5px; line-height: 1.5; color: var(--ink-3); }
@@ -1073,6 +1076,8 @@
         </div>
       `;
     }
+    const le = listenErrText();
+    if (le) html += `<div class="gw-listen-err">${esc(le)}</div>`;
     return html;
   }
 
@@ -1228,10 +1233,16 @@
     });
   }
 
+  /* 收不到群消息：不属于某个项目，只在「全部会话」的消息流末尾提示，恢复后自动消失。
+     发送失败已经标在对应会话的那条消息下面，这里不重复 */
+  function listenErrText() {
+    return !SCOPE && ST && ST.running && ST.listen_error ? `暂时收不到钉钉群消息，正在自动重试：${ST.listen_error}` : "";
+  }
+
   function calcSig() {
     const last = MSGS[MSGS.length - 1];
     const jobSig = runningJobs().map(j => [j.id, j.cwd || "", j.started_ts, stageLabel(j.stage), JSON.stringify(j.notes || [])].join(":")).join(";");
-    return `${SCOPE}:${MSGS.length}:${last ? last.id + ":" + (last.text || "").length : ""}:${jobSig}`;
+    return `${SCOPE}:${listenErrText()}:${MSGS.length}:${last ? last.id + ":" + (last.text || "").length : ""}:${jobSig}`;
   }
 
   function patchChat() {
@@ -1270,28 +1281,6 @@
     if (stopBtn) stopBtn.remove();  // 中止改到每张进行中卡片 / 侧边栏，避免一键误停所有项目
     const up = $("#gw-usage-pill");
     if (up) up.textContent = usagePillText();
-
-    const errBanner = $("#gw-err-banner");
-    const errText = (ST && ST.last_error) || "";
-    if (errText) {
-      if (!errBanner) {
-        const win = document.querySelector(".gw-win");
-        const msgsEl = $("#gw-msgs");
-        if (win && msgsEl) {
-          const b = document.createElement("div");
-          b.id = "gw-err-banner";
-          b.className = "gw-alert";
-          b.style.cssText = "margin:8px 16px 0;border-radius:8px;cursor:pointer;";
-          b.textContent = "智能会话异常：" + errText + "（点击打开设置）";
-          b.onclick = () => window._gwOpenSettings();
-          win.insertBefore(b, msgsEl);
-        }
-      } else {
-        errBanner.textContent = "智能会话异常：" + errText + "（点击打开设置）";
-      }
-    } else if (errBanner) {
-      errBanner.remove();
-    }
 
     const sig = calcSig();
     if (sig === _msgSig) return;
@@ -1893,7 +1882,6 @@
         </div>
 
         <div class="gw-modal-bd">
-          ${ST && ST.last_error ? `<div class="gw-alert">最近异常：${esc(ST.last_error)}</div>` : ""}
           ${tabBody}
         </div>
 
@@ -1939,7 +1927,7 @@
       if (!res || !res.ok) return;
       if (ST) {
         ST.running = res.running;
-        if (res.last_error !== undefined) ST.last_error = res.last_error;
+        if (res.listen_error !== undefined) ST.listen_error = res.listen_error;
       }
       MSGS = res.messages || [];
       TASKS = res.tasks || [];
@@ -1978,6 +1966,68 @@
   };
 
   window.loadGateway = loadGateway;
+  window._gwStageLabel = stageLabel;
+  window._gwFmtElapsed = fmtElapsed;
+
+  /* 会话任务详情：「智能任务」列表里点开看原话、过程和结果；没做完的每 3 秒刷新，做完直接接上结果 */
+  const JOB_LABEL = {
+    running: ["处理中", "accent"], approval: ["等你审批", "amber"], background: ["等后台任务", ""], queued: ["排队中", ""],
+    done: ["已完成", "green"], error: ["出错", "red"], stopped: ["已中止", ""], need_info: ["等你补充", "amber"], cannot: ["无法完成", "amber"],
+  };
+  window._gwJobLabel = st => JOB_LABEL[st] || [st, ""];
+  function fmtDur(sec) {
+    const s = Math.round(Number(sec || 0));
+    return !s ? "" : s < 60 ? `${s} 秒` : s < 3600 ? `${Math.floor(s / 60)} 分 ${s % 60} 秒` : `${Math.floor(s / 3600)} 小时 ${Math.floor(s % 3600 / 60)} 分`;
+  }
+  function jobDetailHtml(j) {
+    const [lbl, cls] = window._gwJobLabel(j.status);
+    const meta = [
+      j.live ? (j.started_ts && j.status !== "queued" ? `已进行 ${fmtElapsed(j.started_ts)}` : "") : [j.started_at && `开始 ${j.started_at.slice(5, 16)}`, j.ended_at && `结束 ${j.ended_at.slice(5, 16)}`, fmtDur(j.duration_sec) && `用时 ${fmtDur(j.duration_sec)}`].filter(Boolean).join(" · "),
+      [j.model, j.effort].filter(Boolean).join(" · "),
+      j.tokens ? `${fmtTok(j.tokens)} tok` : "", j.cost_usd ? `$${Number(j.cost_usd).toFixed(3)}` : "",
+    ].filter(Boolean);
+    const sec = (t, h) => h ? `<div class="gw-jd-sec"><h4>${t}</h4>${h}</div>` : "";
+    const stage = !j.live ? "" : j.status === "approval" || j.status === "background" ? (j.note || "") : j.status === "queued" ? "项目正在做别的任务，做完自动开始" : stageLabel(j.stage);
+    return `<div class="gw-jd">
+      <div class="gw-jd-top"><span class="tag ${cls}">${esc(lbl)}</span><span class="tag ${j.project ? "accent" : ""}">${esc(j.project || "通用助手")}</span>${meta.map(x => `<span class="mono">${esc(x)}</span>`).join("")}</div>
+      ${stage ? `<div class="gw-jd-stage">${esc(stage)}</div>` : ""}
+      ${sec("需求原话", `<div class="gw-jd-box" style="white-space:pre-wrap">${esc(j.prompt || j.title || "")}</div>`)}
+      ${sec("处理过程", renderJobNotes(j))}
+      ${j.error ? sec("出错原因", `<div class="gw-jd-box" style="color:var(--red);white-space:pre-wrap">${esc(j.error)}</div>`) : ""}
+      ${sec(j.live ? "已给出的答复" : "结果", j.result ? `<div class="gw-bubble gw-jd-res">${renderMd(j.result)}</div>` : (j.live || j.error ? "" : `<div class="gw-jd-box" style="color:var(--ink-3)">没有留下文字结果</div>`))}
+    </div>`;
+  }
+  let _jobTimer = null;
+  window._gwOpenJob = async id => {
+    injectStyles();
+    const load = async () => { try { return await api(`/api/gateway/job?id=${encodeURIComponent(id)}`); } catch (_) { return null; } };
+    const res = await load();
+    if (!res || !res.ok) return toast((res && res.msg) || "读取任务详情失败", 3600);
+    let j = res.job, sig = "";
+    openModal(j.title || "会话任务", `<div id="gw-job-bd"></div>`, `<span id="gw-job-ft" style="display:flex;gap:8px"></span>`, "wide");
+    const bd = $("#gw-job-bd"), ft = $("#gw-job-ft");
+    const draw = () => {
+      const log = captureLogScroll();
+      bd.innerHTML = jobDetailHtml(j);
+      restoreLogScroll(log);
+      const s = `${j.live}:${j.status}`;
+      if (s === sig) return;
+      sig = s;
+      const arg = v => `decodeURIComponent('${encodeJsArg(v)}')`;
+      ft.innerHTML = `${j.live && j.status !== "queued" ? `<button class="btn subtle-danger" onclick="closeModal();stopGwJob(${arg(j.stop_key)}, ${arg(j.task_id || "")})">停止</button>` : ""}
+        <button class="btn primary" onclick="closeModal();openGwJob(${arg(j.key)})">${j.status === "approval" ? "去审批" : "打开会话"}</button>`;
+    };
+    draw();
+    clearInterval(_jobTimer);
+    if (!j.live) return;
+    const timer = _jobTimer = setInterval(async () => {
+      if (!document.body.contains(bd)) return $("#modalRoot").hidden ? clearInterval(timer) : undefined;   // 被别的弹窗盖住时先停着
+      const r = await load();
+      if (!r || !document.body.contains(bd)) return;
+      if (r.ok) { j = r.job; draw(); }
+      if (!r.ok || !j.live) { clearInterval(timer); loadData(); }
+    }, 3000);
+  };
   window.syncGatewayBadge = sm => updateBadge(sm || (D && D.gateway));
 
   const SLASH_CMDS = [

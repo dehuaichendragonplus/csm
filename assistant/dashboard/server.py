@@ -1297,6 +1297,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, json.dumps(gateway_bridge.groups(), ensure_ascii=False))
         if path_only == "/api/gateway/stats":
             return self.send(200, json.dumps(gateway_bridge.stats(), ensure_ascii=False))
+        if path_only == "/api/gateway/job":
+            jid = (urllib.parse.parse_qs(parsed_req.query).get("id") or [""])[0].strip()
+            return self.send(200, json.dumps(gateway_bridge.job_detail(jid), ensure_ascii=False))
         if path_only == "/api/gateway/messages":
             qs = urllib.parse.parse_qs(parsed_req.query)
             try:
