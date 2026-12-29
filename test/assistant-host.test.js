@@ -168,6 +168,99 @@ test('assistant-host: openWindow 单例聚焦，检测到外部旧实例时不�
   }
 });
 
+function assistantStub() {
+  return http.createServer((req, res) => {
+    const js = req.url === '/csm-shell.js';
+    res.writeHead(200, { 'Content-Type': js ? 'application/javascript' : 'text/html; charset=utf-8' });
+    res.end(js ? '// ok' : '<!DOCTYPE html><html><head><title>钉钉私人助手</title></head></html>');
+  });
+}
+
+async function freePort() {
+  const s = http.createServer();
+  await new Promise(r => s.listen(0, '127.0.0.1', r));
+  const { port } = s.address();
+  await new Promise(r => s.close(r));
+  return port;
+}
+
+test('assistant-host: 端口被占但后台还在启动时先等它，不换端口另起一个', async () => {
+  let ready = false;
+  const inner = assistantStub();
+  const stub = http.createServer((req, res) => (ready ? inner.emit('request', req, res) : undefined)); // 启动中：连得上但不应答
+  await new Promise(r => stub.listen(0, '127.0.0.1', r));
+  const { MockBrowserWindow } = createMockWindowFactory();
+  const spawned = [];
+  const host = createAssistantHost({
+    BrowserWindow: MockBrowserWindow,
+    safeStorage: createMockSafeStorage(true),
+    dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'csm-ah-busy-')),
+    assistantDir: path.join(__dirname, '..', 'assistant'),
+    preferredPort: stub.address().port,
+    shell: { openExternal: () => {} },
+    dialog: { showOpenDialog: async () => ({ canceled: true }) },
+    Notification: { isSupported: () => false },
+    spawnImpl: () => { const c = createMockChild(); spawned.push(c); return c; },
+    killTreeImpl: proc => proc.kill(),
+    log: () => {}
+  });
+  setTimeout(() => { ready = true; }, 900);
+  try {
+    const res = await host.openWindow();
+    assert.strictEqual(res.ok, true);
+    assert.strictEqual(res.externalDetected, true);
+    assert.strictEqual(spawned.length, 0);
+  } finally {
+    host.dispose();
+    stub.closeAllConnections();
+    await new Promise(r => stub.close(r));
+  }
+});
+
+test('assistant-host: 自己拉起的后台没抢到端口退出后，改为接管已有后台并停掉重复的消息监听', async () => {
+  const port = await freePort();
+  const other = assistantStub();
+  const { MockBrowserWindow } = createMockWindowFactory();
+  const spawned = [];
+  const host = createAssistantHost({
+    BrowserWindow: MockBrowserWindow,
+    safeStorage: createMockSafeStorage(true),
+    dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'csm-ah-yield-')),
+    assistantDir: path.join(__dirname, '..', 'assistant'),
+    preferredPort: port,
+    shell: { openExternal: () => {} },
+    dialog: { showOpenDialog: async () => ({ canceled: true }) },
+    Notification: { isSupported: () => false },
+    spawnImpl: (_bin, args) => {
+      const c = createMockChild();
+      c.script = path.basename(args[args.length - 1]);
+      spawned.push(c);
+      if (c.script === 'server.py') other.listen(port, '127.0.0.1'); // 另一个后台先占到了端口
+      return c;
+    },
+    killTreeImpl: proc => proc.kill(),
+    log: () => {}
+  });
+  try {
+    const first = await host.openWindow();
+    assert.strictEqual(first.ok, true);
+    await host.startMonitor();
+    const server = spawned.find(c => c.script === 'server.py');
+    const monitor = spawned.find(c => c.script === 'monitor_dws.py');
+    assert.ok(monitor);
+    server.emit('exit', 0);
+    for (let i = 0; i < 100 && !monitor.killed; i++) await new Promise(r => setTimeout(r, 20));
+    assert.strictEqual(monitor.killed, true);
+    const again = await host.openWindow();
+    assert.strictEqual(again.externalDetected, true);
+    assert.strictEqual(spawned.filter(c => c.script === 'server.py').length, 1);
+  } finally {
+    host.dispose();
+    other.closeAllConnections();
+    await new Promise(r => other.close(r));
+  }
+});
+
 test('assistant-host: 检测到外部旧版服务(无 csm-shell.js)时自动改用空闲端口启动内置新版', async () => {
   const legacy = http.createServer((req, res) => {
     if (req.url === '/csm-shell.js') {

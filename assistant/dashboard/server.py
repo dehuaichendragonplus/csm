@@ -1162,7 +1162,33 @@ def set_widget_autostart(on):
     return None
 
 
+_READY = threading.Event()      # main() 初始化期间清掉：页面和静态文件照常响应（让别的进程认出这里已有后台），接口等初始化完
+_READY.set()
+
+
+class BackendServer(ThreadingHTTPServer):
+    # Windows 的 SO_REUSEADDR 允许两个进程同时绑同一个端口，必须关掉才能保证只有一个后台
+    allow_reuse_address = os.name != "nt"
+
+
+def bind_backend(port):
+    """占住端口；已被占用（多半是另一个后台先起来了）返回 None。"""
+    try:
+        return BackendServer(("127.0.0.1", port), Handler)
+    except OSError:
+        return None
+
+
 class Handler(BaseHTTPRequestHandler):
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        # attach 是 App 补交凭证，只写环境变量，越早越好
+        if not _READY.is_set() and self.path.startswith("/api/") and not self.path.startswith("/api/host/attach") and not _READY.wait(60):
+            self.send_error(503)
+            return False
+        return True
+
     def log_message(self, *a):
         pass
 
@@ -3005,6 +3031,29 @@ def prepare_task_media(t):
 
 
 def main():
+    # 先占端口再干活：CSM App 和开机自启服务可能同时各拉起一个后台，没占到的必须立刻退出，
+    # 否则两边会同时收群消息、跑任务，直到其中一个最后绑端口失败才退出
+    port = int(os.environ.get("CSM_ASSISTANT_PORT") or CFG.get("port") or 8787)
+    srv = bind_backend(port)
+    if srv is None:
+        print(f"端口 {port} 已被占用（可能已有后台在运行），本实例退出", flush=True)
+        return
+    _READY.clear()
+    try:
+        os.makedirs(os.path.join(DATA_DIR, "logs"), exist_ok=True)
+        with open(os.path.join(DATA_DIR, "logs", "server.pid"), "w", encoding="utf-8") as f:
+            f.write(str(os.getpid()))
+    except OSError:
+        pass
+    serving = threading.Thread(target=srv.serve_forever, name="http", daemon=True)
+    serving.start()
+    start_services()
+    _READY.set()
+    print(f"监控后台已启动：http://127.0.0.1:{port}", flush=True)
+    serving.join()
+
+
+def start_services():
     agent.load_runs()
     worktime.init(me_name=me_name, snapshot=snapshot, jira_search=jira_search, project_of=project_of,
                   my_projects=my_projects, repos=discover_repos, dws_json=dws_json)
@@ -3054,16 +3103,6 @@ def main():
         autostart.refresh_if_stale(DATA_DIR, _listen_port())
     except Exception:
         pass
-    port = int(os.environ.get("CSM_ASSISTANT_PORT") or CFG.get("port") or 8787)
-    try:
-        os.makedirs(os.path.join(DATA_DIR, "logs"), exist_ok=True)
-        with open(os.path.join(DATA_DIR, "logs", "server.pid"), "w", encoding="utf-8") as f:
-            f.write(str(os.getpid()))
-    except OSError:
-        pass
-    srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    print(f"监控后台已启动：http://127.0.0.1:{port}", flush=True)
-    srv.serve_forever()
 
 
 if __name__ == "__main__":

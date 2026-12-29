@@ -3,11 +3,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
 const { spawn, execFileSync } = require('node:child_process');
-const { findAvailablePort } = require('../lib/port-scanner');
+const { findAvailablePort, isPortAvailable } = require('../lib/port-scanner');
 const { probeDingTalkAssistant } = require('../lib/dingtalk-assistant');
 
 const DEFAULT_PORT = 8787;
 const READY_TIMEOUT_MS = 12000;
+const BUSY_PORT_WAIT_MS = 5000;
 const MIN_WIN_WIDTH = 720;
 const MIN_WIN_HEIGHT = 480;
 
@@ -471,7 +472,12 @@ function createAssistantHost({
     }
     let legacyOnPreferred = false;
     if (!forceIsolated) {
-      const existing = await probeDingTalkAssistant({ url: `http://127.0.0.1:${preferredPort}/`, timeoutMs: 600 });
+      const preferredUrl = `http://127.0.0.1:${preferredPort}/`;
+      let existing = await probeDingTalkAssistant({ url: preferredUrl, timeoutMs: 600 });
+      // 端口被占但没应答：多半是开机自启服务的后台正在启动。等它一下，别急着换端口再起一个（两个后台会同时收消息）
+      if (!existing.online && !(await isPortAvailable(preferredPort)) && await waitForServer(preferredUrl, Math.min(BUSY_PORT_WAIT_MS, readyTimeoutMs))) {
+        existing = { online: true, url: preferredUrl };
+      }
       if (existing.online) {
         const integrated = await hasCsmShell(existing.url);
         if (integrated) {
@@ -508,7 +514,9 @@ function createAssistantHost({
     proc.stderr && proc.stderr.on('data', d => log(`[assistant:srv:err] ${String(d).trim()}`));
     proc.on('exit', code => {
       log(`[assistant] server exited code=${code}`);
-      if (serverProc === proc) serverProc = null;
+      if (serverProc !== proc) return;      // 主动停掉 / 换掉的不算
+      serverProc = null;
+      if (activeUrl === url) yieldToExternal(url).catch(() => {});
     });
     const ready = await waitForServer(url);
     if (!ready) {
@@ -519,7 +527,23 @@ function createAssistantHost({
     activeUrl = url;
     activePort = port;
     externalDetected = false;
+    if (!serverProc && await yieldToExternal(url)) return { ok: true, url, externalDetected: true };
     return { ok: true, url, externalDetected: false, legacyDetected: legacyOnPreferred };
+  }
+
+  // 自己拉起的后台退出了，但端口上还有后台在应答：说明开机自启服务的那个先占到了端口，改为接管它
+  async function yieldToExternal(url) {
+    if (!(await probeDingTalkAssistant({ url, timeoutMs: 600 })).online || !(await hasCsmShell(url))) return false;
+    if (serverProc || activeUrl !== url) return false;
+    if (externalDetected) return true;
+    externalDetected = true;
+    log(`[assistant] another backend already owns ${url}, attach to it`);
+    if (monitorProc) {      // 消息监听由对方负责，避免两份同时跑
+      killTreeImpl(monitorProc);
+      monitorProc = null;
+    }
+    await attachExternal();
+    return true;
   }
 
   function isDwsAuthenticated() {
