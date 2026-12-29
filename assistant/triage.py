@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""钉钉消息分诊工具：判断一条群聊 / 单聊消息是不是找我的、属于哪个项目、该在哪个目录里处理。
+"""钉钉问题处理工具：找出发给我的消息 → 判断属于哪个项目 → 登记处理会话 → 回复 → 更新助手显示。
 
-只读：不发消息、不改助手的数据（watch 只写自己的游标文件）。项目判定直接复用网关的 ProjectAssigner
+配合 dingtalk-watch skill 使用：机械、容易出错的步骤在这里，核实和要不要回复由会话判断。
+只有 reply --seen 会发消息，done 会改助手里的已处理状态，其余命令只读（watch、task 只写自己的文件）。项目判定直接复用网关的 ProjectAssigner
 （规则初筛 → AI 终审），这里补的是钉钉群特有的线索：群名、引用、同会话上文、图片识别结果，
 再和「需求研判」（ai_reqs.json）的结论互相印证，两边对不上时交给人定，不硬派。
 
@@ -10,6 +11,13 @@
   python3 assistant/triage.py route --chat 群名 "正文"     # 判一段文字
   python3 assistant/triage.py watch                       # 持续输出找我的新消息（每行一个 JSON）
   python3 assistant/triage.py eval -n 40                  # 用历史消息和需求研判的项目对比
+  python3 assistant/triage.py pending                     # 助手浮窗上还剩哪些待办
+  python3 assistant/triage.py task add --ref <消息ID或单号> --project P --session <会话ID> --title 标题
+  python3 assistant/triage.py task list | task close --ref <消息ID或单号>
+  python3 assistant/triage.py reply --msg <消息ID> --text 正文            # 只预览：列出之后的新消息，给出 seen
+  python3 assistant/triage.py reply --msg <消息ID> --text 正文 --seen <ID> # 真正发送；期间群里有新消息就拒发
+  python3 assistant/triage.py done --msg <消息ID> | --promise <承诺ID>     # 不用回复，只标记完成
+  python3 assistant/triage.py correct --msg <消息ID> --project P [--note 原因]  # 分错了：记下正确项目，以后分诊会参考
 route / eval 加 --no-ai 只用规则。
 
 action：dispatch 直接派到 path；ask 归属没把握，先问；general 和具体项目无关。
@@ -22,6 +30,8 @@ import os
 import re
 import sys
 import time
+import urllib.error
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any, Callable
@@ -104,6 +114,28 @@ class Triage:
     def verdicts(self) -> dict[str, Any]:
         return _load(os.path.join(self.dir, "ai_reqs.json"), {})
 
+    # ---------- 纠正样本：分错一次就记下来，之后分诊当参考、评测当标准答案 ----------
+    @property
+    def fixes_path(self) -> str:
+        return os.path.join(self.dir, "triage_fixes.json")
+
+    def fixes(self) -> dict[str, Any]:
+        return _load(self.fixes_path, {})
+
+    def correct(self, mid: str, project: str, note: str = "") -> dict[str, Any]:
+        p = self.registry.find_by_name(project)
+        e = next((x for x in self.events(3_000_000) if x["message_id"] == mid), None)
+        if p is None or e is None:
+            return {"ok": False, "msg": "没有登记这个项目" if p is None else "找不到这条消息"}
+        rows = self.fixes()
+        rows[mid] = {"project": p.name, "chat": e.get("chat"), "text": " ".join(NOISE_RE.sub("", split_quote(e.get("content") or "")[0]).split())[:200],
+                     "note": note, "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+        tmp = self.fixes_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(rows, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, self.fixes_path)
+        return {"ok": True, **rows[mid]}
+
     # ---------- 是不是找我的 ----------
     def ignored(self, e: dict[str, Any]) -> bool:
         """自己发的、机器人发的、网关所在群（那边网关自己会处理）。"""
@@ -155,7 +187,12 @@ class Triage:
         timeline = self._timeline(e, evs if evs is not None else self.events(), vs, hint)
         if chat:
             timeline.insert(0, {"role": "user", "project": "", "ago": "", "text": f"（消息都来自钉钉群「{chat}」。群名只作参考，一个群常聊几个项目，上文正在聊的项目优先）"})
-        a = self.assigner.assign(text, timeline=timeline)
+        fixes = self.fixes()
+        if hint and e.get("message_id") in fixes:
+            p = self.registry.find_by_name(fixes[e["message_id"]]["project"])
+            if p is not None:
+                return {"project": p.name, "path": p.path, "projects": [p.name], "confidence": 1.0, "source": "correct", "reason": "人工纠正过", "candidates": [], "action": "dispatch"}
+        a = self.assigner.assign(text, timeline=timeline, examples=[x for k, x in fixes.items() if k != e.get("message_id")])
         conf = a.confidence
         said = {h[0].path for h in self.assigner.rule_hits(NOISE_RE.sub("", body) + "\n" + quote)}
         weak = {h[0].path for h in self.assigner.rule_hits(f"{chat}\n{img}")}
@@ -182,6 +219,159 @@ class Triage:
         return out
 
 
+# ---------- 助手后台 ----------
+class Host:
+    """本机助手后台（只连 127.0.0.1）。"""
+
+    def __init__(self, port: int = 0):
+        self.base = f"http://127.0.0.1:{port or int(os.environ.get('CSM_ASSISTANT_PORT') or 8787)}"
+
+    def call(self, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        req = urllib.request.Request(self.base + path, data=None if body is None else json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=150) as r:
+                return json.loads(r.read())
+        except urllib.error.HTTPError as ex:
+            try:
+                return json.loads(ex.read())
+            except ValueError:
+                return {"ok": False, "msg": f"助手返回 {ex.code}"}
+        except (OSError, ValueError) as ex:
+            return {"ok": False, "msg": f"连不上助手：{ex}", "lost": True}
+
+
+def pending(d: dict[str, Any], now: datetime | None = None) -> list[dict[str, Any]]:
+    """浮窗上的待办明细，口径同 electron/assistant-host.js 的 summarizePendingFromData。"""
+    now = now or datetime.now()
+    mine = set(d.get("my_projects") or [])
+    ok = lambda p: not mine or (p or "") in mine  # noqa: E731
+
+    def late(x: dict[str, Any], minutes: int) -> bool:
+        try:
+            return (datetime.strptime(x.get("due") or "", "%Y-%m-%d %H:%M:%S") - now).total_seconds() <= minutes * 60
+        except ValueError:
+            return False
+
+    def rows(key: str, sub: str) -> list[dict[str, Any]]:
+        return (d.get(key) or {}).get(sub) or []
+
+    out = [{"type": "自主任务", "id": x.get("id"), "project": x.get("project"), "title": x.get("title"), "status": x.get("status")}
+           for x in rows("auto", "tasks") if x.get("status") in ("awaiting", "review", "error") and ok(x.get("project"))]
+    out += [{"type": "待确认", "id": x.get("id"), "project": x.get("project"), "title": x.get("title")} for x in rows("desk", "items") if x.get("status") == "confirm" and ok(x.get("project"))]
+    out += [{"type": "返工", "id": x.get("id"), "project": x.get("project"), "title": x.get("title")} for x in rows("reopens", "items") if x.get("state") == "pending" and ok(x.get("project"))]
+    out += [{"type": "上传冲突", "project": x.get("project"), "title": str(x.get("collision"))[:120]} for x in rows("feeds", "uploads") if x.get("collision") and ok(x.get("project"))]
+    out += [{"type": "我答应的", "id": x.get("id"), "title": x.get("what"), "to": x.get("to"), "due": x.get("due")} for x in rows("promises", "open") if late(x, 60)]
+    out += [{"type": "等别人的", "id": x.get("id"), "title": x.get("what"), "to": x.get("to"), "due": x.get("due")} for x in rows("waits", "open") if late(x, 0)]
+    req_ids = (d.get("mine") or {}).get("req")
+    groups: dict[str, dict[str, Any]] = {}
+    for r in d.get("requirements") or []:
+        if r.get("show") and not r.get("handled") and ok(r.get("project")) and (req_ids is None or r.get("message_id") in req_ids):
+            g = groups.setdefault(r.get("req_root") or r["message_id"], {"type": "新需求", "id": r["message_id"], "project": r.get("project"), "chat": r.get("chat"),
+                                                                       "sender": r.get("sender"), "title": (r.get("ai") or {}).get("title"), "text": (r.get("content") or "")[:120], "ids": []})
+            g["ids"].append(r["message_id"])
+    out += groups.values()
+    out += [{"type": "Jira", "id": j.get("key"), "project": j.get("mapped_project"), "title": j.get("summary"), "status": j.get("status")} for j in rows("jira", "mine") if not j.get("mapped_project") or ok(j.get("mapped_project"))]
+    return out
+
+
+# ---------- 处理中的任务：把会话和来源消息对上 ----------
+class Tasks:
+    def __init__(self, path: str):
+        self.path = path
+
+    def all(self) -> list[dict[str, Any]]:
+        return _load(self.path, [])
+
+    def open(self, project: str = "") -> list[dict[str, Any]]:
+        return [x for x in self.all() if x.get("status") == "open" and (not project or x.get("project") == project)]
+
+    def _save(self, rows: list[dict[str, Any]]) -> None:
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(rows, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, self.path)
+
+    def add(self, refs: list[str], project: str, session: str, title: str) -> dict[str, Any]:
+        """同一个会话再次登记 = 往里并新的来源消息。"""
+        rows = self.all()
+        row = next((x for x in rows if x.get("status") == "open" and session and x.get("session") == session), None)
+        if row is None:
+            row = {"refs": [], "project": project, "session": session, "title": title, "status": "open", "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+            rows.append(row)
+        row["refs"] = list(dict.fromkeys(row["refs"] + refs))
+        self._save(rows)
+        return row
+
+    def close(self, ref: str) -> list[dict[str, Any]]:
+        rows = self.all()
+        hit = [x for x in rows if x.get("status") == "open" and (ref in x["refs"] or ref == x.get("session"))]
+        for x in hit:
+            x.update(status="closed", closed=datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+        self._save(rows)
+        return hit
+
+
+# ---------- 回复 ----------
+SECRET_RE = re.compile(r"access_token|webhook|app_?secret|api_?key|password|密码\s*[:：]|sk-[A-Za-z0-9_-]{16}|gh[pousr]_[A-Za-z0-9]{20}|/Users/|/Volumes/|[A-Za-z]:\\Users", re.I)
+
+
+def monitor_alive(data_dir: str) -> bool:
+    try:
+        with open(os.path.join(data_dir, "logs", "monitor.pid"), encoding="utf-8") as f:
+            os.kill(int(f.read()), 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def reply(t: Triage, host: Host, mid: str, text: str, *, seen: str = "", partial: bool = False, update: bool = False) -> dict[str, Any]:
+    """不带 seen 只预览；带 seen 才发，且要求群里最新一条就是 seen（发之前必须看过最新消息）。"""
+    text = text.strip()
+    if not text:
+        return {"ok": False, "msg": "正文是空的"}
+    bad = SECRET_RE.search(text)
+    if bad:
+        return {"ok": False, "msg": f"正文里有不该发到群里的内容：{bad.group(0)}"}
+    if not monitor_alive(t.dir):
+        return {"ok": False, "msg": "助手的监听没在运行，看不到群里的最新消息，不能发"}
+    evs = t.events(3_000_000)
+    src = next((e for e in evs if e["message_id"] == mid), None)
+    if src is None:
+        return {"ok": False, "msg": "找不到这条消息"}
+    if t.gateway_group and src.get("conversation_id") == t.gateway_group:
+        return {"ok": False, "msg": "这个群由网关自己回复"}
+    # 日志里消息按到达顺序排；同一秒的几条按时间比会漏
+    conv = [e for e in evs if e.get("conversation_id") == src.get("conversation_id")]
+    after = conv[[e["message_id"] for e in conv].index(mid) + 1:]
+    latest = conv[-1]["message_id"]
+    info = host.call("/api/reply/prepare", {"ids": [mid]})
+    if not info.get("ok"):
+        return {"ok": False, "msg": info.get("msg") or "查询提问人失败"}
+    show = lambda rows: [f"{e.get('create_time')} {e.get('sender')}：{(e.get('content') or '')[:200]}" for e in rows]  # noqa: E731
+    base = {"chat": src.get("chat"), "to": [a.get("name") for a in info.get("at") or []], "source": (src.get("content") or "")[:200]}
+    # 不经助手发出的回复它不认得，从群消息里再找一遍引用了这条的本人消息
+    plain = lambda x: re.sub(r"@\S+|\s+", "", x or "")  # noqa: E731
+    head = plain(split_quote(src.get("content") or "")[0])[:20]
+    own = next((e for e in reversed(after) if e.get("sender") == t.me and head and plain(split_quote(e.get("content") or "")[2]).startswith(head)), None)
+    prev = info.get("prev") or ({"status": "delivered", "at": own.get("create_time"), "content": split_quote(own.get("content") or "")[0][:300]} if own else {})
+    if prev.get("status") == "unknown":
+        return {"ok": False, "msg": "上次回复的回执不明，先去群里核对有没有送达，不要重发", "prev": prev, **base}
+    if prev and not update:
+        return {"ok": False, "msg": "这条已经回复过；确实有新进展要补充才加 --update", "prev": prev, **base}
+    if seen != latest:
+        i = next((n for n, e in enumerate(conv) if e["message_id"] == seen), None)
+        new = conv[i + 1:] if seen and i is not None else after
+        return {"ok": False, "sent": False, "msg": "群里又有新消息，先看完再决定发不发" if seen else "预览，还没发。看完后面的新消息，确认仍然要回复，再带上 --seen 发送",
+                "new_messages": show(new[-15:]), "seen": latest, "text": text, **base}
+    if not info.get("direct") and not info.get("at"):
+        return {"ok": False, "msg": "查不到要 @ 的人，没有发", **base}
+    r = host.call("/api/reply/send", {"ids": [mid], "content": text, "at": info.get("at") or [], "target": info.get("target") or mid,
+                                      "direct": bool(info.get("direct")), "mark_done": not partial, "force": update})
+    if r.get("lost"):  # 请求发出去后断了，不知道送没送到
+        return {"ok": False, "status": "unknown", "msg": "发送途中和助手断开，先去群里核对有没有送达，不要重发", **base}
+    return {"ok": bool(r.get("ok")) and r.get("status") == "delivered", "status": r.get("status") or "failed", "msg": r.get("msg") or "", **base}
+
+
 def watch(t: Triage, cursor: str, interval: float = 5.0) -> None:
     done = set(_load(cursor, [])) if os.path.exists(cursor) else None
     if done is None:  # 第一次运行只看新消息
@@ -195,16 +385,13 @@ def watch(t: Triage, cursor: str, interval: float = 5.0) -> None:
 
     save()
     first: dict[str, float] = {}
+    tasks = Tasks(os.path.join(t.dir, "triage_tasks.json"))
     down = False
     while True:
-        try:
-            with open(os.path.join(t.dir, "logs", "monitor.pid"), encoding="utf-8") as f:
-                os.kill(int(f.read()), 0)
-            down = False
-        except (OSError, ValueError):
-            if not down:
-                print(json.dumps({"error": "钉钉助手的监听进程没在运行，收不到新消息"}, ensure_ascii=False), flush=True)
-            down = True
+        alive = monitor_alive(t.dir)
+        if not alive and not down:
+            print(json.dumps({"error": "钉钉助手的监听进程没在运行，收不到新消息"}, ensure_ascii=False), flush=True)
+        down = not alive
         evs, vs = t.events(), t.verdicts()
         for e in evs:
             mid = e["message_id"]
@@ -222,9 +409,9 @@ def watch(t: Triage, cursor: str, interval: float = 5.0) -> None:
                     except Exception as ex:  # 分诊失败也不能吞消息
                         r = {"action": "ask", "reason": f"分诊出错：{ex!r}"[:200]}
                     print(json.dumps({"time": e.get("create_time"), "chat": e.get("chat"), "sender": e.get("sender"), "why_mine": why,
-                                      "text": (e.get("content") or "")[:900], "route": r,
-                                      "req": {k: v.get(k) for k in ("is_req", "title", "todo", "why", "merge_into")} if v else None,
-                                      "msg": mid, "conv": e.get("conversation_id"), "odid": e.get("sender_odid")}, ensure_ascii=False), flush=True)
+                                      "msg": mid, "route": r, "open_tasks": [{k: x[k] for k in ("title", "session")} for x in tasks.open(r.get("project") or "-")],
+                                      "text": (e.get("content") or "")[:700],
+                                      "req": {k: v.get(k) for k in ("is_req", "title", "todo", "why", "merge_into")} if v else None}, ensure_ascii=False), flush=True)
             done.add(mid)
             first.pop(mid, None)
             save()
@@ -233,7 +420,8 @@ def watch(t: Triage, cursor: str, interval: float = 5.0) -> None:
 
 def evaluate(t: Triage, n: int) -> int:
     evs, vs = t.events(3_000_000), t.verdicts()
-    known = lambda e: t.registry.find_by_name((vs.get(e["message_id"]) or {}).get("project") or "")  # noqa: E731
+    fixes = t.fixes()  # 人工纠正过的以纠正为准
+    known = lambda e: t.registry.find_by_name((fixes.get(e["message_id"]) or vs.get(e["message_id"]) or {}).get("project") or "")  # noqa: E731
     rows = [e for e in evs if not t.ignored(e) and t.mine(e, vs.get(e["message_id"])) and known(e)][-n:]
     with ThreadPoolExecutor(8) as pool:
         res = list(pool.map(lambda e: t.route(e, evs, hint=False), rows))
@@ -260,11 +448,68 @@ def main() -> int:
     r.add_argument("--no-ai", action="store_true")
     w = sub.add_parser("watch", help="持续输出找我的新消息和归属")
     w.add_argument("--cursor", default="", help="游标文件，默认放在助手数据目录")
+    sub.add_parser("pending", help="助手浮窗上的待办明细")
+    k = sub.add_parser("task", help="登记 / 查看 / 关闭处理中的任务")
+    k.add_argument("op", choices=["add", "list", "close"])
+    k.add_argument("--ref", action="append", default=[], help="来源消息 ID 或 Jira 单号，可写多个")
+    k.add_argument("--project", default="")
+    k.add_argument("--session", default="")
+    k.add_argument("--title", default="")
+    rp = sub.add_parser("reply", help="引用原消息回复；不带 --seen 只预览")
+    rp.add_argument("--msg", required=True)
+    rp.add_argument("--text", required=True, help="正文，写 - 从标准输入读")
+    rp.add_argument("--seen", default="", help="预览时给出的最新消息 ID")
+    rp.add_argument("--partial", action="store_true", help="只是说明进度，不标记已处理")
+    rp.add_argument("--update", action="store_true", help="已经回复过，这次是补充新进展")
+    co = sub.add_parser("correct", help="分错项目时记下正确答案")
+    co.add_argument("--msg", required=True)
+    co.add_argument("--project", required=True)
+    co.add_argument("--note", default="", help="为什么会分错")
+    dn = sub.add_parser("done", help="标记完成（不发消息）")
+    dn.add_argument("--msg", action="append", default=[])
+    dn.add_argument("--promise", action="append", default=[])
+    dn.add_argument("--undo", action="store_true", help="撤销消息的已处理标记")
     ev = sub.add_parser("eval", help="用历史消息对比需求研判的项目")
     ev.add_argument("-n", type=int, default=40)
     ev.add_argument("--no-ai", action="store_true")
     a = ap.parse_args()
     t = Triage(use_ai=not getattr(a, "no_ai", False))
+    say = lambda x: print(json.dumps(x, ensure_ascii=False, indent=2))  # noqa: E731
+    if a.cmd == "pending":
+        d = Host().call("/api/data")
+        if d.get("lost"):
+            say(d)
+            return 1
+        say(pending(d))
+        return 0
+    if a.cmd == "task":
+        ts = Tasks(os.path.join(t.dir, "triage_tasks.json"))
+        if a.op == "list":
+            say(ts.open(a.project))
+        elif not a.ref:
+            ap.error("要给 --ref")
+        elif a.op == "add":
+            if not (a.project and a.session and a.title):
+                ap.error("登记要给 --project、--session、--title")
+            say(ts.add(a.ref, a.project, a.session, a.title))
+        else:
+            say([x for r in a.ref for x in ts.close(r)])
+        return 0
+    if a.cmd == "reply":
+        r = reply(t, Host(), a.msg, sys.stdin.read() if a.text == "-" else a.text, seen=a.seen, partial=a.partial, update=a.update)
+        say(r)
+        return 0 if r["ok"] or not a.seen and r.get("seen") else 1
+    if a.cmd == "correct":
+        r = t.correct(a.msg, a.project, a.note)
+        say(r)
+        return 0 if r["ok"] else 1
+    if a.cmd == "done":
+        host, res = Host(), []
+        if a.msg:
+            res.append(host.call("/api/handled", {"ids": a.msg, "done": not a.undo}))
+        res += [host.call("/api/promise/done", {"id": i}) for i in a.promise]
+        say(res)
+        return 0 if res and all(x.get("ok") for x in res) else 1
     if a.cmd == "watch":
         watch(t, a.cursor or os.path.join(t.dir, "triage_cursor.json"))
         return 0

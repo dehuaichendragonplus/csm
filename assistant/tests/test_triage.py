@@ -8,7 +8,9 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from gateway.projects import ProjectRegistry  # noqa: E402
-from triage import Triage, split_quote  # noqa: E402
+from datetime import datetime  # noqa: E402
+
+from triage import Tasks, Triage, pending, reply, split_quote  # noqa: E402
 
 
 def ev(content, mid="m1", chat="核心群", sender="小王", kind="all-group", when="2026-12-29 12:00:00", conv="c1", **kw):
@@ -16,7 +18,7 @@ def ev(content, mid="m1", chat="核心群", sender="小王", kind="all-group", w
             "conversation_id": conv, "mentioned": False, "quoted_sender": "", **kw}
 
 
-class TriageTest(unittest.TestCase):
+class Base(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -43,6 +45,8 @@ class TriageTest(unittest.TestCase):
 
         return Triage(self.dir, use_ai=False, ai_call=ai if answer else None, registry=self.registry)
 
+
+class TriageTest(Base):
     def test_split_quote(self):
         self.assertEqual(split_quote("好的\n[引用] 小王: 出包了吗"), ("好的", "小王", "出包了吗"))
         self.assertEqual(split_quote("好的"), ("好的", "", ""))
@@ -91,6 +95,112 @@ class TriageTest(unittest.TestCase):
         self.assertIn("上文甲", self.prompts[0])
         for x in ("以后的话", "别的群", "太久以前"):
             self.assertNotIn(x, self.prompts[0])
+
+
+class FakeHost:
+    def __init__(self, prev=None, status="delivered", lost=False):
+        self.prev, self.status, self.lost, self.sent = prev, status, lost, []
+
+    def call(self, path, body=None):
+        if path.endswith("prepare"):
+            return {"ok": True, "at": [{"id": "u1", "name": "小王"}], "target": body["ids"][0], "direct": False, "prev": self.prev}
+        self.sent.append(body)
+        return {"ok": False, "lost": True} if self.lost else {"ok": True, "status": self.status}
+
+
+class ReplyTest(Base):
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.dir, "logs"))
+        with open(os.path.join(self.dir, "logs", "monitor.pid"), "w") as f:
+            f.write(str(os.getpid()))
+        self.log(ev("包好了吗", "q"), ev("别的群", "x", conv="c2"), ev("我自己找到了", "n"))
+        self.t = self.make()
+
+    def log(self, *rows):
+        with open(os.path.join(self.dir, "logs", "events.jsonl"), "a", encoding="utf-8") as f:
+            for r in rows:
+                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+    def test_preview_never_sends_and_shows_later_messages(self):
+        h = FakeHost()
+        r = reply(self.t, h, "q", "好了")
+        self.assertEqual((h.sent, r["ok"], r["seen"], len(r["new_messages"])), ([], False, "n", 1))
+        self.assertIn("我自己找到了", r["new_messages"][0])
+
+    def test_send_only_if_nothing_new(self):
+        h = FakeHost()
+        self.assertTrue(reply(self.t, h, "q", "好了", seen="n")["ok"])
+        self.assertTrue(h.sent[0]["mark_done"])
+        self.log(ev("等等", "n2"))
+        r = reply(self.t, h, "q", "好了", seen="n")
+        self.assertEqual((len(h.sent), r["ok"], r["seen"], len(r["new_messages"])), (1, False, "n2", 1))
+
+    def test_partial_keeps_pending(self):
+        h = FakeHost()
+        reply(self.t, h, "q", "还在查", seen="n", partial=True)
+        self.assertFalse(h.sent[0]["mark_done"])
+
+    def test_replied_or_unknown_not_resent(self):
+        h = FakeHost(prev={"status": "delivered"})
+        self.assertFalse(reply(self.t, h, "q", "好了", seen="n")["ok"])
+        self.assertTrue(reply(self.t, h, "q", "补充", seen="n", update=True)["ok"])
+        h = FakeHost(prev={"status": "unknown"})
+        self.assertFalse(reply(self.t, h, "q", "好了", seen="n", update=True)["ok"])
+        self.assertEqual(h.sent, [])
+
+    def test_reply_sent_outside_assistant_is_noticed(self):
+        self.log(ev("好了\n[引用] 小王: 包好了吗", "mine", sender="陈小明"))
+        h = FakeHost()
+        self.assertIn("已经回复过", reply(self.t, h, "q", "好了", seen="mine")["msg"])
+        self.assertEqual(h.sent, [])
+
+    def test_correction_wins_and_teaches(self):
+        self.assertFalse(self.t.correct("q", "没有的项目")["ok"])
+        self.assertTrue(self.t.correct("q", "FindTM2", "群名误导")["ok"])
+        self.assertEqual(self.t.route(ev("包好了吗", "q"), [])["source"], "correct")
+        t = self.make({"project": "RoomMatch2", "confidence": 0.9, "basis": "content", "reason": "x"})
+        t.route(ev("今天的包好了吗", "q2"), [])
+        self.assertIn("「包好了吗」→ FindTM2", self.prompts[0])
+        t.route(ev("包好了吗", "q"), [], hint=False)  # 评测时不能把答案给它看
+        self.assertNotIn("「包好了吗」→ FindTM2", self.prompts[1])
+
+    def test_unclear_result_is_not_success(self):
+        for h in (FakeHost(status="unknown"), FakeHost(lost=True)):
+            r = reply(self.t, h, "q", "好了", seen="n")
+            self.assertEqual((r["ok"], r["status"]), (False, "unknown"))
+
+    def test_blocks_secrets_and_dead_monitor(self):
+        h = FakeHost()
+        for x in ("https://a/robot/send?access_token=1", "文件在 /Users/me/a.txt", ""):
+            self.assertFalse(reply(self.t, h, "q", x, seen="n")["ok"])
+        os.remove(os.path.join(self.dir, "logs", "monitor.pid"))
+        self.assertFalse(reply(self.t, h, "q", "好了", seen="n")["ok"])
+        self.assertEqual(h.sent, [])
+
+
+class PendingTest(unittest.TestCase):
+    def test_same_scope_as_widget(self):
+        d = {"my_projects": ["A"], "mine": {"req": ["r1", "r2", "r3"]},
+             "requirements": [{"message_id": "r1", "show": True, "project": "A", "req_root": "r1"}, {"message_id": "r2", "show": True, "project": "A", "req_root": "r1"},
+                              {"message_id": "r3", "show": True, "project": "B"}, {"message_id": "r4", "show": True, "project": "A"}],
+             "promises": {"open": [{"id": "p1", "due": "2026-12-29 12:30:00"}, {"id": "p2", "due": "2026-12-30 12:00:00"}]},
+             "waits": {"open": [{"id": "w1", "due": "2026-12-29 12:30:00"}]},
+             "jira": {"mine": [{"key": "A-1", "mapped_project": "A"}, {"key": "B-1", "mapped_project": "B"}]}}
+        got = pending(d, datetime(2026, 12, 29, 12, 0))
+        self.assertEqual([(x["type"], x["id"]) for x in got], [("我答应的", "p1"), ("新需求", "r1"), ("Jira", "A-1")])
+
+
+class TasksTest(unittest.TestCase):
+    def test_merge_and_close(self):
+        with tempfile.TemporaryDirectory() as d:
+            t = Tasks(os.path.join(d, "t.json"))
+            t.add(["m1"], "A", "s1", "甲")
+            t.add(["m2"], "A", "s1", "甲")
+            t.add(["m3"], "A", "s2", "乙")
+            self.assertEqual([x["refs"] for x in t.open("A")], [["m1", "m2"], ["m3"]])
+            self.assertEqual(len(t.close("m2")), 1)
+            self.assertEqual([x["session"] for x in t.open()], ["s2"])
 
 
 if __name__ == "__main__":
