@@ -1,6 +1,7 @@
 """网关和监控会话不抢任务：共用登记、让出与占位、watch 输出网关群消息。"""
 import json
 import os
+import plistlib
 import subprocess
 import sys
 import tempfile
@@ -14,7 +15,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
 import triage  # noqa: E402
-from gateway import GatewayService, claims, compat  # noqa: E402
+from gateway import GatewayService, claims, compat, restart  # noqa: E402
 from gateway.claims import Tasks, is_progress  # noqa: E402
 from gateway.executor import ExecutionResult  # noqa: E402
 from gateway.projects import ProjectRegistry  # noqa: E402
@@ -285,7 +286,7 @@ class WatchTest(Base):
     def setUp(self):
         super().setUp()
         self.put("profile.json", {"user_name": ME})
-        self.put("gateway/config.json", {"group_id": "cid_gw", "project_sources": [self.src]})
+        self.gateway(True)
         self.put("triage_cursor.json", [])
         self.put("logs/listen_state.json", {"pid": os.getpid(), "checked_at": time.time(), "missing": []})
         self.put("logs/monitor.pid", os.getpid())
@@ -297,13 +298,16 @@ class WatchTest(Base):
         with open(path, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False)
 
+    def gateway(self, on):
+        self.put("gateway/config.json", {"group_id": "cid_gw", "project_sources": [self.src], "enabled": on})
+
     def hear(self, mid, content, sender=ME, **kw):
         self.events.append({"message_id": mid, "content": content, "sender": sender, "kind": "all-group", "chat": "网关群", "conversation_id": "cid_gw",
                             "create_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), **kw})
         with open(os.path.join(self.dir, "logs", "events.jsonl"), "w", encoding="utf-8") as f:
             f.writelines(json.dumps(e, ensure_ascii=False) + "\n" for e in self.events)
 
-    def watch(self, wait=0, loops=1):
+    def watch(self, wait=0, loops=1, **kw):
         """跑 loops 圈，返回输出的行（带 msg / gateway_done 的）。wait：把等网关登记的时限改成多少秒。"""
         out, left = [], [loops]
 
@@ -319,7 +323,7 @@ class WatchTest(Base):
         with mock.patch("builtins.print", side_effect=lambda x, **k: out.append(json.loads(x))), mock.patch.object(triage, "time", fake), \
                 mock.patch.object(triage, "GATEWAY_WAIT_SEC", wait):
             try:
-                triage.watch(t, os.path.join(self.dir, "triage_cursor.json"))
+                triage.watch(t, os.path.join(self.dir, "triage_cursor.json"), **kw)
             except Stop:
                 pass
         return [x for x in out if x.get("msg") or x.get("gateway_done")]
@@ -354,7 +358,7 @@ class WatchTest(Base):
         self.assertEqual([x["msg"] for x in self.watch()], ["m1"])
 
     def test_gateway_working(self):
-        svc = self.service()
+        svc = self.service(enabled=True)
         self.hear("m1", "@Claude [图片消息](mediaId=abc) 注意：如需下载 x11 引导错位")
         self.assertEqual(self.watch(wait=60) if svc._claims_join() is None else None, [])  # 网关还在判断，先不下结论
         self.say(svc, "m1", "x11 修一下引导")
@@ -377,17 +381,188 @@ class WatchTest(Base):
         self.hear("d", "收到", sender="Claude")
         self.hear("e", "📌 **进度**\n\n做完了")
         self.hear("f", "同意")
+        svc = self.service(enabled=True)
+        svc._claims_join()
         got = {x["msg"]: x for x in self.watch() + self.watch()}
         self.assertEqual({k: (v["handler"], v["kind"]) for k, v in got.items()},
                          {"a": ("gateway", "approval"), "c": ("gateway", "command"), "f": ("gateway", "approval")})
 
-    def test_old_or_stopped_gateway(self):
+    def test_old_gateway(self):
         self.hear("m1", f"x11 继续\n[引用] Claude: {PROGRESS}", quoted_sender="Claude", backfill=True)
-        got = self.watch(wait=60)  # 不会登记的旧版：不用干等
+        got = self.watch(wait=60, host=mock.Mock(call=lambda _p: {"running": True}))  # 不会登记的旧版：不用干等
         self.assertEqual((got[0]["handler"], got[0]["recorded"], got[0]["project"], got[0]["text"]), ("gateway", False, "MergeX11", "x11 继续"))
         self.assertIn("旧版", got[0]["note"])
         self.assertIn("引导修好了", got[0]["quote"])
         self.assertTrue(got[0]["late"]["confirm_first"])
+
+    def test_gateway_off_all_goes_to_monitor(self):
+        """用户关掉网关：群里他说的每一句都归监控会话，贴一次 OK；以后再打开，网关补读到也不重做"""
+        self.gateway(False)
+        self.hear("a", "@Claude x11 引导再改下")
+        self.hear("b", "允许 ap-0000aa")
+        self.hear("c", "/restart")
+        self.hear("d", "收到", sender="Claude")
+        self.hear("e", "📌 **进度**\n\n做完了")
+        acks = []
+        react = lambda mid: acks.append(mid) or (True, "")  # noqa: E731
+        got = self.watch(loops=2, react=react) + self.watch(react=react)
+        self.assertEqual([(x["msg"], x["handler"], x.get("kind"), x["project"]) for x in got],
+                         [("a", "monitor", None, "MergeX11"), ("b", "monitor", "approval", ""), ("c", "monitor", "command", "")])
+        self.assertTrue(_wait(lambda: len(acks) == 3))
+        svc = self.service(enabled=True)
+        with mock.patch.object(svc, "_handle_command") as cmd:
+            for mid, text in (("a", "x11 引导再改下"), ("c", "/restart")):
+                self.say(svc, mid, text)
+            cmd.assert_not_called()
+        svc._react_async(lambda mid, _e: react(mid), "a", "OK")
+        time.sleep(0.2)
+        self.assertEqual((self.ex.sessions, sorted(acks)), ([], ["a", "b", "c"]))
+
+    def test_ack_failure_retries_then_forgets(self):
+        n = []
+        bad = lambda: n.append(1) or (False, "网络波动")  # noqa: E731
+        self.assertEqual(self.tasks.ack("m", bad, retry_after=0), "网络波动")
+        self.assertEqual(len(n), 2)
+        self.assertEqual(self.tasks.ack("m", lambda: (True, "")), "")
+        self.assertEqual(self.tasks.ack("m", bad), "")  # 贴上了就不再贴
+        self.assertEqual(len(n), 2)
+
+    def test_gateway_down_waits_then_monitor(self):
+        """开着但没在跑：多半在重启，先等；一直没回来才归监控会话"""
+        self.hear("a", "x11 引导再改下")
+        self.assertEqual(self.watch(loops=2), [])
+        with mock.patch.object(triage.GatewayState, "DOWN_SEC", 0):
+            self.assertEqual([(x["msg"], x["handler"]) for x in self.watch(loops=2)], [("a", "monitor")])
+
+    def test_gateway_switched_off_midway(self):
+        svc = self.service(enabled=True)
+        self.say(svc, "m1", "x11 修一下引导")
+        self.assertTrue(_wait(lambda: svc._slot_busy(self.x11) and svc.store.get_kv("inflight")))
+        svc.stop()
+        self.assertEqual(self.watch(), [])  # 开关还开着：在重启，起来后自己续接
+        self.gateway(False)
+        got = self.watch(loops=2) + self.watch()
+        self.assertEqual([(x["gateway_stopped"], x["refs"], x["text"]) for x in got], [("MergeX11", ["m1"], "x11 修一下引导")])
+        svc2 = self.service(enabled=True)
+        svc2._resume_inflight()  # 监控会话已经接走，不能再续接一遍
+        time.sleep(0.2)
+        self.assertEqual(self.ex.sessions, [])
+        self.assertFalse(self.told("自动续接"))
+
+    def test_decision_while_gateway_off(self):
+        self.gateway(False)
+        host = mock.Mock()
+        host.call.return_value = {"ok": True, "sent_count": 1}
+        r = triage.ask_decision(self.dir, "出包吗", "背景", ["出", "不出"], host=host)
+        other = triage.ask_decision(self.dir, "合并吗", "", ["合", "不合"], host=host, owner="local_x")
+        self.assertTrue(r["ok"] and other["ok"])
+        path, body = host.call.call_args_list[0][0]
+        self.assertEqual(path, "/api/gateway/send")
+        self.assertIn("dtmd://", body["markdown"])
+        svc = self.service(enabled=True)
+        svc._scan_decisions()
+        self.assertEqual(self.ob.sent, [])  # 已经直接发过，网关打开后不重发
+        self.gateway(False)
+        self.hear("a", f"@Claude 选 {r['id']} 出")
+        self.hear("b", f"选 {r['id']} 不出")
+        self.hear("c", f"{other['id']} 2")
+        out = []
+        with mock.patch.object(triage, "new_answers", side_effect=lambda *a, f=triage.new_answers: out.extend(f(*a)) or []):
+            got = self.watch(loops=2)
+        self.assertEqual([(x["decision"], x["choice"]) for x in out], [(r["id"], "出")])
+        self.assertEqual([(x["msg"], x["kind"], x["decision"]) for x in got], [("b", "decision", r["id"])])
+        self.assertEqual(triage.wait_answer(self.dir, other["id"], "local_x", timeout=1)["choice"], "不合")
+
+    def test_wait_answer_without_watch(self):
+        self.gateway(False)
+        host = mock.Mock(call=mock.Mock(return_value={"ok": True, "sent_count": 1}))
+        r = triage.ask_decision(self.dir, "合并吗", "", ["合", "不合"], host=host, owner="local_x")
+        self.hear("a", f"选 {r['id']} 合", sender="小王")
+        t = triage.Triage(self.dir, ai_call=lambda _p: "", registry=ProjectRegistry([self.src]))
+        self.assertFalse(triage.wait_answer(self.dir, r["id"], "local_x", timeout=0.1, interval=0, t=t)["ok"])  # 别人说的不算
+        self.hear("b", f"选 {r['id']} 合")
+        self.assertEqual(triage.wait_answer(self.dir, r["id"], "local_x", timeout=1, t=t)["choice"], "合")
+
+    def test_decision_send_failure_is_withdrawn(self):
+        self.gateway(False)
+        r = triage.ask_decision(self.dir, "出包吗", "", ["出", "不出"], host=mock.Mock(call=mock.Mock(return_value={"ok": False, "msg": "没配置"})))
+        self.assertIn("没配置", r["msg"])
+        self.assertEqual(triage.decision.rows(triage.decision_dir(self.dir)), [])
+
+
+class RestartTest(Base):
+    AT = "2026-12-29 20:00:10"
+
+    def log(self, *lines):
+        return "\n".join(f"[{self.AT}] {x}" for x in lines)
+
+    def verdict(self, *lines, build=True, late=5):
+        at = time.mktime(time.strptime(self.AT, "%Y-%m-%d %H:%M:%S"))
+        return restart.verdict(self.log(*lines), build=build, since=at, boot=at + late)
+
+    def test_verdict(self):
+        self.assertEqual(self.verdict("开始 build"), (None, ""))
+        self.assertEqual(self.verdict("build 完成并通过校验", "已替换（旧包备份在 x）", "运行中 OK（后台 pid=1）"), (True, ""))
+        self.assertEqual(self.verdict("运行中 OK", build=False), (True, ""))
+        for lines, late, why in ((("build 完成并通过校验", "运行中 OK"), 5, "没换上新版"), (("已替换", "运行中 OK"), -60, "旧进程"),
+                                 (("已替换", "⚠ 8787 上的后台不是新启动的进程", "运行中 OK"), 5, "旧进程"), (("已替换", "启动失败，回滚旧包"), 5, "换回旧版"),
+                                 (("build 失败，见 x；不重启",), 5, "打包失败")):
+            done, got = self.verdict(*lines, late=late)
+            self.assertIs(done, False, lines)
+            self.assertIn(why, got)
+        denied = "/bin/bash: /x/rebuild.sh: Operation not permitted\n[脚本结束] 126"
+        self.assertIn("Operation not permitted", restart.verdict(denied, build=True, since=0)[1])
+
+    def pending(self, svc, text, ago=60):
+        svc.store.set_kv("restart_pending", {"ts": time.time() - ago, "build": "build", "reply_to": ""})
+        with open(os.path.join(svc.data_dir, "restart.log"), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def test_gateway_back_without_new_version_is_not_done(self):
+        """2026-12-29 误报：脚本断在换包之前，网关由自启服务拉起来就报了「重启完成」"""
+        svc = self.service()
+        self.pending(svc, "[2026-12-29 19:29:57] build 完成并通过校验")
+        self.assertTrue(svc._report_restart_done())
+        self.assertEqual(self.ob.sent, [])
+        os.utime(os.path.join(svc.data_dir, "restart.log"), (time.time() - 9999,) * 2)
+        svc.store.set_kv("restart_pending", {"ts": time.time() - 1200, "build": "build"})
+        self.assertFalse(svc._report_restart_done())
+        self.assertTrue(self.told("重启没成功") and self.told("build 完成并通过校验"))
+        self.assertFalse(self.told("已重启完成"))
+        self.assertFalse(svc.store.get_kv("restart_pending"))
+
+    def test_done_reported_once(self):
+        svc = self.service()
+        now = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(restart.BOOT - 1))
+        self.pending(svc, f"[{now}] 已替换\n[{now}] 运行中 OK")
+        self.assertFalse(svc._report_restart_done())
+        self.assertFalse(svc._report_restart_done())
+        self.assertEqual([x["title"] for x in self.ob.sent], ["重启完成"])
+
+    @unittest.skipIf(os.name == "nt", "只支持 macOS")
+    def test_command_reports_script_failure(self):
+        svc = self.service()
+        script = os.path.join(self.dir, "s.sh")
+        with open(script, "w") as f:
+            f.write("echo 'cannot read: Operation not permitted'; exit 126\n")
+        svc.update_config({"restart_script": script})
+        with mock.patch("sys.platform", "darwin"), mock.patch.object(restart.subprocess, "run", return_value=mock.Mock(returncode=5)):  # launchd 用不了就退回子进程
+            self.say(svc, "m1", "/restart")
+        self.assertTrue(_wait(lambda: self.told("Operation not permitted"), 8))
+        self.assertFalse(svc.store.get_kv("restart_pending"))
+
+    @unittest.skipIf(os.name == "nt", "只支持 macOS")
+    def test_launchd_job_never_reruns(self):
+        with mock.patch.object(restart.subprocess, "run", return_value=mock.Mock(returncode=0)) as run, mock.patch.object(restart.subprocess, "Popen") as child, \
+                mock.patch.dict(os.environ, {"SOME_TOKEN": "x"}):
+            self.assertEqual(restart.launch(["/bin/bash", "/x/s.sh", "1"], os.path.join(self.dir, "r.log"), self.dir), "launchd")
+        child.assert_not_called()
+        self.assertEqual([c[0][0][1] for c in run.call_args_list], ["bootout", "bootstrap"])
+        with open(os.path.join(self.dir, "restart.plist"), "rb") as f:
+            p = plistlib.load(f)
+        self.assertEqual((p["ProgramArguments"][0], p["ProgramArguments"][-3:]), (sys.executable, ["/bin/bash", "/x/s.sh", "1"]))
+        self.assertNotIn("KeepAlive", p)
+        self.assertNotIn("SOME_TOKEN", p["EnvironmentVariables"])
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import time
+import urllib.parse
 from typing import Any
 
 from . import compat
@@ -94,6 +95,40 @@ def parse_reply(text: str) -> tuple[str, str] | None:
     before = re.sub(r"@\S+", " ", text[: m.start()]).strip()
     before = re.sub(r"^(?:选择?|决定)$", "", before)
     return m.group(1).lower(), " ".join(x for x in (before, text[m.end():].strip(" \t\r\n:：，,")) if x)
+
+
+def take_reply(d: str, text: str, mid: str) -> tuple[str, str, dict[str, Any]] | None:
+    """认出带编号的答复并记下。返回 (结果, 编号, 决策)，不是决策答复返回 None。
+    结果：ok 记下了；same 这条消息已经记过；missing / closed / answered / empty 没记，原因如字面。"""
+    got = parse_reply(text)
+    if not got:
+        return None
+    did, said = got
+    x = load(d, did)
+    if x is None:
+        return "missing", did, {}
+    if x.get("closed"):
+        return "closed", did, x
+    if x.get("answer"):
+        return "same" if mid and x["answer"].get("msg") == mid else "answered", did, x
+    if not said:
+        return "empty", did, x
+    return "ok", did, patch(d, did, answer={**match(x, said), "ts": time.time(), "msg": mid}) or x
+
+
+def button(label: str, content: str) -> str:
+    """钉钉 markdown 里点一下就替用户发出一句话的按钮。"""
+    return f"[{label}](dtmd://dingtalkclient/sendMessage?content={urllib.parse.quote(content)})"
+
+
+def render(x: dict[str, Any]) -> tuple[str, str]:
+    """发到群里的正文，和本地聊天记录里不带按钮的版本。"""
+    did, opts = x["id"], x["options"]
+    head = f"🙋 **需要你决定**{'【' + x['project'] + '】' if x.get('project') else ''}：{x['title']}"
+    body = f"{head}\n\n{x['text']}" if x.get("text") else head
+    buttons = "\n\n".join(f"**{button(f'{i}. {o}', f'选 {did} {o}')}**" for i, o in enumerate(opts, 1))
+    return (f"{body}\n\n{buttons}\n\n点上面的选项就行。都不合适，回复「{did} 你的意见」。",
+            f"{body}\n\n" + "\n".join(f"{i}. {o}" for i, o in enumerate(opts, 1)) + f"\n\n回复「{did} 序号或意见」。")
 
 
 def match(x: dict[str, Any], text: str) -> dict[str, Any]:

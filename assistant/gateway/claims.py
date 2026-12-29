@@ -61,8 +61,7 @@ class Tasks:
         return x.get("status") in LIVE and (x.get("owner") != GATEWAY or self.instance_alive(x.get("iid") or ""))
 
     @contextmanager
-    def locked(self) -> Iterator[list[dict[str, Any]]]:
-        """拿着文件锁读改写，正常结束才落盘。不能嵌套。"""
+    def _mutex(self) -> Iterator[None]:
         os.makedirs(self.dir, exist_ok=True)
         end = time.monotonic() + LOCK_WAIT_SEC
         while (lock := compat.try_lock(self.path + ".lock")) is None:
@@ -70,6 +69,14 @@ class Tasks:
                 raise TimeoutError("任务登记一直被占用，稍后再试")
             time.sleep(0.02)
         try:
+            yield
+        finally:
+            lock.close()
+
+    @contextmanager
+    def locked(self) -> Iterator[list[dict[str, Any]]]:
+        """拿着文件锁读改写，正常结束才落盘。不能嵌套。"""
+        with self._mutex():
             rows = self.all()
             before = json.dumps(rows, ensure_ascii=False)
             for x in rows:
@@ -82,8 +89,6 @@ class Tasks:
                 with open(tmp, "w", encoding="utf-8") as f:
                     json.dump(rows, f, ensure_ascii=False, indent=1)
                 os.replace(tmp, self.path)
-        finally:
-            lock.close()
 
     # ---------- 监控会话登记任务 ----------
     def add(self, refs: list[str], project: str, session: str = "", title: str = "") -> dict[str, Any]:
@@ -141,18 +146,75 @@ class Tasks:
         f.close()
         return False
 
-    def collect(self, emit: Callable[[str, dict[str, Any], dict[str, Any] | None], None]) -> None:
-        """watch 领走转交过来的消息；网关做完、而监控会话有同项目任务在排队时也说一声。输出成功才算领走。"""
+    def collect(self, emit: Callable[[str, dict[str, Any], dict[str, Any] | None], None], gateway_off: bool = False) -> None:
+        """watch 领走转交过来的消息；网关做完、而监控会话有同项目任务在排队时也说一声；网关被关掉时没做完的也归监控会话。
+        输出成功才算领走。"""
         with self.locked() as rows:
-            for x in rows:
+            for i, x in enumerate(list(rows)):
                 if x.get("status") == "handoff":
                     emit("handoff", x, None)
                     x["status"] = "handed"
                 elif x.get("owner") == GATEWAY and x.get("status") == "closed" and not x.get("told"):
                     same = [y for y in rows if y.get("project") == x["project"] and y.get("status") in LIVE]
-                    if x["project"] and same and all(y["status"] == "queued" for y in same):
-                        emit("done", x, same[0])
+                    nxt = same[0] if x["project"] and same and all(y["status"] == "queued" for y in same) else None
+                    again = not x["refs"] or any(x["refs"][0] in y["refs"] for y in rows[i + 1:])  # 已经续接上，或被别人接走
+                    if x.get("result") in ("shutdown", "crashed") and not again and time.time() - x["ts"] < 6 * 3600:
+                        if not gateway_off:
+                            continue  # 多半是在重启，起来后会自己续接
+                        emit("stopped", x, nxt)
+                        rows.append(self._taken(x["refs"], x["title"], x["project"]))
+                    elif nxt:
+                        emit("done", x, nxt)
                     x["told"] = True
+
+    @staticmethod
+    def _taken(refs: list[str], title: str, project: str = "") -> dict[str, Any]:
+        return {"refs": refs, "project": project, "session": "", "title": title, "status": "handed", "at": _now(), "ts": time.time(), "whole": True}
+
+    def take_over(self, mid: str, text: str) -> bool:
+        """网关关着，这条整条归监控会话。记下来，网关以后再打开、补读到它时不会又做一遍。网关已经登记过的返回 False。"""
+        with self.locked() as rows:
+            if any(mid in x["refs"] and (x.get("owner") == GATEWAY or x.get("status") in ("handoff", "handed")) for x in rows):
+                return False
+            rows.append(self._taken([mid], " ".join(text.split())[:80]))
+            return True
+
+    def taken_over(self, mid: str) -> bool:
+        return bool(mid) and any(x.get("whole") and mid in x["refs"] for x in self.all())
+
+    # ---------- 贴「OK」 ----------
+    def _acks(self, change: Callable[[list[str]], bool]) -> bool:
+        path = os.path.join(self.dir, "acks.json")
+        with self._mutex():
+            ids = compat.read_json(path, [])
+            ids = ids if isinstance(ids, list) else []
+            if not change(ids):
+                return False
+            compat.atomic_write_json(path, ids[-2000:])
+            return True
+
+    def ack(self, mid: str, react: Callable[[], tuple[bool, str]], *, retry_after: float = 2) -> str:
+        """在消息上贴表情，网关、需求研判、watch 共用，一条只贴一次。返回失败原因，成功或已贴过为空串。"""
+        try:
+            if not self._acks(lambda ids: mid not in ids and not ids.append(mid)):
+                return ""
+        except (OSError, TimeoutError):
+            pass  # 记不下来也照常贴，最多重复一次
+        err = ""
+        for attempt in range(2):
+            if attempt:
+                time.sleep(retry_after)
+            try:
+                ok, err = react()
+            except Exception as ex:
+                ok, err = False, str(ex)
+            if ok:
+                return ""
+        try:
+            self._acks(lambda ids: mid in ids and not ids.remove(mid))
+        except (OSError, TimeoutError):
+            pass
+        return err or "贴表情失败"
 
     def records(self, mid: str) -> list[dict[str, Any]]:
         """网关对这条消息的处理结论（在做、做完了、转交了），新的在前；一条说了几个项目就有几行。"""
@@ -192,6 +254,8 @@ class Tasks:
         force：用户在控制台指定了会话、或后台任务自动继续，不让出，只登记。"""
         with self.locked() as rows:
             live = [x for x in rows if x.get("status") in LIVE]
+            if refs and any(x.get("whole") and refs[0] in x["refs"] for x in rows):
+                return "again"
             if any(x.get("owner") == GATEWAY and x.get("iid") != iid and refs and refs[0] in x["refs"] for x in live):
                 return "other"
             row = next((x for x in live if x.get("owner") == GATEWAY and x.get("iid") == iid and x.get("cwd") == cwd), None)
@@ -199,7 +263,7 @@ class Tasks:
                 return self._handoff(rows, project, cwd, refs, text, extra)
             if row is None:
                 row = {"refs": [], "project": project, "session": "", "title": " ".join(text.split())[:80], "status": "open", "at": _now(),
-                       "ts": time.time(), "owner": GATEWAY, "iid": iid, "cwd": cwd}
+                       "ts": time.time(), "text": text[:6000], "owner": GATEWAY, "iid": iid, "cwd": cwd}
                 rows.append(row)
             row["refs"] = list(dict.fromkeys(row["refs"] + refs))
             return "mine"
@@ -295,7 +359,7 @@ class ClaimsMixin:
                 if slot is not None and slot.in_flight > 0:
                     return
             try:
-                self.tasks.release(self._iid, cwd, self._claim_result.get(cwd) or "failed")
+                self.tasks.release(self._iid, cwd, "shutdown" if self._stopping else self._claim_result.get(cwd) or "failed")
             except Exception as ex:  # 留在 _claimed 里，后台循环会再试
                 self.store.append_history("claim_error", error=str(ex)[:200])
                 return
@@ -323,7 +387,7 @@ class ClaimsMixin:
         with self._claim_lock:
             for cwd in list(self._claimed):
                 try:
-                    self.tasks.release(self._iid, cwd, "stopped")
+                    self.tasks.release(self._iid, cwd, "shutdown")
                 except Exception as ex:
                     self.store.append_history("claim_error", error=str(ex)[:200])
             self._claimed.clear()

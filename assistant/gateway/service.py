@@ -948,22 +948,17 @@ class GatewayService(FeaturesMixin, JobsMixin, ClaimsMixin):
             return
 
         def _go() -> None:
-            err = ""
-            for attempt in range(2):
-                if attempt:
-                    time.sleep(2)
-                try:
-                    ok, err = react(message_id, emoji)
-                except Exception as ex:
-                    ok, err = False, str(ex)
-                if ok:
-                    return
-            self.store.append_history("ack_error", message_id=message_id, error=err[:200])
+            err = self.tasks.ack(message_id, lambda: react(message_id, emoji))
+            if err:
+                self.store.append_history("ack_error", message_id=message_id, error=err[:200])
 
         threading.Thread(target=_go, name="gw-ack", daemon=True).start()
 
     def handle_message(self, msg: GatewayMessage, text: str) -> None:
         cfg = self.get_config()
+        if self.tasks.taken_over(msg.message_id):  # 网关关着的时候发的，监控会话已经接走
+            self.store.append_history("claim_yield", to="monitor", preview=text[:60])
+            return
         cmd = router.parse_command(text)
         if cmd is not None:
             self._handle_command(cmd, msg, cfg)
@@ -1128,7 +1123,8 @@ class GatewayService(FeaturesMixin, JobsMixin, ClaimsMixin):
             decision["meta"] = {**(decision.get("meta") or {}), "source": src}
         self._launch_turn(decision, msg, cfg, text)
 
-    def _launch_turn(self, decision: dict[str, Any], msg: GatewayMessage, cfg: dict[str, Any], text: str) -> None:
+    def _launch_turn(self, decision: dict[str, Any], msg: GatewayMessage, cfg: dict[str, Any], text: str) -> bool:
+        """返回 False 表示让给别人做了。"""
         p = decision.get("project")
         if p is not None:  # 排队的也先标上归属：后面的消息要靠它认对话脉络
             self.store.tag_message(msg.message_id, p.path, p.name)
@@ -1142,10 +1138,10 @@ class GatewayService(FeaturesMixin, JobsMixin, ClaimsMixin):
         cwd, body = self._turn_cwd(decision.get("cwd") or "", cfg), decision.get("text") or text
         if not self._claim_begin(p, cwd, msg, body, refs=refs, meta=meta, cfg=cfg):
             self._fanout_done(str(meta.get("fanout") or ""), cwd, True, "已转给正在做的会话")
-            return
+            return False
         if self._maybe_queue(decision, msg, cfg, text):
             self._claim_end(cwd)
-            return
+            return True
         # 执行放到独立线程：路由队列只负责按顺序判定，不被某个项目的长任务卡住
         threading.Thread(
             target=self._run_chat_turn,
@@ -1154,6 +1150,7 @@ class GatewayService(FeaturesMixin, JobsMixin, ClaimsMixin):
             name="gw-turn",
             daemon=True,
         ).start()
+        return True
 
     def _live_pending(self) -> dict[str, Any] | None:
         pending = self.store.get_route_pending()

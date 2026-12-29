@@ -2,7 +2,7 @@
 """钉钉问题处理工具：找出发给我的消息 → 判断属于哪个项目 → 登记处理会话 → 回复 → 更新助手显示。
 
 配合 dingtalk-watch skill 使用：机械、容易出错的步骤在这里，核实和要不要回复由会话判断。
-只有 reply --seen 会发消息，done 会改助手里的已处理状态，unity --quit 会关编辑器，其余命令只读（watch、task 只写自己的文件）。项目判定直接复用网关的 ProjectAssigner
+只有 reply --seen 和 decide ask 会发消息，watch 在网关关着时会给我在网关群里的话贴「OK」，done 会改助手里的已处理状态，unity --quit 会关编辑器，其余命令只读（watch、task 只写自己的文件）。项目判定直接复用网关的 ProjectAssigner
 （规则初筛 → AI 终审），这里补的是钉钉群特有的线索：群名、引用、同会话上文、图片识别结果，
 再和「需求研判」（ai_reqs.json）的结论互相印证，两边对不上时交给人定，不硬派。
 
@@ -36,6 +36,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -51,9 +52,11 @@ from gateway import decision  # noqa: E402
 from gateway import router  # noqa: E402
 from gateway.assign import Assignment, ProjectAssigner, make_cli_ai_call  # noqa: E402
 from gateway.claims import APPROVAL_ID_RE, GATEWAY, Tasks, is_progress  # noqa: E402
+from gateway import config as gateway_config  # noqa: E402
 from gateway.executor import ClaudeExecutor  # noqa: E402
 from gateway.features import APPROVE_RE, DENY_RE  # noqa: E402
 from gateway.projects import ProjectRegistry  # noqa: E402
+from gateway.transport import DwsGroupPollInbound  # noqa: E402
 
 BOT_RE = re.compile(r"千问小钉|助手|员工关怀|钉钉运动|钉钉电话|包包下载|小龙|机器人|jenkins|^claude$|考勤", re.I)
 # 工作通知里的 Jira 工单是机器人发的，但经办人是我的要当成找我的（2026-12-29 漏掉过 FOODF1-89）
@@ -211,9 +214,9 @@ class Triage:
         return bool(self.gateway_group) and e.get("conversation_id") == self.gateway_group and not self.jira(e) and not self.build_failed(e)
 
     def told_gateway(self, e: dict[str, Any]) -> bool:
-        """我在网关群里亲手说的。机器人的、以我的身份代发的回复和进度不算；带决策编号的由 new_answers 按发起方输出。"""
+        """我在网关群里亲手说的。机器人的、以我的身份代发的回复和进度不算。"""
         body = split_quote(e.get("content") or "")[0]
-        if not self.me or e.get("sender") != self.me or is_progress(body) or decision.ANY_ID_RE.search(body):
+        if not self.me or e.get("sender") != self.me or is_progress(body):
             return False
         return e["message_id"] not in (_load(os.path.join(self.dir, "gateway", "state.json"), {}).get("sent_ids") or [])
 
@@ -638,8 +641,47 @@ def decision_dir(data_dir: str) -> str:
     return os.path.join(data_dir, "gateway", "decision")
 
 
-def ask_decision(data_dir: str, title: str, text: str, options: list[str], *, wait: float = 20, **kw: str) -> dict[str, Any]:
-    """把问题推到网关群并 @ 用户。由助手里的网关发；它没开或还是旧版就撤回，不留一条将来突然冒出来的提问。"""
+class GatewayState:
+    """群里的消息现在由谁接。
+    on 网关在跑；old 在跑，但是不会登记的旧版；off 用户关掉了，或者停了一阵没回来：群里的消息全归监控会话；down 刚停，多半在重启，先等等。"""
+
+    DOWN_SEC = 120
+    PROBE_SEC = 30
+
+    def __init__(self, data_dir: str, tasks: Tasks, host: Host | None = None):
+        self.dir, self.tasks, self.host = data_dir, tasks, host
+        self.down_since = self.probed = 0.0
+        self.old = False
+
+    def get(self) -> str:
+        if not _load(os.path.join(self.dir, "gateway", "config.json"), {}).get("enabled"):
+            return "off"
+        now = time.time()
+        if self.tasks.gateway_alive():
+            self.down_since = 0.0
+            return "on"
+        if self.host and now - self.probed >= self.PROBE_SEC:
+            self.probed, self.old = now, bool(self.host.call("/api/gateway/status").get("running"))
+        if self.old:
+            self.down_since = 0.0
+            return "old"
+        self.down_since = self.down_since or now
+        return "off" if now - self.down_since >= self.DOWN_SEC else "down"
+
+
+def _send_decision(d: str, x: dict[str, Any], host: Host) -> dict[str, Any]:
+    """网关关着，没人扫描待发的决策：借助手的发送接口直接发，它不要求网关在运行。"""
+    decision.patch(d, x["id"], sent=time.time())  # 先记再发，网关这时候打开也不会重复发
+    r = host.call("/api/gateway/send", {"title": "需要你决定", "markdown": decision.render(x)[0]})
+    if r.get("ok") and r.get("sent_count"):
+        return {"ok": True, "id": x["id"], "title": x["title"], "options": x["options"], "via": "direct"}
+    os.remove(decision.path(d, x["id"]))
+    return {"ok": False, "msg": f"没发出去：{r.get('msg') or '助手没有返回发送结果'}。重发前先看看群里有没有"}
+
+
+def ask_decision(data_dir: str, title: str, text: str, options: list[str], *, wait: float = 20, host: Host | None = None, **kw: str) -> dict[str, Any]:
+    """把问题推到网关群并 @ 用户。网关在跑就由它发；关着就直接发（要给 host）。
+    发不出去就撤回，不留一条将来突然冒出来的提问。"""
     d = decision_dir(data_dir)
     plain = lambda s: re.sub(r"\$\s?(\d[\d,]*(?:\.\d+)?)\s*", r"\1 美元", s).replace("$", "＄")  # noqa: E731  钉钉会吞掉两个 $ 之间的字
     bad = SECRET_RE.search("\n".join([title, text, *options]))
@@ -649,6 +691,9 @@ def ask_decision(data_dir: str, title: str, text: str, options: list[str], *, wa
         x = decision.create(d, plain(title), plain(text), [plain(o) for o in options], **kw)
     except ValueError as ex:
         return {"ok": False, "msg": str(ex)}
+    state = GatewayState(data_dir, Tasks(os.path.join(data_dir, "triage_tasks.json")), host)
+    if host and state.get() == "off":
+        return _send_decision(d, x, host)
     end = time.time() + wait
     while time.time() < end:
         now = decision.load(d, x["id"]) or {}
@@ -660,6 +705,8 @@ def ask_decision(data_dir: str, title: str, text: str, options: list[str], *, wa
         time.sleep(0.5)
     if (decision.load(d, x["id"]) or {}).get("sent"):
         return {"ok": True, "id": x["id"], "title": x["title"], "options": x["options"]}
+    if host and state.get() in ("off", "down"):
+        return _send_decision(d, x, host)
     os.remove(decision.path(d, x["id"]))
     return {"ok": False, "msg": "没推送：钉钉助手没在运行，或还是不支持决策推送的旧版，重启助手后再试"}
 
@@ -676,10 +723,17 @@ def new_answers(data_dir: str, owner: str = "", did: str = "") -> list[dict[str,
     return out
 
 
-def wait_answer(data_dir: str, did: str, owner: str, *, timeout: float = 0, interval: float = 3) -> dict[str, Any]:
-    """监控会话以外的会话等自己发的那条决策。timeout 为 0 就一直等。"""
+def wait_answer(data_dir: str, did: str, owner: str, *, timeout: float = 0, interval: float = 3, t: Triage | None = None, host: Host | None = None) -> dict[str, Any]:
+    """监控会话以外的会话等自己发的那条决策。timeout 为 0 就一直等。
+    t：网关关着时自己从群消息里认答复，不依赖监控会话有没有在听。"""
     end = time.time() + timeout
+    state = GatewayState(data_dir, Tasks(os.path.join(data_dir, "triage_tasks.json")), host)
     while True:
+        if t and state.get() == "off":
+            for e in t.events():
+                body = split_quote(e.get("content") or "")[0]
+                if t.in_gateway_group(e) and t.told_gateway(e) and (decision.parse_reply(body) or ("",))[0] == did:
+                    decision.take_reply(decision_dir(data_dir), body, e["message_id"])
         x = decision.load(decision_dir(data_dir), did)
         if x is None:
             return {"ok": False, "msg": "没有这个决策"}
@@ -715,8 +769,12 @@ def late_note(e: dict[str, Any], evs: list[dict[str, Any]], answer: bool) -> dic
 GATEWAY_STATE = {"open": "网关正在做，只跟进度，不要重复派", "queued": "网关已排队，不要重复派", "done": "网关已经做完"}
 
 
-def group_line(t: Triage, tasks: Tasks, e: dict[str, Any], evs: list[dict[str, Any]], waited: float) -> dict[str, Any] | None:
-    """我在网关群里发的一条消息：原文 + 谁在做。结论以共用登记为准；网关还没登记时返回 None，下一圈再看。"""
+DECISION_NOTE = {"missing": "没有这个编号的决策，可能已经清理掉了", "closed": "这件事已经在会话里定过，这次选择不生效", "answered": "之前已经选过，这次不生效；要改主意得跟用户确认",
+                 "empty": "只说了编号没说选哪个，要再问用户"}
+
+
+def group_line(t: Triage, tasks: Tasks, e: dict[str, Any], evs: list[dict[str, Any]], waited: float, state: str = "on") -> dict[str, Any] | None:
+    """我在网关群里发的一条消息：原文 + 谁在做。结论以共用登记为准。返回 None 是还没有结论，下一圈再看；返回空的不用输出。"""
     body, quoted, quote = split_quote(e.get("content") or "")
     said = router.strip_bot_mention(body, t.bot).strip()
     out = {"time": e.get("create_time"), "chat": e.get("chat"), "sender": e.get("sender"), "why_mine": "我在网关群里说的", "msg": e["message_id"],
@@ -725,18 +783,38 @@ def group_line(t: Triage, tasks: Tasks, e: dict[str, Any], evs: list[dict[str, A
     rows = tasks.records(e["message_id"])
     if rows:
         row = next((x for x in rows if x.get("owner") != GATEWAY), rows[0])
-        note = "网关已转给监控会话" if row.get("owner") != GATEWAY else GATEWAY_STATE.get(row["status"]) or GATEWAY_STATE.get(row.get("result") or "") or f"网关没做成（{row.get('result')}），看群里的说明"
+        note = ("网关关着，归监控会话处理" if row.get("whole") else "网关已转给监控会话") if row.get("owner") != GATEWAY else GATEWAY_STATE.get(row["status"]) or GATEWAY_STATE.get(row.get("result") or "") or f"网关没做成（{row.get('result')}），看群里的说明"
         out.update(handler=GATEWAY if row.get("owner") == GATEWAY else "monitor", project="、".join(dict.fromkeys(x["project"] for x in rows if x.get("project") and x.get("owner") == row.get("owner"))), note=note)
+    elif state == "down":
+        return None  # 在重启还是真停了，过一会儿才知道
+    elif state == "off":
+        if not tasks.take_over(e["message_id"], body):
+            return None  # 正好被网关登记走，下一圈看记录
+        kind = "approval" if APPROVAL_ID_RE.search(said) else "command" if router.parse_command(said) else ""
+        note = {"approval": "网关关着，这条审批没人处理", "command": "网关关着，这条命令没有执行"}.get(kind, "网关关着，归监控会话处理")
+        out.update(handler="monitor", note=note, **({"kind": kind} if kind else {}))
+        got = decision.take_reply(decision_dir(t.dir), body, e["message_id"])
+        if got:
+            if got[0] in ("ok", "same"):
+                return {}  # 由 new_answers 按发起方输出
+            out.update(kind="decision", decision=got[1], note=DECISION_NOTE[got[0]])
+        elif not kind:
+            try:
+                out["project"] = t.route(e, evs).get("project") or ""
+            except Exception as ex:
+                out["note"] += f"；项目没判断出来：{ex!r}"[:200]
+    elif decision.ANY_ID_RE.search(body):
+        return {}  # 网关会认，由 new_answers 按发起方输出
     elif APPROVAL_ID_RE.search(said) or not is_progress(quote) and (APPROVE_RE.match(said) or DENY_RE.match(said)):
         out.update(kind="approval", note="给网关的审批答复，只需知道，不用处理")
     elif router.parse_command(said) or router.is_claude_slash_command(said):
         out.update(kind="command", note="给网关的命令，只需知道，不用处理")
     else:
-        live = tasks.gateway_alive()
+        live = state == "on"
         if live and waited < GATEWAY_WAIT_SEC:
             return None
         out.update(recorded=False, note="网关没有为它开任务：多半是就地处理了（回答追问、插队、续做后台任务等），或还在等用户选项目；之后要转过来会再输出一条" if live
-                   else "助手没在运行，或还是不会登记的旧版：旧版会照常自己做。先看群里网关有没有回应，再决定要不要接，不要直接派")
+                   else "在跑的网关是不会登记的旧版，会照常自己做，不要重复派；重启助手换上新版后才能分清")
         try:
             out["project"] = t.route(e, evs).get("project") or ""
         except Exception as ex:
@@ -746,7 +824,8 @@ def group_line(t: Triage, tasks: Tasks, e: dict[str, Any], evs: list[dict[str, A
     return out
 
 
-def watch(t: Triage, cursor: str, interval: float = 5.0) -> None:
+def watch(t: Triage, cursor: str, interval: float = 5.0, *, host: Host | None = None, react: Callable[[str], tuple[bool, str]] | None = None) -> None:
+    """host：查在跑的网关是不是旧版。react：网关关着时替它给我的消息贴「OK」。命令行会都带上，测试默认不碰真的。"""
     done = set(_load(cursor, [])) if os.path.exists(cursor) else None
     if done is None:  # 第一次运行只看新消息
         done = {e["message_id"] for e in t.events()}
@@ -765,7 +844,19 @@ def watch(t: Triage, cursor: str, interval: float = 5.0) -> None:
     def say(x: dict[str, Any]) -> None:
         print(json.dumps(x, ensure_ascii=False), flush=True)
 
+    def ack(mid: str) -> None:
+        def go() -> None:
+            err = tasks.ack(mid, lambda: react(mid))
+            if err:
+                _append(os.path.join(t.dir, "triage_log.jsonl"), {"at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "msg": mid, "action": "ack_failed", "reason": err[:200]})
+        if react:
+            threading.Thread(target=go, name="triage-ack", daemon=True).start()
+
     def shared(kind: str, x: dict[str, Any], nxt: dict[str, Any] | None) -> None:
+        if kind == "stopped":
+            say({"gateway_stopped": x["project"], "msg": x["refs"][0], "refs": x["refs"], "handler": "monitor", "project": x["project"], "path": x.get("cwd") or "", "text": x.get("text") or x["title"],
+                 "next": nxt, "note": "网关做到一半被关掉了，归监控会话接着做：先看工作区已经改了什么"})
+            return
         if kind == "done":
             say({"gateway_done": x["project"], "result": x.get("result"), "title": x["title"], "next": nxt, "note": "网关做完了，这个项目排队的任务可以开始：用同一个 ref 再登记一次"})
             return
@@ -776,8 +867,10 @@ def watch(t: Triage, cursor: str, interval: float = 5.0) -> None:
         done.update(x["refs"])
         save()
 
+    gateway = GatewayState(t.dir, tasks, host)
     while True:
         tasks.beat()
+        state = gateway.get()
         now_bad = health.problem()
         if now_bad != trouble:
             print(json.dumps({"error": now_bad} if now_bad else {"info": "钉钉监听恢复正常"}, ensure_ascii=False), flush=True)
@@ -785,7 +878,7 @@ def watch(t: Triage, cursor: str, interval: float = 5.0) -> None:
         for x in new_answers(t.dir):
             print(json.dumps(x, ensure_ascii=False), flush=True)
         try:
-            tasks.collect(shared)
+            tasks.collect(shared, gateway_off=state == "off")
         except TimeoutError as ex:
             say({"error": str(ex)})
         evs, vs = t.events(), t.verdicts()
@@ -805,12 +898,15 @@ def watch(t: Triage, cursor: str, interval: float = 5.0) -> None:
             if t.in_gateway_group(e):
                 line = None
                 if t.told_gateway(e):
-                    line = group_line(t, tasks, e, evs, time.time() - seen)
+                    line = group_line(t, tasks, e, evs, time.time() - seen, state)
                     if line is None:
                         continue
-                    if line["handler"] == "monitor" and any(x["status"] == "handoff" for x in tasks.records(mid)):
+                    if state == "off":
+                        ack(mid)
+                    if line and line["handler"] == "monitor" and any(x["status"] == "handoff" for x in tasks.records(mid)):
                         continue  # 刚转过来，下一圈由 collect 输出完整内容
-                    say(line)
+                    if line:
+                        say(line)
                 done.add(mid)
                 first.pop(mid, None)
                 save()
@@ -972,7 +1068,7 @@ def main() -> int:
     if a.cmd == "decide":
         d = decision_dir(t.dir)
         if a.op == "ask":
-            res = ask_decision(t.dir, a.title, sys.stdin.read() if a.text == "-" else a.text, a.option, project=a.project, ref=a.ref, session=a.session, owner=a.owner)
+            res = ask_decision(t.dir, a.title, sys.stdin.read() if a.text == "-" else a.text, a.option, host=Host(), project=a.project, ref=a.ref, session=a.session, owner=a.owner)
             say(res)
             return 0 if res["ok"] else 1
         if a.op == "list":
@@ -981,7 +1077,7 @@ def main() -> int:
         if a.op == "wait":
             if len(a.id) != 1:
                 ap.error("wait 要给一个 --id")
-            res = wait_answer(t.dir, a.id[0], a.owner)
+            res = wait_answer(t.dir, a.id[0], a.owner, t=t, host=Host())
             say(res)
             return 0 if res["ok"] else 1
         if not a.id or not a.result:
@@ -1023,7 +1119,9 @@ def main() -> int:
         say(res)
         return 0 if res and all(x.get("ok") for x in res) else 1
     if a.cmd == "watch":
-        watch(t, a.cursor or os.path.join(t.dir, "triage_cursor.json"))
+        cfg = gateway_config.load_config(os.path.join(t.dir, "gateway"))
+        group, emoji = DwsGroupPollInbound(t.gateway_group, dws_bin=cfg.get("dws_bin") or ""), cfg.get("ack_emoji")
+        watch(t, a.cursor or os.path.join(t.dir, "triage_cursor.json"), host=Host(), react=(lambda mid: group.add_reaction(mid, emoji)) if emoji and t.gateway_group else None)
         return 0
     if a.cmd == "eval":
         return evaluate(t, a.n, a.skip)
