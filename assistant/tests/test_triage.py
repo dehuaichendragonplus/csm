@@ -85,6 +85,10 @@ class TriageTest(Base):
         t = self.make({"related": "yes", "point": "道具要不要分开"})
         self.assertEqual(t.relevance(e, ask)["point"], "道具要不要分开")
         self.assertIn("道具要不要分开", self.prompts[0])
+        near = ev("就叫 findtm2 吗", "n", sender="小李", when="2026-12-29 12:00:00")
+        t.relevance(e, ask, [ask, near, e, ev("别的群", "z", conv="c9")])
+        self.assertIn("就叫 findtm2 吗", self.prompts[-1])  # 中间别人问的话要给 AI 看
+        self.assertNotIn("别的群", self.prompts[-1])
         self.assertEqual(self.make({"related": "maybe"}).relevance(e, ask)["related"], "unsure")
 
     def test_ignored(self):
@@ -192,6 +196,11 @@ class ReplyTest(Base):
         h = FakeHost(prev={"status": "unknown"})
         self.assertFalse(reply(self.t, h, "q", "好了", seen="n", update=True)["ok"])
         self.assertEqual(h.sent, [])
+
+    def test_reply_dollar_is_not_swallowed(self):
+        """两个 $ 之间的字会被钉钉当公式吞掉"""
+        r = reply(self.t, FakeHost(), "q", "$2.99 档加 150 金币，$6.99 档加 300；$x$")
+        self.assertEqual(r["text"], "2.99 美元档加 150 金币，6.99 美元档加 300；＄x＄")
 
     def test_reply_sent_outside_assistant_is_noticed(self):
         self.log(ev("好了\n[引用] 小王: 包好了吗", "mine", sender="陈小明"))
