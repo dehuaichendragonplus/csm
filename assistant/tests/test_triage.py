@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from gateway.projects import ProjectRegistry  # noqa: E402
 from datetime import datetime  # noqa: E402
 
-from triage import Tasks, Triage, pending, reply, split_quote  # noqa: E402
+from triage import _append, learn_from_task, review, Tasks, Triage, pending, reply, split_quote, unity_editors  # noqa: E402
 
 
 def ev(content, mid="m1", chat="核心群", sender="小王", kind="all-group", when="2026-12-29 12:00:00", conv="c1", **kw):
@@ -78,6 +78,22 @@ class TriageTest(Base):
         t = self.make({"project": "RoomMatch2", "confidence": 0.95, "basis": "explicit", "reason": "群名"})
         self.assertEqual(t.route(e, [])["action"], "ask")
 
+    def test_follows_the_only_project_named_recently(self):
+        t = self.make({"project": "__general__", "confidence": 0.6, "basis": "context", "reason": "没点名"})
+        e, near = ev("要提前预定开启买量", chat="roommatch核心讨论"), ev("findtm2 是双端吗", "a", when="2026-12-29 11:50:00")
+        r = t.route(e, [near])
+        self.assertEqual((r["project"], r["source"], r["action"]), ("FindTM2", "topic", "ask"))
+        for evs in ([near, ev("roommatch 也看下", "b", when="2026-12-29 11:55:00")],  # 点过两个项目
+                    [ev("findtm2 是双端吗", "a", when="2026-12-29 11:30:00")],  # 隔太久
+                    [ev("findtm2 是双端吗", "a", conv="c2", when="2026-12-29 11:50:00")]):  # 别的群
+            self.assertNotEqual(t.route(e, evs)["project"], "FindTM2")
+        self.assertEqual(t.route(ev("roommatch 的图别换"), [near])["project"], "RoomMatch2")  # 本人点了名以本人为准
+
+    def test_content_guess_against_chat_name_asks(self):
+        t = self.make({"project": "FindTM2", "confidence": 0.95, "basis": "content", "reason": "功能像"})
+        self.assertEqual(t.route(ev("转盘按自然日重置", chat="roommatch核心讨论"), [])["action"], "ask")
+        self.assertEqual(t.route(ev("转盘按自然日重置", chat="日常群"), [])["action"], "dispatch")
+
     def test_requirement_verdict_settles_or_conflicts(self):
         e = ev("商店图不用换", chat="roommatch核心讨论")
         self.put("ai_reqs.json", {"m1": {"project": "FindTM2"}})
@@ -91,7 +107,9 @@ class TriageTest(Base):
         t = self.make({"project": "FindTM2", "confidence": 0.9, "basis": "content", "reason": "x"})
         evs = [ev("上文甲", "a", when="2026-12-29 11:50:00"), ev("以后的话", "b", when="2026-12-29 12:10:00"),
                ev("别的群", "c", conv="c2", when="2026-12-29 11:55:00"), ev("太久以前", "d", when="2026-12-29 08:00:00")]
-        t.route(ev("继续"), evs)
+        evs.append(ev("findtm2 是双端吗", "e", when="2026-12-29 11:52:00"))
+        t.route(ev("继续"), evs, hint=False)
+        self.assertIn("〔FindTM2〕小王：findtm2 是双端吗", self.prompts[0])
         self.assertIn("上文甲", self.prompts[0])
         for x in ("以后的话", "别的群", "太久以前"):
             self.assertNotIn(x, self.prompts[0])
@@ -165,6 +183,17 @@ class ReplyTest(Base):
         t.route(ev("包好了吗", "q"), [], hint=False)  # 评测时不能把答案给它看
         self.assertNotIn("「包好了吗」→ FindTM2", self.prompts[1])
 
+    def test_learns_from_where_task_really_went(self):
+        log = os.path.join(self.dir, "triage_log.jsonl")
+        _append(log, {"msg": "q", "action": "dispatch", "project": "RoomMatch2", "reason": "群名"})
+        _append(log, {"msg": "n", "action": "dispatch", "project": "FindTM2"})
+        self.assertFalse(review(self.t)["due"])
+        self.assertEqual(learn_from_task(self.t, ["q", "n", "FTM2-7"], "FindTM2"), ["q"])  # 分对的、不是消息的不记
+        self.assertEqual(learn_from_task(self.t, ["q"], "FindTM2"), [])
+        got = review(self.t, mark=True)
+        self.assertEqual((got["due"], got["total"], got["corrected"][0]["should"]), (True, 2, "FindTM2"))
+        self.assertEqual((review(self.t)["due"], review(self.t)["total"]), (False, 0))
+
     def test_unclear_result_is_not_success(self):
         for h in (FakeHost(status="unknown"), FakeHost(lost=True)):
             r = reply(self.t, h, "q", "好了", seen="n")
@@ -192,15 +221,39 @@ class PendingTest(unittest.TestCase):
 
 
 class TasksTest(unittest.TestCase):
-    def test_merge_and_close(self):
-        with tempfile.TemporaryDirectory() as d:
-            t = Tasks(os.path.join(d, "t.json"))
-            t.add(["m1"], "A", "s1", "甲")
-            t.add(["m2"], "A", "s1", "甲")
-            t.add(["m3"], "A", "s2", "乙")
-            self.assertEqual([x["refs"] for x in t.open("A")], [["m1", "m2"], ["m3"]])
-            self.assertEqual(len(t.close("m2")), 1)
-            self.assertEqual([x["session"] for x in t.open()], ["s2"])
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.t = Tasks(os.path.join(d.name, "t.json"))
+
+    def test_same_session_merges(self):
+        self.t.add(["m1"], "A", "s1", "甲")
+        self.t.add(["m2"], "A", "s1", "甲")
+        self.assertEqual([x["refs"] for x in self.t.open("A")], [["m1", "m2"]])
+
+    def test_one_at_a_time_per_project(self):
+        self.assertEqual(self.t.add(["m1"], "A", "", "甲")["status"], "open")
+        self.assertEqual(self.t.add(["m1"], "A", "s1")["session"], "s1")
+        self.assertEqual(self.t.add(["m2"], "A", "s2", "乙")["status"], "queued")
+        self.assertEqual(self.t.add(["m3"], "B", "s3", "丙")["status"], "open")  # 别的项目不受影响
+        self.assertEqual(self.t.add(["m2"], "A", "s2")["status"], "queued")
+        self.t.close("m1")
+        self.assertEqual((self.t.add(["m2"], "A", "s2")["status"], self.t.open("A")[0]["session"]), ("open", "s2"))
+        self.assertEqual(len(self.t.close("m2")), 1)
+        self.assertEqual([x["project"] for x in self.t.open()], ["B"])
+
+
+class UnityTest(unittest.TestCase):
+    def test_only_real_editor_of_that_project(self):
+        exe = "/Applications/Unity/Hub/Editor/2022.3.62f2/Unity.app/Contents/MacOS/Unity"
+        ps = f"""  11 {exe} -projectpath /w/FindTM2/FindTM2 -useHub -accessToken SECRET
+  12 {exe} -adb2 -batchMode -name AssetImportWorker0 -projectPath /w/FindTM2/FindTM2
+  13 {exe} -projectPath /w/FindTM2_old/x
+  14 {exe} -projectPath /w/My Game/Client -logFile a.log
+  15 grep Unity"""
+        got = unity_editors("/w/FindTM2", ps)
+        self.assertEqual(got, [{"pid": 11, "version": "2022.3.62f2", "path": "/w/FindTM2/FindTM2"}])
+        self.assertEqual([x["pid"] for x in unity_editors("/w/My Game", ps)], [14])
 
 
 if __name__ == "__main__":
