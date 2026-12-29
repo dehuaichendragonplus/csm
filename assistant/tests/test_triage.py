@@ -95,6 +95,31 @@ class TriageTest(Base):
             self.assertEqual((t.build_failed(e), t.ignored(e)), (False, True))
         self.assertFalse(t.build_failed(note(sender="王小虎")))  # 人转发的走普通规则
 
+    def test_bot_alert_to_me(self):
+        """机器人在项目群 @ 我的玩家问题、告警要推；没 @ 我的、播报类的不推"""
+        ask = "🟡 Happy Town · 点关卡没反应 \n 1 位玩家 · 01-02 03:04 \n 问题 #12 ·  {}@小王"
+        t = self.make()
+        for text in (ask.format("@陈小明 "), ask.format("＠陈小明 "), "FindTM2：存档偶尔读不出 \n 问题 ：进度会丢，玩家反馈没查 \n 要做 \n •＠陈小明 下个版本带上", "线上崩溃率告警 @陈小明"):
+            for sender in ("AI小龙", "工具人小龙"):
+                e = ev(text, chat="FindTM2", sender=sender)
+                self.assertEqual((t.alert(e), t.ignored(e), bool(t.mine(e))), (True, False, True), text)
+        for text in (ask.format(""), "玩家反馈 · find_tm2 · 游戏故障 \n 领不了宝箱", "# find_tm2 协议导出 Failed\n异常 @陈小明", "# [prod] find_tm2 构建 Failed @陈小明 告警",
+                     "# [a » b](https://jenkins.x.vip/job/a/)\n状态：start 问题 #1 @陈小明", "com.a.b uploaded @陈小明 问题 #3", "⏰ 逾期提醒 \n 问题 #12 玩家卡关，已逾期 2 天 @陈小明",
+                     "考勤异常 @陈小明", "早上好 @陈小明", "收到\n[引用] 小王: 玩家卡关 @陈小明"):
+            e = ev(text, chat="FindTM2", sender="AI小龙")
+            self.assertEqual((t.alert(e), t.ignored(e)), (False, True), text)
+        self.assertTrue(t.ignored(ev(ask.format("@陈小明"), chat="FindTM2", sender="Claude")))
+        t.gateway_group = "g1"
+        self.assertTrue(t.ignored({**ev(ask.format("@陈小明"), sender="AI小龙"), "conversation_id": "g1"}))
+
+    def test_bot_alert_project(self):
+        """正文点了产品名就按产品名，没有就按群名；群名认不出才问"""
+        t = self.make()
+        body = "🟡 {} · 点关卡没反应 \n 1 位玩家 \n 问题 #12 · @陈小明"
+        for product, chat, want in (("Happy Town", "FindTM2", ("FindTM2", "dispatch")), ("RoomMatch", "FindTM2", ("RoomMatch2", "dispatch")), ("Happy Town", "客服群", ("", "ask"))):
+            r = t.route(ev(body.format(product), chat=chat, sender="AI小龙"), [])
+            self.assertEqual((r["project"], r["action"]), want)
+
     def test_closing_comment(self):
         """自己发修复说明紧接着就解决，不用推；别人的评论要推"""
         def note(kind, status, sec, key="FTM2-9"):

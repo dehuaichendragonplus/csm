@@ -54,6 +54,9 @@ BOT_RE = re.compile(r"千问小钉|助手|员工关怀|钉钉运动|钉钉电话
 JIRA_RE = re.compile(r"JIRA\s+ISSUE_(\w+).*?\[([A-Z][A-Z0-9]+-\d+)\].*?状态[:：]\s*(\S+).*?经办人[:：]\s*([^\n]+)", re.S)
 # 打包通知也是机器人发的；执行人是我又失败了的要推（2026-12-29 漏掉过 FindTM2_Android_Debug #25）
 BUILD_FAIL_RE = re.compile(r"jenkins\S*/job/.*?状态[:：]\s*(?:<[^>]*>)?\s*failure.*?执行人[:：]\s*([^\n]+)", re.S | re.I)
+# 机器人也会在项目群里 @ 我派玩家问题（2026-12-29 漏掉过）；例行播报就算 @ 了我也不推
+ALERT_RE = re.compile(r"玩家|问题\s*(?:#\s*\d|[:：])|告警|报警|崩溃|故障|异常")
+REPORT_RE = re.compile(r"^\s*#\s*JIRA\b|/job/|(?:构建|导出)\s*(?:Succeeded|Failed)|\buploaded\b|逾期|考勤|打卡", re.I)
 JIRA_TODO = ("开放", "待办", "重新打开")
 CLOSING_SEC = 60  # 发完修复说明到流转「已解决」，实际都在 20 秒内
 JIRA_DONE = ("已解决", "已关闭", "完成", "待验收", "QA")
@@ -169,6 +172,14 @@ class Triage:
         m = BUILD_FAIL_RE.search(e.get("content") or "") if BOT_RE.search(e.get("sender") or "") else None
         return bool(m and self.jira_name and m[1].strip().lower() == self.jira_name.lower())
 
+    def alert(self, e: dict[str, Any]) -> bool:
+        """机器人在群里明确 @ 我的玩家问题或告警。Claude 是网关自己，不算。"""
+        sender, body = e.get("sender") or "", split_quote(e.get("content") or "")[0]
+        if not BOT_RE.search(sender) or sender.lower() == "claude" or e.get("kind") == "all-direct" or (
+                self.gateway_group and e.get("conversation_id") == self.gateway_group):
+            return False
+        return any(f"{at}{n}" in body for at in "@＠" for n in self.names) and bool(ALERT_RE.search(body)) and not REPORT_RE.search(body)
+
     def closing(self, e: dict[str, Any], evs: list[dict[str, Any]]) -> bool | None:
         """这条评论是不是自己收尾时发的修复说明：紧跟着就变成已解决。还没到时间、判断不了返回 None。"""
         m = JIRA_RE.search(e.get("content") or "")
@@ -182,7 +193,7 @@ class Triage:
 
     def ignored(self, e: dict[str, Any]) -> bool:
         """自己发的、机器人发的、网关所在群（那边网关自己会处理）。"""
-        if self.jira(e) or self.build_failed(e):
+        if self.jira(e) or self.build_failed(e) or self.alert(e):
             return False
         return e.get("sender") == self.me or bool(BOT_RE.search(e.get("sender") or "")) or (
             bool(self.gateway_group) and e.get("conversation_id") == self.gateway_group)
@@ -323,6 +334,9 @@ class Triage:
         chat_named = {h[0].path for h in self.assigner.rule_hits(chat)}
         if a.project is not None and a.project.path not in said and chat_named and a.project.path not in chat_named:
             conf = min(conf, 0.8)  # 只凭内容猜的，又和群名对不上：几个项目功能相近，容易猜错
+        if chat_named and len(chat_named) == 1 and not said and self.alert(e):
+            p = self.registry.find_by_path(next(iter(chat_named)))  # 机器人按项目发到各自的群，不像人会在群里聊别的项目
+            a, conf = Assignment(project=p, confidence=0.9, source="chat", reason=f"机器人发到 {p.name} 群的问题"), 0.9
         if conf < self.auto and not said:
             p = self.topic(e, evs)
             if p is not None and (a.project is None or a.project.path != p.path):
