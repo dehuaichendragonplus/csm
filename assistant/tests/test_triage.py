@@ -70,6 +70,29 @@ class TriageTest(Base):
         for e in (note(who="Hao Deng"), note("GENERIC", "处理中"), note("COMMENTED", "已解决"), note(chat="构建通知")):
             self.assertEqual((t.jira(e), t.ignored(e)), ("", True))
 
+    def test_review_ignores_own_closing(self):
+        """自己收尾评论的跳过不算进复盘次数；相关性判断的跳过要算，好检查有没有误杀"""
+        t = self.make()
+        log = os.path.join(t.dir, "triage_log.jsonl")
+        for i in range(30):
+            _append(log, {"msg": f"c{i}", "why_mine": "Jira 工单", "action": "skip"})
+        self.assertFalse(review(t)["due"])
+        for i in range(20):
+            _append(log, {"msg": f"s{i}", "why_mine": "答我的提问", "action": "skip"})
+        self.assertTrue(review(t)["due"])
+
+    def test_build_failed(self):
+        """我触发的包打失败要推，开始、成功、别人触发的不推"""
+        def note(status="failure", who="Xiaoming Chen", sender="包包下载"):
+            return ev(f"# [find_tm2 » FindTM2_Android_Debug](https://jenkins.x.vip/job/find_tm2/job/FindTM2_Android_Debug/)\n---\n- 任务：[#25](https://jenkins.x.vip/job/find_tm2/25/)\n"
+                      f"- 状态：<font color=#F5222D>{status}</font>\n- 持续时间：8 min\n- 执行人：{who}\n- 变更：477d0b7 修 failure 提示（Xiaoming Chen）", chat="FindTM2打包通知群", sender=sender)
+        t = self.make()
+        for e in (note(), note(sender="AI小龙"), note(sender="Jenkins 通知助手")):
+            self.assertEqual((t.build_failed(e), t.ignored(e), t.mine(e)), (True, False, "打包失败"))
+        for e in (note("start"), note("success"), note(who="Abby Liu")):
+            self.assertEqual((t.build_failed(e), t.ignored(e)), (False, True))
+        self.assertFalse(t.build_failed(note(sender="王小虎")))  # 人转发的走普通规则
+
     def test_closing_comment(self):
         """自己发修复说明紧接着就解决，不用推；别人的评论要推"""
         def note(kind, status, sec, key="FTM2-9"):

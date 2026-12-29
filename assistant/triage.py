@@ -50,6 +50,8 @@ from gateway.projects import ProjectRegistry  # noqa: E402
 BOT_RE = re.compile(r"千问小钉|助手|员工关怀|钉钉运动|钉钉电话|包包下载|小龙|机器人|jenkins|^claude$|考勤", re.I)
 # 工作通知里的 Jira 工单是机器人发的，但经办人是我的要当成找我的（2026-12-29 漏掉过 FOODF1-89）
 JIRA_RE = re.compile(r"JIRA\s+ISSUE_(\w+).*?\[([A-Z][A-Z0-9]+-\d+)\].*?状态[:：]\s*(\S+).*?经办人[:：]\s*([^\n]+)", re.S)
+# 打包通知也是机器人发的；执行人是我又失败了的要推（2026-12-29 漏掉过 FindTM2_Android_Debug #25）
+BUILD_FAIL_RE = re.compile(r"jenkins\S*/job/.*?状态[:：]\s*(?:<[^>]*>)?\s*failure.*?执行人[:：]\s*([^\n]+)", re.S | re.I)
 JIRA_TODO = ("开放", "待办", "重新打开")
 CLOSING_SEC = 60  # 发完修复说明到流转「已解决」，实际都在 20 秒内
 JIRA_DONE = ("已解决", "已关闭", "完成", "待验收", "QA")
@@ -158,6 +160,11 @@ class Triage:
             return ""
         return m[2] if m[3] in JIRA_TODO or (m[1] == "COMMENTED" and m[3] not in JIRA_DONE) else ""
 
+    def build_failed(self, e: dict[str, Any]) -> bool:
+        """我触发的 Jenkins 任务失败了。开始、成功、别人触发的都不算。"""
+        m = BUILD_FAIL_RE.search(e.get("content") or "") if BOT_RE.search(e.get("sender") or "") else None
+        return bool(m and self.jira_name and m[1].strip().lower() == self.jira_name.lower())
+
     def closing(self, e: dict[str, Any], evs: list[dict[str, Any]]) -> bool | None:
         """这条评论是不是自己收尾时发的修复说明：紧跟着就变成已解决。还没到时间、判断不了返回 None。"""
         m = JIRA_RE.search(e.get("content") or "")
@@ -171,7 +178,7 @@ class Triage:
 
     def ignored(self, e: dict[str, Any]) -> bool:
         """自己发的、机器人发的、网关所在群（那边网关自己会处理）。"""
-        if self.jira(e):
+        if self.jira(e) or self.build_failed(e):
             return False
         return e.get("sender") == self.me or bool(BOT_RE.search(e.get("sender") or "")) or (
             bool(self.gateway_group) and e.get("conversation_id") == self.gateway_group)
@@ -232,6 +239,8 @@ class Triage:
         """返回「为什么算找我的」，不是则返回空串。"""
         if self.jira(e):
             return "Jira 工单"
+        if self.build_failed(e):
+            return "打包失败"
         body, quoted, _ = split_quote(e.get("content") or "")
         if e.get("kind") == "all-direct":
             return "单聊"
@@ -570,7 +579,7 @@ def review(t: Triage, *, mark: bool = False) -> dict[str, Any]:
         acts[x.get("action") or "?"] = acts.get(x.get("action") or "?", 0) + 1
     out = {"since": since or "开始", "total": len(new), "actions": acts, "corrected": wrong, "asked": [x for x in new if x.get("action") == "ask"][-15:],
            "skipped": [x for x in new if x.get("action") == "skip"][-15:],
-           "evals": _lines(os.path.join(t.dir, "triage_eval.jsonl"))[-5:], "due": len(new) >= REVIEW_EVERY or bool(wrong)}
+           "evals": _lines(os.path.join(t.dir, "triage_eval.jsonl"))[-5:], "due": sum(x.get("why_mine") != "Jira 工单" or x.get("action") != "skip" for x in new) >= REVIEW_EVERY or bool(wrong)}  # 自己的收尾评论不算数
     if mark:
         with open(path, "w", encoding="utf-8") as f:
             json.dump({"count": len(log), "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}, f)
@@ -612,7 +621,7 @@ def watch(t: Triage, cursor: str, interval: float = 5.0) -> None:
                 closing = t.closing(e, evs) if t.jira(e) else False
                 if closing is None:
                     continue
-                if v is None and not own and not t.jira(e) and time.time() - seen < VERDICT_WAIT_SEC:
+                if v is None and not own and not t.jira(e) and not t.build_failed(e) and time.time() - seen < VERDICT_WAIT_SEC:
                     continue
                 why = "我自己说的" if own else t.mine(e, v, evs)
                 ask = t.answering(e, evs) if why == "答我的提问" else None
