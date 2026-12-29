@@ -61,6 +61,32 @@ class TriageTest(Base):
         self.assertEqual(t.mine(ev("包挂了"), {"is_req": True, "owner": "小李"}), "")
         self.assertEqual(t.mine(ev("行\n[引用] 小王: 找小明")), "")  # 引用内容里出现名字不算点名
 
+    def test_answer_without_mention(self):
+        """我 @ 过对方，对方不 @ 不引用直接回话（2026-12-29 漏过「2个玩法完全分开吧」）。"""
+        t = self.make()
+        ask = ev("@王小虎  @晓悠  道具要不要分开？", "q", sender="陈小明", when="2026-12-29 12:00:00")
+        def why(text, sender="王小虎", when="2026-12-29 12:30:00", more=(), **kw):
+            e = ev(text, "a", sender=sender, when=when, **kw)
+            return t.mine(e, None, [ask, *more, e])
+        self.assertEqual(why("完全分开吧"), "答我的提问")
+        self.assertEqual(why("可以", sender="周晓悠"), "答我的提问")  # @ 里只写了名
+        self.assertEqual(why("吃饭去", sender="小李"), "")  # 没 @ 过他
+        self.assertEqual(why("@小李 你看下"), "")  # 在跟别人说
+        self.assertEqual(why("好的\n[引用] 小李: 发你了"), "")
+        self.assertEqual(why("分开", when="2026-12-29 21:00:00"), "")  # 隔太久
+        self.assertEqual(why("分开", conv="c2"), "")  # 别的群
+        chatter = [ev("嗯", f"x{i}", sender="王小虎", when=f"2026-12-29 12:1{i}:00") for i in range(3)]
+        self.assertEqual(why("对了还有个事", more=chatter), "")
+
+    def test_answer_relevance(self):
+        ask, e = ev("@王小虎 道具要不要分开？", "q", sender="陈小明"), ev("分开吧", "a", sender="王小虎")
+        self.assertEqual(self.make().relevance(e, ask)["related"], "unsure")  # 没有 AI：不判无关
+        self.assertEqual(self.make({"related": "no", "why": "在约饭"}).relevance(e, ask)["related"], "no")
+        t = self.make({"related": "yes", "point": "道具要不要分开"})
+        self.assertEqual(t.relevance(e, ask)["point"], "道具要不要分开")
+        self.assertIn("道具要不要分开", self.prompts[0])
+        self.assertEqual(self.make({"related": "maybe"}).relevance(e, ask)["related"], "unsure")
+
     def test_ignored(self):
         t = self.make()
         self.assertTrue(t.ignored(ev("x", sender="陈小明")))
