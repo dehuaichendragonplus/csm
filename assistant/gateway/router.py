@@ -144,7 +144,7 @@ def format_help(cfg: dict[str, Any]) -> str:
         "- 引用或带 `#gw-xxxx` 回复：继续讨论或追改对应内容\n"
         "- `/clear`：清空会话上下文与本地聊天记录，重新开始\n"
         "- `/new`（`/reset`）：开启新会话（保留历史记录）\n"
-        "- `/model [模型名]`：查看或切换模型（如 `sonnet` / `opus` / `haiku`）\n"
+        "- `/model [模型名]`：查看或切换模型（如 `sonnet` / `opus` / `fable` / `haiku`）\n"
         "- `/effort [级别]`：查看或切换思考深度（`low` / `medium` / `high` / `xhigh` / `max`）\n"
         "- `/cwd [目录]`：查看或切换工作目录\n"
         "- `/status`：查看当前状态、模型、思考度与目录\n"

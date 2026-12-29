@@ -1000,6 +1000,34 @@ class SmartRoutingAccuracyTests(unittest.TestCase):
         src, paths = _make_projects(tmp)
         calls = []
 
+    def test_route_model_setting_takes_effect_without_restart(self):
+        from gateway import executor as gw_exec
+
+        self.assertEqual(cfg_mod.normalize_config({})["route_model"], "haiku")
+        self.assertEqual(cfg_mod.normalize_config({"route_model": "  "})["route_model"], "haiku")
+        with tempfile.TemporaryDirectory() as tmp:
+            ex = gw_exec.ClaudeExecutor()
+            used = []
+
+            def fake_run(prompt, **kw):
+                used.append(kw["model"])
+                return ExecutionResult(ok=True, text="{}", tokens={"input": 1, "output": 1, "total": 2}, cost_usd=0.01)
+
+            ex.run = fake_run
+            svc = GatewayService(
+                os.path.join(tmp, "gw"), inbound=FakeInbound([]), outbound=FakeOutbound(), executor=ex,
+                owner_loader=lambda _b: {"user_id": "owner_1", "user_name": "主人"},
+            )
+            svc.assigner.ai_call("p")
+            pub = svc.update_config({"route_model": "fable"})
+            svc.assigner.ai_call("p")
+            self.assertEqual(used, ["haiku", "fable"])
+            self.assertEqual(pub["route_model"], "fable")
+            self.assertEqual(svc.get_config()["default_model"], "sonnet")  # 不影响处理任务的模型
+            svc.update_config({"default_model": "opus"})
+            self.assertEqual(svc.get_config()["route_model"], "fable")  # 切主模型也不动分诊模型
+            self.assertIn("fable", svc.store.usage_summary()["by_model"])
+
         def ai(prompt, images=None):
             calls.append((prompt, images))
             return json.dumps(answer, ensure_ascii=False)

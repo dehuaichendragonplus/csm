@@ -1018,8 +1018,8 @@
       </div>
       <div class="csm-card">
         <strong>AI 模型</strong>
-        <div class="csm-muted" style="margin-top:4px">给不同 AI 用途指定模型（opus / sonnet / haiku 或完整模型 ID）。留空 = 用默认：自主执行为 Opus，其余跟随「其他 AI 用途默认」（Sonnet）。保存后对之后的调用生效。</div>
-        <datalist id="csm-model-hints">${((data.auto && data.auto.ai_model_hints) || ['opus', 'sonnet', 'haiku']).map(m => `<option value="${esc(m)}"></option>`).join('')}</datalist>
+        <div class="csm-muted" style="margin-top:4px">给不同 AI 用途指定模型（fable / opus / sonnet / haiku 或完整模型 ID）。留空 = 用默认：自主执行为 Opus，其余跟随「其他 AI 用途默认」（Sonnet）。保存后对之后的调用生效。</div>
+        <datalist id="csm-model-hints">${((data.auto && data.auto.ai_model_hints) || ['fable', 'opus', 'sonnet', 'haiku']).map(m => `<option value="${esc(m)}"></option>`).join('')}</datalist>
         <div class="csm-grid" style="margin-top:10px">
           ${aiPurposes.map(p => `<div><div class="csm-muted" style="margin-bottom:4px">${esc(p.name)}</div><input class="csm-input csm-st-ai" list="csm-model-hints" data-purpose="${esc(p.key)}" value="${esc(aiCfg[p.key] || '')}" placeholder="${esc(p.builtin ? '默认 ' + p.builtin : '跟随默认（' + p.model + '）')}" style="width:100%"></div>`).join('')}
         </div>

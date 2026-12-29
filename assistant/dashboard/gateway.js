@@ -474,6 +474,7 @@
       }
       .gw-seg.c3 { grid-template-columns: repeat(3, 1fr); }
       .gw-seg.c2 { grid-template-columns: repeat(2, 1fr); }
+      .gw-seg.c4 { grid-template-columns: repeat(4, 1fr); }
       .gw-seg.c5 { grid-template-columns: repeat(5, 1fr); }
       .gw-seg-btn {
         border: none; background: transparent; border-radius: 7px;
@@ -1315,8 +1316,16 @@
 
   const MODEL_PRESETS = [
     ["sonnet", "Sonnet", "均衡推荐"],
-    ["opus", "Opus", "最强推理"],
+    ["opus", "Opus", "深度推理"],
+    ["fable", "Fable", "最强 · 最贵"],
     ["haiku", "Haiku", "极速轻量"],
+  ];
+  // 分诊每条消息都要跑一次，看重快和省，推荐项与主模型不同
+  const ROUTE_MODEL_PRESETS = [
+    ["sonnet", "Sonnet", "更准"],
+    ["opus", "Opus", "较慢较贵"],
+    ["fable", "Fable", "最慢最贵"],
+    ["haiku", "Haiku", "快且省 · 默认"],
   ];
   const EFFORT_PRESETS = [
     ["low", "低", "极快"],
@@ -1353,6 +1362,7 @@
       default_cwd: cfg.default_cwd || "",
       default_model: cfg.default_model || "sonnet",
       default_effort: cfg.default_effort || "high",
+      route_model: cfg.route_model || "haiku",
       permission_mode: cfg.permission_mode || "acceptEdits",
       chat_tools: cfg.chat_tools || "edit",
       require_prefix: cfg.require_prefix || "",
@@ -1394,6 +1404,7 @@
       ["#gw-webhook-keyword", "webhook_keyword"],
       ["#gw-default-cwd", "default_cwd"],
       ["#gw-default-model-custom", "default_model"],
+      ["#gw-route-model-custom", "route_model"],
       ["#gw-require-prefix", "require_prefix"],
       ["#gw-poll-sec", "poll_interval_sec"],
       ["#gw-allowed-names", "allowed_sender_names"],
@@ -1559,7 +1570,7 @@
               <span class="gw-field-lbl">模型</span>
               <span class="gw-field-hint">常用别名，或下方填完整模型 ID</span>
             </div>
-            ${renderSeg("default_model", MODEL_PRESETS, DRAFT.default_model, "c3")}
+            ${renderSeg("default_model", MODEL_PRESETS, DRAFT.default_model, "c4")}
             <input class="gw-inp" id="gw-default-model-custom" value="${esc(DRAFT.default_model)}" placeholder="也可输入完整模型 ID，如 claude-sonnet-4-5" />
           </div>
           <div class="gw-card-div"></div>
@@ -1582,6 +1593,18 @@
               : (DRAFT.permission_mode === "auto"
                 ? `<p class="gw-desc" style="margin-top:2px">使用 Claude CLI 原生 <code>--permission-mode auto</code>，自动判断并放行安全操作。</p>`
                 : `<p class="gw-desc" style="margin-top:2px">沙盒模式：自动通过当前工作目录内的编辑，并限制不要改动目录之外的文件。</p>`)}
+          </div>
+        </div>
+
+        <div class="gw-card">
+          <div class="gw-card-hd">
+            <span class="gw-card-title">智能分诊模型</span>
+            <span class="gw-card-sub">${esc(DRAFT.route_model || "haiku")}</span>
+          </div>
+          <p class="gw-desc" style="margin-top:-6px">判断每条消息该交给哪个项目时用的模型，与上面处理任务的模型互不影响。几乎每条消息都会调用一次，越强的模型通常分得越准，但派发更慢、用量更高。</p>
+          <div class="gw-field">
+            ${renderSeg("route_model", ROUTE_MODEL_PRESETS, DRAFT.route_model, "c4")}
+            <input class="gw-inp" id="gw-route-model-custom" value="${esc(DRAFT.route_model)}" placeholder="也可输入完整模型 ID，留空 = haiku" />
           </div>
         </div>
       `;
@@ -1961,7 +1984,7 @@
     ["/clear", "清空上下文与本地聊天记录", true],
     ["/new", "开启新会话（保留历史记录）", true],
     ["/compact", "压缩当前上下文（Claude CLI）", true],
-    ["/model ", "查看或切换模型（如 sonnet / opus）", false],
+    ["/model ", "查看或切换模型（如 sonnet / opus / fable）", false],
     ["/effort ", "查看或切换思考深度（low/medium/high/xhigh/max）", false],
     ["/cwd ", "查看或切换默认工作目录", false],
     ["/status", "查看运行状态、模型与思考深度", true],

@@ -186,7 +186,7 @@ AI_PURPOSES = [
     ("profile", "工作画像提炼", None),
     ("discovery", "项目归类", None),
 ]
-MODEL_HINTS = ["opus", "sonnet", "haiku"]
+MODEL_HINTS = ["fable", "opus", "sonnet", "haiku"]
 
 
 def configured_models():

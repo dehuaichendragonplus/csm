@@ -52,7 +52,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "projects_extra": [],          # 手工补充项目：[{"name", "path", "aliases", "keywords", "description"}]
     "scan_sibling_repos": True,    # 自动把已登记项目同级目录下的其他 git 仓库也纳入候选
     "route_ai": True,              # 规则判不出时用 AI 判定
-    "route_model": "haiku",
+    "route_model": "haiku",        # 分诊用的模型，与 default_model 互不影响
     "route_auto_threshold": 0.85,  # ≥ 此置信度直接派发
     "route_ask_threshold": 0.5,    # 介于两者之间：问一句（回数字确认）；低于：列候选反问
     "route_sticky_sec": 600,       # 多久内的短消息默认承接上一条的项目
