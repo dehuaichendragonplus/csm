@@ -48,6 +48,10 @@ from gateway.executor import ClaudeExecutor  # noqa: E402
 from gateway.projects import ProjectRegistry  # noqa: E402
 
 BOT_RE = re.compile(r"千问小钉|助手|员工关怀|钉钉运动|钉钉电话|包包下载|小龙|机器人|jenkins|^claude$|考勤", re.I)
+# 工作通知里的 Jira 工单是机器人发的，但经办人是我的要当成找我的（2026-12-29 漏掉过 FOODF1-89）
+JIRA_RE = re.compile(r"JIRA\s+ISSUE_(\w+).*?\[([A-Z][A-Z0-9]+-\d+)\].*?状态[:：]\s*(\S+).*?经办人[:：]\s*([^\n]+)", re.S)
+JIRA_TODO = ("开放", "待办", "重新打开")
+JIRA_DONE = ("已解决", "已关闭", "完成", "待验收", "QA")
 QUOTE_RE = re.compile(r"\n?\[引用\]\s*([^:：\s]+)\s*[:：]\s*", re.S)
 NOISE_RE = re.compile(r"\(mediaId=[^)]*\)|\bfileId:\s*\S+|注意：如需下载[^\n]*")
 CONTEXT_SEC = 2 * 3600
@@ -89,7 +93,9 @@ class Triage:
         cfg = _load(os.path.join(self.dir, "gateway", "config.json"), {})
         self.auto = float(cfg.get("route_auto_threshold") or 0.85)
         self.gateway_group = str(cfg.get("group_id") or "")
-        me = str(_load(os.path.join(self.dir, "profile.json"), {}).get("user_name") or "").strip()
+        prof = _load(os.path.join(self.dir, "profile.json"), {})
+        me = str(prof.get("user_name") or "").strip()
+        self.jira_name = str(prof.get("jira_display_name") or "").strip()
         self.me = me
         self.names = [n for n in (me, me[1:] if len(me) == 3 else "") if n]
         self.registry = registry or ProjectRegistry(cfg.get("project_sources") or [self.dir], cfg.get("projects_extra"))
@@ -144,8 +150,17 @@ class Triage:
         return {"ok": True, **rows[mid]}
 
     # ---------- 是不是找我的 ----------
+    def jira(self, e: dict[str, Any]) -> str:
+        """经办人是我、还要我处理的 Jira 通知，返回工单号。开工、解决这类状态变化多半是自己操作的，不算。"""
+        m = JIRA_RE.search(e.get("content") or "") if (e.get("chat") or "").startswith("工作通知") else None
+        if not m or not self.jira_name or m[4].strip().lower() != self.jira_name.lower():
+            return ""
+        return m[2] if m[3] in JIRA_TODO or (m[1] == "COMMENTED" and m[3] not in JIRA_DONE) else ""
+
     def ignored(self, e: dict[str, Any]) -> bool:
         """自己发的、机器人发的、网关所在群（那边网关自己会处理）。"""
+        if self.jira(e):
+            return False
         return e.get("sender") == self.me or bool(BOT_RE.search(e.get("sender") or "")) or (
             bool(self.gateway_group) and e.get("conversation_id") == self.gateway_group)
 
@@ -197,6 +212,8 @@ class Triage:
 
     def mine(self, e: dict[str, Any], v: dict[str, Any] | None = None, evs: list[dict[str, Any]] | None = None) -> str:
         """返回「为什么算找我的」，不是则返回空串。"""
+        if self.jira(e):
+            return "Jira 工单"
         body, quoted, _ = split_quote(e.get("content") or "")
         if e.get("kind") == "all-direct":
             return "单聊"
@@ -570,7 +587,7 @@ def watch(t: Triage, cursor: str, interval: float = 5.0) -> None:
             seen = first.setdefault(mid, time.time())
             if not t.ignored(e):
                 v = vs.get(mid)
-                if v is None and time.time() - seen < VERDICT_WAIT_SEC:
+                if v is None and not t.jira(e) and time.time() - seen < VERDICT_WAIT_SEC:
                     continue
                 why = t.mine(e, v, evs)
                 ask = t.answering(e, evs) if why == "答我的提问" else None
@@ -585,7 +602,7 @@ def watch(t: Triage, cursor: str, interval: float = 5.0) -> None:
                         r = {"action": "ask", "reason": f"分诊出错：{ex!r}"[:200]}
                     _append(os.path.join(t.dir, "triage_log.jsonl"), {"at": e.get("create_time"), "msg": mid, "chat": e.get("chat"), "why_mine": why,
                                                                       **{k: r.get(k) for k in ("action", "project", "confidence", "source", "reason")}})
-                    print(json.dumps({"time": e.get("create_time"), "chat": e.get("chat"), "sender": e.get("sender"), "why_mine": why,
+                    print(json.dumps({"time": e.get("create_time"), "chat": e.get("chat"), "sender": e.get("sender"), "why_mine": why, "jira": t.jira(e),
                                       "msg": mid, "route": r, "open_tasks": [{k: x[k] for k in ("title", "session", "status")} for x in tasks.open(r.get("project") or "-")],
                                       "text": (e.get("content") or "")[:700],
                                       "answers": {**rel, "ask": (ask.get("content") or "")[:1200]} if ask else None,

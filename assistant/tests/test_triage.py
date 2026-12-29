@@ -29,7 +29,7 @@ class Base(unittest.TestCase):
             os.makedirs(path)
             projects.append({"name": n, "path": path, "aliases": [alias]})
         self.put("projects.json", projects)
-        self.put("profile.json", {"user_name": "陈小明"})
+        self.put("profile.json", {"user_name": "陈小明", "jira_display_name": "Xiaoming Chen"})
         self.registry = ProjectRegistry([self.dir], scan_siblings=False)
 
     def put(self, name, obj):
@@ -50,6 +50,16 @@ class TriageTest(Base):
     def test_split_quote(self):
         self.assertEqual(split_quote("好的\n[引用] 小王: 出包了吗"), ("好的", "小王", "出包了吗"))
         self.assertEqual(split_quote("好的"), ("好的", "", ""))
+
+    def test_jira_notice(self):
+        """工作通知里的工单是机器人发的，经办人是我的不能漏"""
+        def note(kind="CREATED", status="开放", who="Xiaoming Chen", chat="工作通知:某公司"):
+            return ev(f"# JIRA  ISSUE_{kind}\n\n____\n\n## [FTM2-9](https://x/browse/FTM2-9) 点了没反应\n\n类型: 故障 优先级: 重要 状态: {status} 经办人: {who}\n\n____", chat=chat, sender="AI小龙")
+        t = self.make()
+        for e in (note(), note("GENERIC", "重新打开"), note("COMMENTED", "处理中")):
+            self.assertEqual((t.jira(e), t.ignored(e), t.mine(e)), ("FTM2-9", False, "Jira 工单"))
+        for e in (note(who="Hao Deng"), note("GENERIC", "处理中"), note("COMMENTED", "已解决"), note(chat="构建通知")):
+            self.assertEqual((t.jira(e), t.ignored(e)), ("", True))
 
     def test_mine(self):
         t = self.make()
