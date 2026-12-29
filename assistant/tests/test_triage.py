@@ -5,6 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -317,6 +318,119 @@ class ReplyTest(Base):
         os.remove(os.path.join(self.dir, "logs", "monitor.pid"))
         self.assertFalse(reply(self.t, h, "q", "好了", seen="n")["ok"])
         self.assertEqual(h.sent, [])
+
+
+    def test_backfilled_message_order(self):
+        """补收的旧消息写在日志后面：回复它之前，时间上在它之后、日志里却在它前面的话也要给人看"""
+        self.log(ev("早先漏掉的问题", "old", when="2026-12-29 11:00:00", backfill=True))
+        r = reply(self.t, FakeHost(), "old", "好了")
+        self.assertEqual((r["seen"], len(r["new_messages"])), ("old", 2))
+        # 发之前又补进来一条更早的，也算没看过
+        self.log(ev("更早的", "older", when="2026-12-29 10:00:00", backfill=True))
+        h = FakeHost()
+        self.assertFalse(reply(self.t, h, "q", "好了", seen="old")["ok"])
+        self.assertEqual(h.sent, [])
+
+    def test_no_reply_while_subscription_lost(self):
+        """进程活着但订阅没了，群里的新消息看不到，不能发"""
+        self.put("logs/listen_state.json", {"pid": os.getpid(), "checked_at": time.time(), "missing": ["all-group"]})
+        h = FakeHost()
+        self.assertIn("群消息", reply(self.t, h, "q", "好了", seen="n")["msg"])
+        self.assertEqual(h.sent, [])
+
+
+class WatchListenTest(Base):
+    """watch：不能只看进程号；补收来的旧答复不能当成新的执行"""
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.dir, "logs"))
+        with open(os.path.join(self.dir, "logs", "monitor.pid"), "w") as f:
+            f.write(str(os.getpid()))
+        self.now = time.time()
+
+    def problem(self, probe=None, health=None, **state):
+        if state:
+            self.put("logs/listen_state.json", {"pid": os.getpid(), "checked_at": self.now, "missing": [], **state})
+        calls = []
+
+        def ask():
+            calls.append(1)
+            return probe
+        self.calls = calls
+        return (health or triage.ListenHealth(self.dir, probe=ask)).problem(self.now)
+
+    def test_reports_from_monitor_state(self):
+        self.assertEqual(self.problem(missing=[]), "")
+        got = self.problem(missing=["all-group", "at-me"])
+        self.assertIn("订阅丢失：群消息、＠我", got)
+        self.assertIn("自动重建", got)
+        self.assertEqual(self.calls, [])  # 监听自己查过了，不再多查一次
+        self.assertIn("补收", self.problem(gap=self.now - 600, fill_error="network"))
+        os.remove(os.path.join(self.dir, "logs", "monitor.pid"))
+        self.assertIn("没在运行", self.problem(missing=[]))
+
+    def test_checks_itself_when_monitor_does_not(self):
+        """旧版监听不写自检结果，或自检停了：watch 自己核对，但要低频"""
+        seen = []
+        h = triage.ListenHealth(self.dir, probe=lambda: seen.append(1) or ["all-direct"])
+        got = h.problem(self.now)
+        self.assertIn("订阅丢失：单聊", got)
+        self.assertIn("重启助手", got)
+        for i in range(60):
+            self.assertEqual(h.problem(self.now + i * 5), got)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(self.problem(probe=[], checked_at=self.now - 7200, missing=["at-me"]), "")  # 过期的结论不作数
+        h = triage.ListenHealth(self.dir, probe=lambda: None)
+        self.assertEqual(h.problem(self.now), "")  # 一时查不到不等于丢了
+        h.problem(self.now + 700)
+        self.assertIn("核对不了", h.problem(self.now + 2000))
+
+    def run_watch(self, *rows, tasks=()):
+        stamp = lambda ago: datetime.fromtimestamp(self.now - ago).strftime("%Y-%m-%d %H:%M:%S")  # noqa: E731
+        self.put("logs/listen_state.json", {"pid": os.getpid(), "checked_at": self.now, "missing": []})
+        self.put("triage_tasks.json", list(tasks))
+        self.put("triage_cursor.json", [])
+        with open(os.path.join(self.dir, "logs", "events.jsonl"), "w", encoding="utf-8") as f:
+            for ago, e in rows:
+                f.write(json.dumps({**e, "t": stamp(0), "create_time": stamp(ago)}, ensure_ascii=False) + "\n")
+        self.put("ai_reqs.json", {e["message_id"]: {"is_req": False} for _, e in rows})
+        out = []
+
+        class Stop(Exception):
+            pass
+
+        def stop(_):
+            raise Stop
+        with mock.patch("builtins.print", side_effect=lambda x, **k: out.append(json.loads(x))), mock.patch.object(triage.time, "sleep", stop):
+            for _ in range(2):  # 重挂一次监听，不能再报一遍
+                try:
+                    triage.watch(self.make(), os.path.join(self.dir, "triage_cursor.json"))
+                except Stop:
+                    pass
+        return {x["msg"]: x for x in out if x.get("msg")}, [x["msg"] for x in out if x.get("msg")]
+
+    def test_backfilled_answers_are_not_fresh_orders(self):
+        me = "陈小明"
+        task = {"refs": ["q"], "project": "FindTM2", "session": "s", "title": "t", "status": "open", "at": ""}
+        got, order = self.run_watch(
+            (1300, ev("要不要合 release？", "q", sender=me)),
+            (1200, ev("合吧", "say", sender=me, backfill=True)),
+            (1100, ev("@小王 先别合，还有问题", "later", sender=me)),
+            (900, ev("@陈小明 看下 findtm2", "miss", backfill=True, mentioned=True)),
+            (5, ev("@陈小明 roommatch 也看下", "live", mentioned=True)), tasks=[task])
+        self.assertEqual(len(order), len(set(order)))
+        late = got["say"]["late"]
+        self.assertEqual((late["minutes"], late["confirm_first"]), (20, True))
+        self.assertIn("先别合", late["after"][0])
+        self.assertFalse(got["miss"]["late"]["confirm_first"])
+        self.assertIsNone(got["live"]["late"])
+
+    def test_backfilled_message_already_dispatched_is_skipped(self):
+        for status in ("open", "closed"):
+            task = {"refs": ["miss"], "project": "FindTM2", "session": "s", "title": "t", "status": status, "at": ""}
+            got, _ = self.run_watch((900, ev("@陈小明 看下 findtm2", "miss", backfill=True, mentioned=True)), tasks=[task])
+            self.assertEqual(got, {})
 
 
 class PendingTest(unittest.TestCase):

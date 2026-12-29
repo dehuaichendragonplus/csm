@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -21,6 +22,10 @@ from datetime import datetime
 import platform_compat
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if os.path.dirname(HERE) not in sys.path:
+    sys.path.insert(0, os.path.dirname(HERE))
+import monitor_dws  # noqa: E402
+
 DATA_DIR = platform_compat.default_data_dir()
 BUILD_LOGS = os.path.join(DATA_DIR, "build_logs")
 COMPILE_CACHE = os.path.join(DATA_DIR, "compile_cache")
@@ -188,8 +193,10 @@ def run_checks(monitor_alive_fn, card_state, jira_base, jira_token_fn, repo_root
     checks = []
     # 1. monitor_dws
     alive = monitor_alive_fn() if monitor_alive_fn else False
-    checks.append({"key": "monitor", "name": "消息监控进程", "level": "ok" if alive else "error",
-                   "detail": "运行中" if alive else "未运行，钉钉实时消息已暂停采集"})
+    lost = monitor_dws.read_state(DATA_DIR).get("missing") if alive else None
+    checks.append({"key": "monitor", "name": "消息监控进程", "level": "ok" if alive and not lost else "error",
+                   "detail": "未运行，钉钉实时消息已暂停采集" if not alive else
+                   f"订阅丢失（{monitor_dws.names(lost)}），正在自动重建" if lost else "运行中"})
     # 2. cardapprove listener
     cs = (card_state or {}).get("listener") or "未启动"
     clv = "ok" if any(k in cs for k in ("监听中", "已连接", "运行", "已就绪", "就绪")) else ("warn" if "重连" in cs or "启动" in cs else "error")

@@ -42,6 +42,7 @@ from typing import Any, Callable
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import monitor_dws  # noqa: E402
 from dashboard.platform_compat import default_data_dir  # noqa: E402
 from gateway import decision  # noqa: E402
 from gateway.assign import Assignment, ProjectAssigner, make_cli_ai_call  # noqa: E402
@@ -500,6 +501,44 @@ def monitor_alive(data_dir: str) -> bool:
         return False
 
 
+class ListenHealth:
+    """钉钉消息到底收不收得到。进程活着不算数：订阅可能已经在服务端被取消（2026-12-29 漏收 10 分钟没有任何提示）。
+    监听自己会定期核对并写下结果，这里直接用；旧版监听不写，或者结果太旧，才自己低频查一次。"""
+
+    FRESH_SEC = 900  # 监听每 5 分钟核对一次
+    PROBE_SEC = 600
+    BLIND_SEC = 1800
+
+    def __init__(self, data_dir: str, probe: Callable[[], list[str] | None] = monitor_dws.missing_kinds):
+        self.dir, self.probe = data_dir, probe
+        self.at = self.blind = 0.0
+        self.lost: list[str] | None = []
+
+    def problem(self, now: float = 0) -> str:
+        """有问题返回一句话，正常返回空串。"""
+        now = now or time.time()
+        if not monitor_alive(self.dir):
+            return "钉钉助手的监听进程没在运行，收不到新消息"
+        st = monitor_dws.read_state(self.dir)
+        # 重建不好时监听会放慢核对，那时的「丢了」多信一会儿
+        if now - float(st.get("checked_at") or 0) < (monitor_dws.CHECK_MAX + 300 if st.get("missing") else self.FRESH_SEC):
+            if st.get("missing"):
+                return f"订阅丢失：{monitor_dws.names(st['missing'])}，进程还在但收不到这些消息；助手会自动重建并补收"
+            if st.get("gap") and st.get("fill_error"):
+                return "断线期间的消息还没补收成功，助手会自动重试"
+            return ""
+        if now - float(st.get("started") or 0) < self.FRESH_SEC and not st.get("checked_at"):
+            return ""  # 刚启动，还没到第一次核对
+        if now - self.at >= self.PROBE_SEC:
+            self.at, self.lost = now, self.probe()
+            self.blind = 0.0 if self.lost is not None else self.blind or now
+        if self.lost:
+            return f"订阅丢失：{monitor_dws.names(self.lost)}，进程还在但收不到这些消息；正在运行的监听没有在自检，要重启助手才能恢复"
+        if self.blind and now - self.blind >= self.BLIND_SEC:
+            return "核对不了钉钉订阅还在不在，可能收不到新消息"
+        return ""
+
+
 def reply(t: Triage, host: Host, mid: str, text: str, *, seen: str = "", partial: bool = False, update: bool = False) -> dict[str, Any]:
     """不带 seen 只预览；带 seen 才发，且要求群里最新一条就是 seen（发之前必须看过最新消息）。"""
     # 钉钉把两个 $ 之间的字当公式吞掉（2026-12-29 给李丹的回复丢了半句），金额改写成「2.99 美元」，其余换成全角
@@ -511,6 +550,9 @@ def reply(t: Triage, host: Host, mid: str, text: str, *, seen: str = "", partial
         return {"ok": False, "msg": f"正文里有不该发到群里的内容：{bad.group(0)}"}
     if not monitor_alive(t.dir):
         return {"ok": False, "msg": "助手的监听没在运行，看不到群里的最新消息，不能发"}
+    lost = monitor_dws.read_state(t.dir).get("missing")
+    if lost:
+        return {"ok": False, "msg": f"助手的订阅丢了（{monitor_dws.names(lost)}），看不到群里的最新消息，不能发；等它自动重建后再试"}
     evs = t.events(3_000_000)
     src = next((e for e in evs if e["message_id"] == mid), None)
     if src is None:
@@ -519,7 +561,10 @@ def reply(t: Triage, host: Host, mid: str, text: str, *, seen: str = "", partial
         return {"ok": False, "msg": "这个群由网关自己回复"}
     # 日志里消息按到达顺序排；同一秒的几条按时间比会漏
     conv = [e for e in evs if e.get("conversation_id") == src.get("conversation_id")]
-    after = conv[[e["message_id"] for e in conv].index(mid) + 1:]
+    at = [e["message_id"] for e in conv].index(mid)
+    after = conv[at + 1:]
+    # 补收来的旧消息排在日志后面，时间上比它晚的话可能写在它前面，也要给人看
+    after = sorted([e for e in conv[:at] if _ts(e) > _ts(src)] + after, key=_ts)
     latest = conv[-1]["message_id"]
     info = host.call("/api/reply/prepare", {"ids": [mid]})
     if not info.get("ok"):
@@ -667,6 +712,21 @@ def wait_answer(data_dir: str, did: str, owner: str, *, timeout: float = 0, inte
         time.sleep(interval)
 
 
+def late_note(e: dict[str, Any], evs: list[dict[str, Any]], answer: bool) -> dict[str, Any] | None:
+    """监听断过、事后补收来的消息。answer：这句话是在拍板或答复，隔了一阵可能已经不作数，不能直接照着执行。"""
+    if not e.get("backfill"):
+        return None
+    try:
+        got = datetime.strptime(e.get("t") or "", "%Y-%m-%d %H:%M:%S").timestamp()
+    except ValueError:
+        got = time.time()
+    after = sorted((x for x in evs if x.get("conversation_id") == e.get("conversation_id") and _ts(x) > _ts(e)), key=_ts)
+    return {"minutes": max(0, int((got - _ts(e)) // 60)), "confirm_first": answer,
+            "note": "监听断线后补收的旧答复：可能已经过期，先看后来的消息和当前进度，跟用户确认仍然有效再执行，不要当成新的授权" if answer
+            else "监听断线后补收的，先核对是不是已经处理过",
+            "after": [f"{x.get('create_time')} {x.get('sender')}：{(x.get('content') or '')[:200]}" for x in after[:8]]}
+
+
 def watch(t: Triage, cursor: str, interval: float = 5.0) -> None:
     done = set(_load(cursor, [])) if os.path.exists(cursor) else None
     if done is None:  # 第一次运行只看新消息
@@ -681,20 +741,25 @@ def watch(t: Triage, cursor: str, interval: float = 5.0) -> None:
     save()
     first: dict[str, float] = {}
     tasks = Tasks(os.path.join(t.dir, "triage_tasks.json"))
-    down = nagged = False
+    health, trouble, nagged = ListenHealth(t.dir), "", False
     while True:
-        alive = monitor_alive(t.dir)
-        if not alive and not down:
-            print(json.dumps({"error": "钉钉助手的监听进程没在运行，收不到新消息"}, ensure_ascii=False), flush=True)
-        down = not alive
+        now_bad = health.problem()
+        if now_bad != trouble:
+            print(json.dumps({"error": now_bad} if now_bad else {"info": "钉钉监听恢复正常"}, ensure_ascii=False), flush=True)
+        trouble = now_bad
         for x in new_answers(t.dir):
             print(json.dumps(x, ensure_ascii=False), flush=True)
         evs, vs = t.events(), t.verdicts()
         refs = {x for k in tasks.open() for x in k["refs"]}
+        taken = {x for k in tasks.all() for x in k["refs"]}
         busy = {e.get("conversation_id") for e in evs if e["message_id"] in refs}
         for e in evs:
             mid = e["message_id"]
             if mid in done or time.time() - _ts(e) > MAX_AGE_SEC:
+                continue
+            if e.get("backfill") and mid in taken:  # 断线期间已经从别处得知并派过活
+                done.add(mid)
+                save()
                 continue
             seen = first.setdefault(mid, time.time())
             # 我在有任务的群里亲手说的话常常就是在拍板（2026-12-29「安卓的 asmr 直接打开」漏掉过），要告诉正在做的会话
@@ -724,6 +789,7 @@ def watch(t: Triage, cursor: str, interval: float = 5.0) -> None:
                     print(json.dumps({"time": e.get("create_time"), "chat": e.get("chat"), "sender": e.get("sender"), "why_mine": why, "jira": t.jira(e),
                                       "msg": mid, "route": r, "open_tasks": [{k: x[k] for k in ("title", "session", "status")} for x in tasks.open(r.get("project") or "-")],
                                       "text": (e.get("content") or "")[:700],
+                                      "late": late_note(e, evs, own or bool(ask)),
                                       "answers": {**rel, "ask": (ask.get("content") or "")[:1200]} if ask else None,
                                       "req": {k: v.get(k) for k in ("is_req", "title", "todo", "why", "merge_into")} if v else None}, ensure_ascii=False), flush=True)
             done.add(mid)

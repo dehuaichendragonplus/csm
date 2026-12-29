@@ -6,6 +6,7 @@
 - Electron 原生通知回调桥接（取代 osascript/say/launchctl）
 - 路径归一化与运行数据目录定位
 """
+import errno
 import json
 import os
 import re
@@ -226,6 +227,25 @@ def terminate_process_tree(proc: subprocess.Popen | None, timeout: float = 5.0) 
             proc.kill()
         except Exception:
             pass
+
+
+def try_lock(path: str):
+    """抢文件锁：抢到返回打开的文件（一直拿着，进程不管怎么退出系统都会放开），别人占着返回 None。"""
+    f = open(path, "a+", encoding="utf-8")
+    try:
+        if is_windows():
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as ex:
+        if ex.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES, errno.EDEADLK):
+            f.close()
+            return None
+        # 文件系统不支持加锁：照常往下走，总比永远不启动好
+    return f
 
 
 def _macos_notify(title: str, body: str, speak: bool = False) -> bool:
