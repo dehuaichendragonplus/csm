@@ -21,6 +21,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "webhook_keyword": "",     # 可选：自定义关键词
     "notify_at_me": True,      # Webhook 回复时 @本人 userId 增强手机端提醒
     "notify_progress": False,  # 默认关闭：避免每发一条消息就在钉钉群多刷一条进度消息
+    "ack_emoji": "OK",         # 收到群消息后立刻在该消息上贴的表情（钉钉表情名），留空 = 不贴
+    "ack_other_groups": True,  # 其他群里同事派给我的需求，研判成立后也贴（以本人身份）
     "bot_name": "Claude",      # 仅用于显示与自发过滤匹配
     "allowed_sender_ids": [],
     "allowed_sender_names": [],
@@ -122,6 +124,7 @@ def normalize_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     cfg["allow_self"] = bool(cfg["allow_self"])
     cfg["notify_at_me"] = bool(cfg["notify_at_me"])
     cfg["notify_progress"] = bool(cfg["notify_progress"])
+    cfg["ack_other_groups"] = bool(cfg["ack_other_groups"])
     cfg["reply_with_prefix"] = bool(cfg["reply_with_prefix"])
     cfg["smart_routing"] = bool(cfg["smart_routing"])
     cfg["scan_sibling_repos"] = bool(cfg["scan_sibling_repos"])
@@ -161,6 +164,7 @@ def normalize_config(raw: dict[str, Any] | None) -> dict[str, Any]:
         "webhook_url",
         "webhook_secret",
         "webhook_keyword",
+        "ack_emoji",
         "bot_name",
         "default_cwd",
         "default_model",

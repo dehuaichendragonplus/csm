@@ -74,6 +74,7 @@ img_desc = {}                 # message_id → AI 识图描述（纯图片消息
 OVERRIDES = lambda: {}  # message_id -> True(认领为我的)/False(不是我的)
 HANDLE_OVERRIDES = lambda: {}  # 需求根消息 id -> 我改过的处理方式（handling.MODES 的键）
 GATEWAY_BOT = lambda: ("", "")  # 由 server 注入：(AI 网关所在群的会话 id, 网关机器人的名字)
+ACK = lambda e: None    # 由 server 注入：在原消息上贴「OK」，告诉提需求的人已收到
 CONTEXT = lambda: {}    # 由 server 注入：{"state": state.json, "tasks": [自动执行任务]}
 UI_RE = re.compile(r"psd|psb|figma|效果图|设计稿|换皮|换界面|界面替换|替换界面|ui\s*替换|替换\s*ui|切图|还原.{0,6}界面|界面.{0,6}还原|新界面|改版界面", re.I)
 
@@ -626,6 +627,33 @@ def candidates():
     return out, context
 
 
+# 播报类机器人：研判偶尔会把它们算成我的需求，但贴表情没有意义
+ACK_BOT_RE = re.compile(r"千问小钉|助手|员工关怀|钉钉运动|钉钉电话|包包下载|小龙|机器人|jenkins|^claude$|考勤", re.I)
+
+
+def should_ack(e, v):
+    """其他群里的这条消息要不要贴「OK」：AI 判定是派给我的，并且是新需求，或是明确找我（@ / 点名 / 引用）的补充。
+    并进已有需求的闲聊不贴；规则兜底的判定不够准，也不贴；补收和过时的不贴，免得隔很久才冒出一个「收到」。"""
+    if e.get("kind") != "all-group" or e.get("backfill") or not v or not v.get("is_req") or v.get("fallback"):
+        return False
+    sender, t = e.get("sender") or "", _ts(e)
+    if not sender or sender in (_me or []) or ACK_BOT_RE.search(sender):
+        return False
+    if t is None or time.time() - t > NOTIFY_WINDOW_MIN * 60:
+        return False
+    if not any(n and n in (v.get("owner") or "") for n in (_me or [])):
+        return False
+    return not v.get("merge_into") or addressed_to_me(e)
+
+
+def ack(e, v):
+    try:
+        if should_ack(e, v):
+            ACK(e)
+    except Exception as ex:      # 贴表情失败不能影响研判和提醒
+        print(f"[refine] 贴表情失败：{ex!r}", file=sys.stderr, flush=True)
+
+
 def notify_req(e, v=None):
     created = (e.get("create_time") or "")[:19]
     try:
@@ -748,6 +776,7 @@ def loop():
                         notified.add(e["message_id"])
                         continue
                     if v and v.get("is_req") and e["message_id"] not in notified:
+                        ack(e, v)
                         if v.get("merge_into"):
                             notify_update(e, v)
                         else:

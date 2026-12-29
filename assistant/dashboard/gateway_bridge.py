@@ -51,6 +51,11 @@ def bot_identity() -> tuple[str, str]:
     return str(cfg.get("group_id") or ""), str(cfg.get("bot_name") or "")
 
 
+def ack_message(e: dict) -> None:
+    """其他群里派给我的需求：在原消息上贴「OK」"""
+    get_service().ack_other_group(str(e.get("conversation_id") or ""), str(e.get("message_id") or ""))
+
+
 def summary() -> dict:
     svc = get_service()
     cfg = svc.get_config()

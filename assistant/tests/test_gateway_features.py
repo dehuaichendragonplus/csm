@@ -582,6 +582,71 @@ class TerminalAndFileTests(_Base):
             self.assertIn("已发到群：`shot.png`", body)
 
 
+class AckReactionTests(_Base):
+    class _Inbound(FakeInbound):
+        def __init__(self, batches, fail=0):
+            super().__init__(batches)
+            self.reactions = []
+            self.fail = fail
+
+        def add_reaction(self, message_id, emoji):
+            self.reactions.append((message_id, emoji))
+            return (False, "网络波动") if len(self.reactions) <= self.fail else (True, "")
+
+    def _run(self, tmp, msgs, cfg=None, fail=0):
+        svc, _ex, _ob, _paths = self.make(tmp, cfg=cfg)
+        ib = self._Inbound([(True, [], ""), (True, msgs, ""), (True, msgs, "")], fail=fail)
+        svc._injected_inbound = ib
+        handled = []
+        svc.handle_message = lambda m, t: handled.append(m.message_id)
+        for _ in range(3):
+            self.assertTrue(svc.poll_once()[0])
+        return ib, handled
+
+    @staticmethod
+    def _m(mid, text, sender="owner_1"):
+        return GatewayMessage(mid, "cid_gw", sender, "主人" if sender == "owner_1" else "路人", text, time.time() + 5)
+
+    def test_ack_once_and_only_for_accepted(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            ib, handled = self._run(tmp, [self._m("a1", "x11 修个 bug"), self._m("a2", "hi", "stranger")])
+            self.assertTrue(_wait(lambda: ib.reactions))
+            time.sleep(0.1)
+            self.assertEqual(ib.reactions, [("a1", "OK")])
+            self.assertEqual(handled, ["a1"])
+
+    def test_ack_disabled(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            ib, handled = self._run(tmp, [self._m("a1", "x11 修个 bug")], cfg={"ack_emoji": ""})
+            time.sleep(0.1)
+            self.assertEqual(ib.reactions, [])
+            self.assertEqual(handled, ["a1"])
+
+    def test_ack_retries_and_never_blocks_task(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            ib, handled = self._run(tmp, [self._m("a1", "x11 修个 bug")], fail=1)
+            self.assertEqual(handled, ["a1"])
+            self.assertTrue(_wait(lambda: len(ib.reactions) == 2, timeout=5))
+
+
+class AckOtherGroupTests(_Base):
+    def _calls(self, tmp, cid, cfg=None):
+        from unittest import mock
+        svc, _ex, _ob, _paths = self.make(tmp, cfg=cfg)
+        calls = []
+        with mock.patch("gateway.service.DwsGroupPollInbound.add_reaction", autospec=True,
+                        side_effect=lambda ib, mid, emoji: (calls.append((ib.group_id, mid, emoji)) or (True, ""))):
+            svc.ack_other_group(cid, "m1")
+            time.sleep(0.1)
+        return calls
+
+    def test_other_group(self):
+        for cid, cfg, want in (("cid_other", None, [("cid_other", "m1", "OK")]), ("cid_gw", None, []),  # 网关群收到时已经贴过
+                               ("cid_other", {"ack_other_groups": False}, []), ("cid_other", {"ack_emoji": ""}, [])):
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+                self.assertEqual(self._calls(tmp, cid, cfg), want)
+
+
 class ChildEnvTests(unittest.TestCase):
     def test_host_markers_not_passed_to_claude(self):
         from unittest import mock

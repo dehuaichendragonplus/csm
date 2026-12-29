@@ -3066,6 +3066,7 @@ def start_services():
     refine.HANDLE_OVERRIDES = lambda: load_json(STATE, {}).get("handle_override") or {}
     handling.load()
     refine.GATEWAY_BOT = gateway_bridge.bot_identity
+    refine.ACK = gateway_bridge.ack_message
     refine.CONTEXT = lambda: {"state": load_json(STATE, {}), "tasks": list((autorun.S.get("tasks") or {}).values())}
     threading.Thread(target=refine.loop, daemon=True).start()
     threading.Thread(target=weekly.sync_loop, args=(WEEKLY_CFG,), daemon=True).start()

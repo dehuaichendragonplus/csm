@@ -813,6 +813,7 @@ class GatewayService(FeaturesMixin, JobsMixin):
                 continue
             with self._state_lock:
                 self._handled_count += 1
+            self._ack_received(inbound, msg, cfg)
             img_refs = gw_media.extract_images(cleaned, msg.raw)
             file_refs = gw_media.extract_files(cleaned, msg.raw)
             voice_info = gw_media.extract_voice(cleaned, msg.raw)
@@ -922,6 +923,39 @@ class GatewayService(FeaturesMixin, JobsMixin):
                 prompt_for_claude = f"{prompt_for_claude}\n\n" + "\n\n".join(hints)
             self.handle_message(msg, prompt_for_claude)
         return True, ""
+
+    def _ack_received(self, inbound: InboundTransport, msg: GatewayMessage, cfg: dict[str, Any]) -> None:
+        """在用户的消息上贴「OK」表示已收到。"""
+        react = getattr(inbound, "add_reaction", None)
+        if react is not None:
+            self._react_async(react, msg.message_id, cfg.get("ack_emoji") or "")
+
+    def ack_other_group(self, conversation_id: str, message_id: str) -> None:
+        """其他群里派给我的需求：贴同样的表情。网关自己的群在收到时已经贴过。"""
+        cfg = self.get_config()
+        if not cfg.get("ack_other_groups") or not conversation_id or not message_id or conversation_id == cfg.get("group_id"):
+            return
+        self._react_async(DwsGroupPollInbound(conversation_id, dws_bin=cfg.get("dws_bin", "")).add_reaction, message_id, cfg.get("ack_emoji") or "")
+
+    def _react_async(self, react: Callable[[str, str], tuple[bool, str]], message_id: str, emoji: str) -> None:
+        """放后台做，失败只记历史，不影响任务处理。"""
+        if not emoji:
+            return
+
+        def _go() -> None:
+            err = ""
+            for attempt in range(2):
+                if attempt:
+                    time.sleep(2)
+                try:
+                    ok, err = react(message_id, emoji)
+                except Exception as ex:
+                    ok, err = False, str(ex)
+                if ok:
+                    return
+            self.store.append_history("ack_error", message_id=message_id, error=err[:200])
+
+        threading.Thread(target=_go, name="gw-ack", daemon=True).start()
 
     def handle_message(self, msg: GatewayMessage, text: str) -> None:
         cfg = self.get_config()

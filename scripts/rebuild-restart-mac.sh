@@ -10,6 +10,8 @@ OUT=/tmp/csm-gw-build
 BACKUP=/tmp/csm-old-app.app
 
 log() { echo "[$(date '+%F %T')] $*"; }
+# 2026-12-29 脚本在退出旧 App 后无声中断，没替换也没重开：收到信号时记下来并继续做完
+for S in HUP INT TERM; do trap "log '收到 ${S}，忽略并继续'" "${S}"; done
 notify() { /usr/bin/osascript -e "display notification \"$2\" with title \"$1\"" >/dev/null 2>&1 || true; }
 
 # 正在运行的 CSM（默认用仓库里的 dist/mac-arm64/CSM.app）

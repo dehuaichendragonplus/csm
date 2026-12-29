@@ -296,6 +296,39 @@ class DwsGroupPollInbound:
             return False, [], brief_error(msg)[:300]
         return True, parse_dws_messages(js, default_group_id=self.group_id), ""
 
+    def add_reaction(self, message_id: str, emoji: str) -> tuple[bool, str]:
+        """在群消息上贴一个表情回应（以当前 dws 登录用户的身份）。"""
+        exe = compat.find_executable(self.dws_bin or "dws")
+        if not exe:
+            return False, "未检测到 dws CLI"
+        try:
+            p = compat.run_utf8(
+                [
+                    exe,
+                    "chat",
+                    "message",
+                    "add-emoji",
+                    "--conversation-id",
+                    self.group_id,
+                    "--message-id",
+                    message_id,
+                    "--emoji",
+                    emoji,
+                    "-y",
+                    "-f",
+                    "json",
+                ],
+                timeout=30,
+            )
+            js = json.loads(p.stdout or "{}")
+        except Exception as ex:
+            return False, f"贴表情异常：{str(ex)[:200]}"
+        if p.returncode != 0 or js.get("error") or js.get("success") is not True:
+            err = js.get("error") or js.get("errorMsg") or p.stderr or "dws 贴表情失败"
+            msg = json.dumps({"error": err}, ensure_ascii=False) if isinstance(err, dict) else str(err)
+            return False, brief_error(msg)[:240]
+        return True, ""
+
 
 class WebhookOutbound:
     """钉钉群自定义 Webhook 机器人出站适配器。"""
