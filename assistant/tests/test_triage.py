@@ -51,6 +51,14 @@ class TriageTest(Base):
         self.assertEqual(split_quote("好的\n[引用] 小王: 出包了吗"), ("好的", "小王", "出包了吗"))
         self.assertEqual(split_quote("好的"), ("好的", "", ""))
 
+    def test_by_hand(self):
+        """我亲手说的话要认得出来，工具代发的不算"""
+        t, me = self.make(), "陈小明"
+        self.assertTrue(t.by_hand(ev("安卓的直接打开\n[引用] 陈小明: @小王 要不要藏", sender=me, quoted_sender=me)))
+        self.assertTrue(t.by_hand(ev("先别做了", sender=me)))
+        self.assertFalse(t.by_hand(ev("@小王  改好了\n[引用] 小王: 好了吗", sender=me, quoted_sender="小王")))
+        self.assertFalse(t.by_hand(ev("先别做了")))
+
     def test_jira_notice(self):
         """工作通知里的工单是机器人发的，经办人是我的不能漏"""
         def note(kind="CREATED", status="开放", who="Xiaoming Chen", chat="工作通知:某公司"):

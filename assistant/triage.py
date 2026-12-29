@@ -164,6 +164,12 @@ class Triage:
         return e.get("sender") == self.me or bool(BOT_RE.search(e.get("sender") or "")) or (
             bool(self.gateway_group) and e.get("conversation_id") == self.gateway_group)
 
+    def by_hand(self, e: dict[str, Any]) -> bool:
+        """我亲手发的群消息。工具代发的都是「@对方」开头并引用对方，不算。"""
+        body = split_quote(e.get("content") or "")[0]
+        return bool(self.me) and e.get("sender") == self.me and e.get("kind") != "all-direct" and bool(body) and not (
+            body.startswith("@") and bool(e.get("quoted_sender")) and e.get("quoted_sender") not in self.names)
+
     def answering(self, e: dict[str, Any], evs: list[dict[str, Any]]) -> dict[str, Any] | None:
         """对方是在答我之前 @ 他的哪条消息；不是则返回 None。很多人回话既不 @ 也不引用。"""
         body, quoted, _ = split_quote(e.get("content") or "")
@@ -580,16 +586,20 @@ def watch(t: Triage, cursor: str, interval: float = 5.0) -> None:
             print(json.dumps({"error": "钉钉助手的监听进程没在运行，收不到新消息"}, ensure_ascii=False), flush=True)
         down = not alive
         evs, vs = t.events(), t.verdicts()
+        refs = {x for k in tasks.open() for x in k["refs"]}
+        busy = {e.get("conversation_id") for e in evs if e["message_id"] in refs}
         for e in evs:
             mid = e["message_id"]
             if mid in done or time.time() - _ts(e) > MAX_AGE_SEC:
                 continue
             seen = first.setdefault(mid, time.time())
-            if not t.ignored(e):
+            # 我在有任务的群里亲手说的话常常就是在拍板（2026-12-29「安卓的 asmr 直接打开」漏掉过），要告诉正在做的会话
+            own = t.by_hand(e) and e.get("conversation_id") in busy
+            if own or not t.ignored(e):
                 v = vs.get(mid)
-                if v is None and not t.jira(e) and time.time() - seen < VERDICT_WAIT_SEC:
+                if v is None and not own and not t.jira(e) and time.time() - seen < VERDICT_WAIT_SEC:
                     continue
-                why = t.mine(e, v, evs)
+                why = "我自己说的" if own else t.mine(e, v, evs)
                 ask = t.answering(e, evs) if why == "答我的提问" else None
                 rel = t.relevance(e, ask, evs) if ask else None
                 if rel and rel["related"] == "no":  # 不推，但留底，复盘时能看出有没有误杀
