@@ -13,7 +13,7 @@
   python3 assistant/triage.py eval -n 40                  # 用历史消息和需求研判的项目对比
   python3 assistant/triage.py pending                     # 助手浮窗上还剩哪些待办
   python3 assistant/triage.py task add --ref <消息ID或单号> --project P --title 标题 [--session <会话ID>]
-                                                        # 同项目排队：返回 open 才开工，queued 就等
+                                                        # 同项目排队：返回 open 才开工，queued 就等，taken 是网关已经在做
   python3 assistant/triage.py task list | task close --ref <消息ID或单号>   # 会给出下一个该做的，或该关的编辑器
   python3 assistant/triage.py unity --project P [--quit]  # 查 / 关这个项目的 Unity 编辑器
   python3 assistant/triage.py reply --msg <消息ID> --text 正文            # 只预览：列出之后的新消息，给出 seen
@@ -21,6 +21,9 @@
   python3 assistant/triage.py done --msg <消息ID> | --promise <承诺ID>     # 不用回复，只标记完成
   python3 assistant/triage.py correct --msg <消息ID> --project P [--note 原因]  # 分错了：记下正确项目，以后分诊会参考
   python3 assistant/triage.py review [--mark]            # 复盘：派错的、要问的、评测趋势
+watch 也输出我在网关群里发的消息，handler 说明归谁：monitor 由监控会话转给在做的会话；gateway 网关在做，只跟进度。
+判断和占位都在 gateway/claims.py，网关和这里共用 triage_tasks.json。
+
 route / eval 加 --no-ai 只用规则。
 
 action：dispatch 直接派到 path；ask 归属没把握，先问；general 和具体项目无关。
@@ -45,8 +48,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import monitor_dws  # noqa: E402
 from dashboard.platform_compat import default_data_dir  # noqa: E402
 from gateway import decision  # noqa: E402
+from gateway import router  # noqa: E402
 from gateway.assign import Assignment, ProjectAssigner, make_cli_ai_call  # noqa: E402
+from gateway.claims import APPROVAL_ID_RE, GATEWAY, Tasks, is_progress  # noqa: E402
 from gateway.executor import ClaudeExecutor  # noqa: E402
+from gateway.features import APPROVE_RE, DENY_RE  # noqa: E402
 from gateway.projects import ProjectRegistry  # noqa: E402
 
 BOT_RE = re.compile(r"千问小钉|助手|员工关怀|钉钉运动|钉钉电话|包包下载|小龙|机器人|jenkins|^claude$|考勤", re.I)
@@ -67,6 +73,8 @@ CONTEXT_MAX = 10
 TOPIC_SEC = 20 * 60  # 群里点过名的项目，之后这么久内没点名的话算接着它说
 PIC_SEC = 5 * 60  # 先发截图再说「这个项目」，隔这么久以内才算说的是图里那个
 THIS_RE = re.compile(r"(这个?|该)(老|新)?(项目|游戏|产品)")
+GATEWAY_WAIT_SEC = 120  # 网关分诊要几秒到几十秒，单发的图片还会先等 45 秒文字；这么久没登记就不等了
+MEDIA = (("图片", re.compile(r"\[(?:图片|图片消息)[^\]]*\]")), ("语音", re.compile(r"\[(?:语音|语音消息)[^\]]*\]")), ("文件", re.compile(r"\[(?:文件|视频)[^\]]*\]")))
 VERDICT_WAIT_SEC = 150  # 需求研判约 20 秒一批，等不到也照样放行
 TAIL_BYTES = 800_000
 ANSWER_SEC = 8 * 3600  # 我在群里 @ 过谁，之后这么久内对方没 @ 也没引用就直接说话，算在答我
@@ -103,6 +111,7 @@ class Triage:
         cfg = _load(os.path.join(self.dir, "gateway", "config.json"), {})
         self.auto = float(cfg.get("route_auto_threshold") or 0.85)
         self.gateway_group = str(cfg.get("group_id") or "")
+        self.bot = str(cfg.get("bot_name") or "Claude")
         prof = _load(os.path.join(self.dir, "profile.json"), {})
         me = str(prof.get("user_name") or "").strip()
         self.jira_name = str(prof.get("jira_display_name") or "").strip()
@@ -197,6 +206,16 @@ class Triage:
             return False
         return e.get("sender") == self.me or bool(BOT_RE.search(e.get("sender") or "")) or (
             bool(self.gateway_group) and e.get("conversation_id") == self.gateway_group)
+
+    def in_gateway_group(self, e: dict[str, Any]) -> bool:
+        return bool(self.gateway_group) and e.get("conversation_id") == self.gateway_group and not self.jira(e) and not self.build_failed(e)
+
+    def told_gateway(self, e: dict[str, Any]) -> bool:
+        """我在网关群里亲手说的。机器人的、以我的身份代发的回复和进度不算；带决策编号的由 new_answers 按发起方输出。"""
+        body = split_quote(e.get("content") or "")[0]
+        if not self.me or e.get("sender") != self.me or is_progress(body) or decision.ANY_ID_RE.search(body):
+            return False
+        return e["message_id"] not in (_load(os.path.join(self.dir, "gateway", "state.json"), {}).get("sent_ids") or [])
 
     def by_hand(self, e: dict[str, Any]) -> bool:
         """我亲手发的群消息。工具代发的都是「@对方」开头并引用对方，不算。"""
@@ -416,54 +435,6 @@ def pending(d: dict[str, Any], now: datetime | None = None) -> list[dict[str, An
     out += groups.values()
     out += [{"type": "Jira", "id": j.get("key"), "project": j.get("mapped_project"), "title": j.get("summary"), "status": j.get("status")} for j in rows("jira", "mine") if not j.get("mapped_project") or ok(j.get("mapped_project"))]
     return out
-
-
-# ---------- 处理中的任务：把会话和来源消息对上 ----------
-class Tasks:
-    def __init__(self, path: str):
-        self.path = path
-
-    def all(self) -> list[dict[str, Any]]:
-        return _load(self.path, [])
-
-    def open(self, project: str = "") -> list[dict[str, Any]]:
-        return [x for x in self.all() if x.get("status") in ("open", "queued") and (not project or x.get("project") == project)]
-
-    def _save(self, rows: list[dict[str, Any]]) -> None:
-        tmp = self.path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(rows, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, self.path)
-
-    def add(self, refs: list[str], project: str, session: str = "", title: str = "") -> dict[str, Any]:
-        """登记任务。同一项目同时只做一个（共用编辑器和目录）：已有在做的就排队，轮到时用同一个 ref 再登记一次。
-        同一个会话再登记别的来源 = 并进它正在做的任务。"""
-        rows = self.all()
-        live = [x for x in rows if x.get("status") in ("open", "queued")]
-        row = next((x for x in live if set(refs) & set(x["refs"])), None) or next((x for x in live if session and x.get("session") == session), None)
-        if row is None:
-            row = {"refs": [], "project": project, "session": "", "title": title, "status": "queued", "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
-            rows.append(row)
-        row["refs"] = list(dict.fromkeys(row["refs"] + refs))
-        row["done"] = [x for x in row.get("done", []) if x not in refs]  # 做完的又登记一次 = 返工
-        if row["status"] == "queued" and not any(x["status"] == "open" and x["project"] == row["project"] for x in live):
-            row["status"] = "open"
-        if row["status"] == "open" and session:
-            row["session"] = session
-        self._save(rows)
-        return row
-
-    def close(self, ref: str) -> list[dict[str, Any]]:
-        """一个任务常并了好几张单：关一个来源只算它做完，全部做完才关任务；给会话 ID 则整条关掉。返回真正关掉的任务。"""
-        rows = self.all()
-        hit = [x for x in rows if x.get("status") in ("open", "queued") and (ref in x["refs"] or ref == x.get("session"))]
-        for x in hit:
-            x["done"] = list(dict.fromkeys(x.get("done", []) + ([ref] if ref in x["refs"] else x["refs"])))
-        hit = [x for x in hit if not set(x["refs"]) - set(x["done"])]
-        for x in hit:
-            x.update(status="closed", closed=datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-        self._save(rows)
-        return hit
 
 
 # ---------- Unity 编辑器 ----------
@@ -741,6 +712,40 @@ def late_note(e: dict[str, Any], evs: list[dict[str, Any]], answer: bool) -> dic
             "after": [f"{x.get('create_time')} {x.get('sender')}：{(x.get('content') or '')[:200]}" for x in after[:8]]}
 
 
+GATEWAY_STATE = {"open": "网关正在做，只跟进度，不要重复派", "queued": "网关已排队，不要重复派", "done": "网关已经做完"}
+
+
+def group_line(t: Triage, tasks: Tasks, e: dict[str, Any], evs: list[dict[str, Any]], waited: float) -> dict[str, Any] | None:
+    """我在网关群里发的一条消息：原文 + 谁在做。结论以共用登记为准；网关还没登记时返回 None，下一圈再看。"""
+    body, quoted, quote = split_quote(e.get("content") or "")
+    said = router.strip_bot_mention(body, t.bot).strip()
+    out = {"time": e.get("create_time"), "chat": e.get("chat"), "sender": e.get("sender"), "why_mine": "我在网关群里说的", "msg": e["message_id"],
+           "handler": GATEWAY, "recorded": True, "project": "", "note": "", "media": [k for k, r in MEDIA if r.search(body)],
+           "text": body[:1500], "quote": f"{quoted}：{quote}"[:1500] if quote else ""}
+    rows = tasks.records(e["message_id"])
+    if rows:
+        row = next((x for x in rows if x.get("owner") != GATEWAY), rows[0])
+        note = "网关已转给监控会话" if row.get("owner") != GATEWAY else GATEWAY_STATE.get(row["status"]) or GATEWAY_STATE.get(row.get("result") or "") or f"网关没做成（{row.get('result')}），看群里的说明"
+        out.update(handler=GATEWAY if row.get("owner") == GATEWAY else "monitor", project="、".join(dict.fromkeys(x["project"] for x in rows if x.get("project") and x.get("owner") == row.get("owner"))), note=note)
+    elif APPROVAL_ID_RE.search(said) or not is_progress(quote) and (APPROVE_RE.match(said) or DENY_RE.match(said)):
+        out.update(kind="approval", note="给网关的审批答复，只需知道，不用处理")
+    elif router.parse_command(said) or router.is_claude_slash_command(said):
+        out.update(kind="command", note="给网关的命令，只需知道，不用处理")
+    else:
+        live = tasks.gateway_alive()
+        if live and waited < GATEWAY_WAIT_SEC:
+            return None
+        out.update(recorded=False, note="网关没有为它开任务：多半是就地处理了（回答追问、插队、续做后台任务等），或还在等用户选项目；之后要转过来会再输出一条" if live
+                   else "助手没在运行，或还是不会登记的旧版：旧版会照常自己做。先看群里网关有没有回应，再决定要不要接，不要直接派")
+        try:
+            out["project"] = t.route(e, evs).get("project") or ""
+        except Exception as ex:
+            out["note"] += f"；项目没判断出来：{ex!r}"[:200]
+    out["open_tasks"] = [{"title": x["title"], "session": x["session"], "status": x["status"], "owner": x.get("owner") or "monitor"} for x in tasks.open(out["project"] or "-")]
+    out["late"] = late_note(e, evs, True)
+    return out
+
+
 def watch(t: Triage, cursor: str, interval: float = 5.0) -> None:
     done = set(_load(cursor, [])) if os.path.exists(cursor) else None
     if done is None:  # 第一次运行只看新消息
@@ -756,16 +761,36 @@ def watch(t: Triage, cursor: str, interval: float = 5.0) -> None:
     first: dict[str, float] = {}
     tasks = Tasks(os.path.join(t.dir, "triage_tasks.json"))
     health, trouble, nagged = ListenHealth(t.dir), "", False
+
+    def say(x: dict[str, Any]) -> None:
+        print(json.dumps(x, ensure_ascii=False), flush=True)
+
+    def shared(kind: str, x: dict[str, Any], nxt: dict[str, Any] | None) -> None:
+        if kind == "done":
+            say({"gateway_done": x["project"], "result": x.get("result"), "title": x["title"], "next": nxt, "note": "网关做完了，这个项目排队的任务可以开始：用同一个 ref 再登记一次"})
+            return
+        say({"time": x["at"], "chat": "网关群", "sender": t.me, "why_mine": "我在网关群里说的", "msg": (x["refs"] or [""])[0], "refs": x["refs"], "handler": "monitor", "recorded": True,
+             "project": x["project"], "path": x.get("cwd") or "", "gateway_also": [y["project"] for r in x["refs"][:1] for y in tasks.records(r) if y.get("owner") == GATEWAY], "note": "归监控会话：转给这个项目正在做的会话，网关不会做" if x["project"] and x.get("cwd") else "引用进度的回复，归监控会话",
+             "media": [k for k, r in MEDIA if r.search(x["text"])], "text": x["text"], "quote": x.get("quote") or "",
+             "open_tasks": [{"title": y["title"], "session": y["session"], "status": y["status"], "owner": y.get("owner") or "monitor"} for y in tasks.open(x["project"] or "-")]})
+        done.update(x["refs"])
+        save()
+
     while True:
+        tasks.beat()
         now_bad = health.problem()
         if now_bad != trouble:
             print(json.dumps({"error": now_bad} if now_bad else {"info": "钉钉监听恢复正常"}, ensure_ascii=False), flush=True)
         trouble = now_bad
         for x in new_answers(t.dir):
             print(json.dumps(x, ensure_ascii=False), flush=True)
+        try:
+            tasks.collect(shared)
+        except TimeoutError as ex:
+            say({"error": str(ex)})
         evs, vs = t.events(), t.verdicts()
         refs = {x for k in tasks.open() for x in k["refs"]}
-        taken = {x for k in tasks.all() for x in k["refs"]}
+        taken = {x for k in tasks.all() if k.get("owner") != GATEWAY and k.get("status") not in ("handoff", "handed") for x in k["refs"]}
         busy = {e.get("conversation_id") for e in evs if e["message_id"] in refs}
         for e in evs:
             mid = e["message_id"]
@@ -776,6 +801,20 @@ def watch(t: Triage, cursor: str, interval: float = 5.0) -> None:
                 save()
                 continue
             seen = first.setdefault(mid, time.time())
+            tasks.beat()
+            if t.in_gateway_group(e):
+                line = None
+                if t.told_gateway(e):
+                    line = group_line(t, tasks, e, evs, time.time() - seen)
+                    if line is None:
+                        continue
+                    if line["handler"] == "monitor" and any(x["status"] == "handoff" for x in tasks.records(mid)):
+                        continue  # 刚转过来，下一圈由 collect 输出完整内容
+                    say(line)
+                done.add(mid)
+                first.pop(mid, None)
+                save()
+                continue
             # 我在有任务的群里亲手说的话常常就是在拍板（2026-12-29「安卓的 asmr 直接打开」漏掉过），要告诉正在做的会话
             own = t.by_hand(e) and e.get("conversation_id") in busy
             if own or not t.ignored(e):
@@ -914,8 +953,11 @@ def main() -> int:
             if p is None:
                 ap.error("--project 要写已登记的项目名")
             row = ts.add(a.ref, p.name, a.session, a.title)
+            if row["status"] == "taken":
+                say({**row, "msg": "网关正在做这条，不用再派；只跟进度"})
+                return 0
+            ahead = [x["title"] + ("（网关在做）" if x.get("owner") == GATEWAY else "") for x in ts.open(p.name) if x["status"] == "open" and x["refs"] != row["refs"]]
             learned = learn_from_task(t, a.ref, p.name)
-            ahead = [x["title"] for x in ts.open(p.name) if x["status"] == "open" and x["refs"] != row["refs"]]
             say({**row, "path": p.path, "unity": unity_editors(p.path), "learned": learned, **({"msg": f"同项目还有任务在做，先排队：{'、'.join(ahead)}"} if row["status"] == "queued" else {})})
         else:
             closed = [x for r in a.ref for x in ts.close(r)]

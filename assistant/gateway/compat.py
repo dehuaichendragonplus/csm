@@ -1,6 +1,7 @@
 """自包含跨平台辅助函数（纯标准库，确保 gateway 包可独立拆出）。"""
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -233,6 +234,25 @@ def read_json(path: str, default: Any = None) -> Any:
             return json.load(f)
     except Exception:
         return default
+
+
+def try_lock(path: str):
+    """抢文件锁：抢到返回打开的文件（一直拿着，进程不管怎么退出系统都会放开），别人占着返回 None。"""
+    f = open(path, "a+", encoding="utf-8")
+    try:
+        if is_windows():
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as ex:
+        if ex.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES, errno.EDEADLK):
+            f.close()
+            return None
+        # 文件系统不支持加锁：照常往下走，总比永远不启动好
+    return f
 
 
 def mask_secret(value: str) -> str:

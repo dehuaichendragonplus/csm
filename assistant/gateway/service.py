@@ -19,6 +19,7 @@ from . import router
 from .assign import Assignment, ProjectAssigner, is_followup, make_cli_ai_call
 from .executor import MISROUTE_HINT, ClaudeExecutor, ExecutionResult, build_agent_prompt, build_task_prompt
 from .features import CLOSE_LOOP_HINT, FILE_HINT, FeaturesMixin
+from .claims import ClaimsMixin
 from .jobs import JobsMixin, add_prompt
 from .projects import Project, ProjectRegistry, _path_key, _norm_path
 from .store import GatewayStore
@@ -151,7 +152,7 @@ def _msg_ts(m: dict[str, Any]) -> float:
         return 0.0
 
 
-class GatewayService(FeaturesMixin, JobsMixin):
+class GatewayService(FeaturesMixin, JobsMixin, ClaimsMixin):
     """编排轮询、过滤、路由、Claude 执行与回发。
 
     支持注入 inbound / outbound / executor / task_hook 以便单元测试或宿主扩展。
@@ -213,6 +214,7 @@ class GatewayService(FeaturesMixin, JobsMixin):
         self.assigner = ProjectAssigner(self.registry, ai_call=self._make_route_ai_call(self._cfg))
         self._features_init()
         self._jobs_init()
+        self._claims_init()
 
     @staticmethod
     def _new_tag() -> str:
@@ -329,6 +331,7 @@ class GatewayService(FeaturesMixin, JobsMixin):
         self.store.reset_for_group(cfg.get("group_id", ""))
         self.ensure_owner(force=False)
         self._stop_event.clear()
+        self._claims_join()
         self._running = True
         self._thread = threading.Thread(target=self._loop, name="dingtalk-claude-gateway", daemon=True)
         self._thread.start()
@@ -342,6 +345,7 @@ class GatewayService(FeaturesMixin, JobsMixin):
         self._running = False
         self._reaper_stop.set()
         self._close_live_session()
+        self._claims_shutdown()
         th = self._thread
         if th is not None and th.is_alive() and th is not threading.current_thread():
             th.join(timeout=5.0)
@@ -609,6 +613,7 @@ class GatewayService(FeaturesMixin, JobsMixin):
                 sess.stop()
             except Exception:
                 pass
+        self._claim_settle(key)
         return was_busy
 
     def _close_live_session(self) -> bool:
@@ -968,6 +973,10 @@ class GatewayService(FeaturesMixin, JobsMixin):
         if self._handle_decision_reply(text, msg, cfg):
             return
 
+        # 引用监控会话推的进度来回复：归监控会话，也不能被「可以」这类审批口令截走
+        if not router.is_claude_slash_command(text) and self._handle_progress_quote(text, msg, cfg):
+            return
+
         # 优先检查引用消息或显式 #gw-xxxx 标签
         ref_key = router.extract_ref_tag(text) or router.extract_ref_tag(msg.quoted_text)
         ref = self.store.lookup_ref(ref_key) if ref_key else None
@@ -995,9 +1004,13 @@ class GatewayService(FeaturesMixin, JobsMixin):
         # 未开启智能分配：沿用单目录多轮对话
         session_id = str(ref.get("session_id") or "") if ref else ""
         cwd = str(ref.get("cwd") or "") if ref else ""
+        real = self._turn_cwd(cwd, cfg)
+        if not self._claim_begin(self.registry.find_by_path(real), real, msg, text, cfg=cfg):
+            return
         threading.Thread(
             target=self._run_chat_turn,
             args=(text, msg, cfg, session_id, cwd),
+            kwargs={"claimed": True},
             daemon=True,
         ).start()
 
@@ -1122,13 +1135,22 @@ class GatewayService(FeaturesMixin, JobsMixin):
             for mid in [decision.get("orig_msg_id")] + list(decision.get("extra_msg_ids") or []):
                 if mid:
                     self.store.tag_message(str(mid), p.path, p.name)
+        meta = dict(decision.get("meta") or {})
+        refs = self._claim_refs(msg, *(meta.get("refs") or []), decision.get("orig_msg_id"), *(decision.get("extra_msg_ids") or []))
+        meta["refs"] = refs  # 重启续接时靠它认回是哪几条消息
+        decision = {**decision, "meta": meta}
+        cwd, body = self._turn_cwd(decision.get("cwd") or "", cfg), decision.get("text") or text
+        if not self._claim_begin(p, cwd, msg, body, refs=refs, meta=meta, cfg=cfg):
+            self._fanout_done(str(meta.get("fanout") or ""), cwd, True, "已转给正在做的会话")
+            return
         if self._maybe_queue(decision, msg, cfg, text):
+            self._claim_end(cwd)
             return
         # 执行放到独立线程：路由队列只负责按顺序判定，不被某个项目的长任务卡住
         threading.Thread(
             target=self._run_chat_turn,
             args=(decision.get("text") or text, msg, cfg, "", decision.get("cwd") or ""),
-            kwargs={"project": p, "route_note": decision.get("note") or "", "meta": decision.get("meta") or None},
+            kwargs={"project": p, "route_note": decision.get("note") or "", "meta": meta, "claimed": True},
             name="gw-turn",
             daemon=True,
         ).start()
@@ -1660,7 +1682,7 @@ class GatewayService(FeaturesMixin, JobsMixin):
                     d = self._reassign(p, ref, cfg, reply_to)
                 if d:
                     self.store.tag_message(msg.message_id, p.path, p.name)
-                    self._run_chat_turn(d["text"], msg, cfg, "", d["cwd"], project=d["project"], route_note=d["note"])
+                    self._launch_turn(d, msg, cfg, d["text"])
 
             threading.Thread(target=_go, name="gw-reassign", daemon=True).start()
             return
@@ -1849,6 +1871,9 @@ class GatewayService(FeaturesMixin, JobsMixin):
                 "started_at": _now_str(),
                 "status": "running",
             }
+            project = slot.project
+        if self._claim_begin(self.registry.find_by_path(key), key, self._group_msg(), f"{project} 后台任务有结果后继续", force=True):
+            self._claim_end(key)
 
     def _handle_live_background(self, key: str, tasks: list[str]) -> None:
         with self._live_lock:
@@ -2005,6 +2030,7 @@ class GatewayService(FeaturesMixin, JobsMixin):
             self._inflight_keep(key, keep if remaining else 0)
             if remaining == 0:
                 self._dequeue_next(key)
+            self._claim_settle(key)
 
     def _record_live_turn(self, key: str, res: ExecutionResult, model: str, project: str) -> None:
         if res.tokens or res.cost_usd is not None:
@@ -2033,7 +2059,7 @@ class GatewayService(FeaturesMixin, JobsMixin):
             text = f"[以下消息由【{project}】会话转来，只处理属于本项目的部分]\n{text}"
         meta: dict[str, Any] = {}
         for e in live:
-            meta.update(e.get("meta") or {})
+            meta.update({**(e.get("meta") or {}), "refs": [*(meta.get("refs") or []), *((e.get("meta") or {}).get("refs") or [])]})
             e["meta"] = {}  # 需求闭环跟着消息走，由新会话负责回复
         decision = {**self._dispatch_decision(target, text, f"【{project}】会话退回"), "meta": {**meta, "bounced": True}}
         self.store.append_history("bounced", project=target.name, reason=f"{project} 会话退回", preview=text[:60])
@@ -2111,6 +2137,7 @@ class GatewayService(FeaturesMixin, JobsMixin):
             hb.set()
         if self._queues.get(key):
             self._dequeue_next(key)
+        self._claim_settle(key)
         if had_flight and code not in (0, None):
             detail = f"：{stderr_tail[:240]}" if stderr_tail else ""
             label = f"【{project}】" if project else ""
@@ -2136,7 +2163,22 @@ class GatewayService(FeaturesMixin, JobsMixin):
         self.store.append_history("slot_evicted", cwd=victim)
         return True
 
-    def _run_chat_turn(
+    @staticmethod
+    def _turn_cwd(cwd: str, cfg: dict[str, Any]) -> str:
+        return cwd or cfg.get("default_cwd") or os.getcwd()
+
+    def _run_chat_turn(self, text: str, msg: GatewayMessage, cfg: dict[str, Any], forced_sid: str = "", forced_cwd: str = "",
+                       project: Project | None = None, *, claimed: bool = False, **kw: Any) -> None:
+        """claimed：调用方已经占过位。没占过的（控制台指定了会话）只登记、不让出。"""
+        cwd = self._turn_cwd(forced_cwd, cfg)
+        if not claimed and not self._claim_begin(project, cwd, msg, text, cfg=cfg, force=True):
+            return
+        try:
+            self._chat_turn(text, msg, cfg, forced_sid, forced_cwd, project, **kw)
+        finally:
+            self._claim_end(cwd)
+
+    def _chat_turn(
         self,
         text: str,
         msg: GatewayMessage,
@@ -2148,7 +2190,7 @@ class GatewayService(FeaturesMixin, JobsMixin):
         meta: dict[str, Any] | None = None,
     ) -> None:
         reply_to = msg.message_id if cfg.get("sender_mode") == "dws_user" else ""
-        cwd = forced_cwd or cfg.get("default_cwd") or os.getcwd()
+        cwd = self._turn_cwd(forced_cwd, cfg)
         meta = dict(meta or {})
         if meta.get("source") and "[这是来自钉钉群的需求" not in text:
             text = text + CLOSE_LOOP_HINT.format(src=f"来源消息 {meta['source']}")
@@ -2480,7 +2522,7 @@ class GatewayService(FeaturesMixin, JobsMixin):
         )
         threading.Thread(
             target=self._exec_task_worker,
-            args=(tid, build_task_prompt(prompt, cwd), reply_to, cfg),
+            args=(tid, build_task_prompt(prompt, cwd), reply_to, cfg, msg),
             daemon=True,
         ).start()
         return tid
@@ -2517,11 +2559,23 @@ class GatewayService(FeaturesMixin, JobsMixin):
         )
         threading.Thread(
             target=self._exec_task_worker,
-            args=(tid, text, reply_to, cfg),
+            args=(tid, text, reply_to, cfg, msg),
             daemon=True,
         ).start()
 
-    def _exec_task_worker(self, tid: str, prompt: str, reply_to: str, cfg: dict[str, Any]) -> None:
+    def _exec_task_worker(self, tid: str, prompt: str, reply_to: str, cfg: dict[str, Any], msg: GatewayMessage | None = None) -> None:
+        """斜杠命令开的后台任务固定归网关：只登记，不让出。"""
+        task = self.store.get_task(tid) or {}
+        cwd = self._turn_cwd(str(task.get("cwd") or ""), cfg)
+        if not self._claim_begin(self.registry.find_by_path(cwd), cwd, msg or self._group_msg(), str(task.get("prompt") or prompt), cfg=cfg, force=True):
+            return
+        try:
+            self._exec_task(tid, prompt, reply_to, cfg)
+            self._claim_result[cwd] = str((self.store.get_task(tid) or {}).get("status") or "failed")
+        finally:
+            self._claim_end(cwd)
+
+    def _exec_task(self, tid: str, prompt: str, reply_to: str, cfg: dict[str, Any]) -> None:
         with self._task_sem:
             task = self.store.get_task(tid)
             if not task:

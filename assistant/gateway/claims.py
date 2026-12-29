@@ -1,0 +1,347 @@
+"""一件事只由一方做：网关和监控会话（triage.py）共用同一份任务登记 triage_tasks.json。
+
+- 监控会话派出的任务：status open / queued / closed。
+- 网关自己在做的：同样的行，多 owner="gateway"、iid（网关实例）、cwd；做完、失败、被停都关掉。
+- 网关让给监控会话的消息：status handoff，watch 输出后变成 handed；迟迟没人领就由网关收回。
+
+「看有没有人在做」和「占位」必须在同一把文件锁里完成。网关崩溃时来不及关占位，所以占位有没有效不看进程号，
+看实例锁：锁由进程一直拿着，不管怎么退出系统都会放开。监控会话在不在听也是同样的判断，再加一个心跳防卡死。
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import threading
+import time
+from collections import Counter
+from contextlib import contextmanager
+from datetime import datetime
+from typing import Any, Callable, Iterator
+
+from . import compat
+
+LIVE = ("open", "queued")
+GATEWAY = "gateway"
+LOCK_WAIT_SEC = 10
+STUCK_SEC = 300  # 监听进程还在但这么久没转一圈：当它不在听
+GAP_SEC = 90  # 监听会定时重挂，刚断开的这一会儿仍算在听；真断了，没领走的消息会被网关收回
+HANDOFF_SEC = 120  # 转交后这么久没被领走、监听又不在：网关收回自己做
+KEEP_SEC = 7 * 86400
+
+PROGRESS_RE = re.compile(r"^\s*(?:@\S+\s+)?(?:\[[^\]\n]{1,20}\]\s*)?📌\s*\*{0,2}(?!\s*(?:已固定|当前固定|当前未固定))\S")
+APPROVAL_ID_RE = re.compile(r"(?<![0-9a-z-])ap-[0-9a-f]{6}(?![0-9a-z])", re.I)
+
+
+def is_progress(text: str) -> bool:
+    """监控会话用 progress.py 推到网关群的进度（📌 **标题**），不是网关自己的回复。"""
+    return bool(PROGRESS_RE.match(text or ""))
+
+
+def _now() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+class Tasks:
+    def __init__(self, path: str):
+        self.path = path
+        self.dir = os.path.dirname(os.path.abspath(path))
+        self._watch: Any = None
+
+    # ---------- 读写 ----------
+    def all(self) -> list[dict[str, Any]]:
+        rows = compat.read_json(self.path, [])
+        return rows if isinstance(rows, list) else []
+
+    def open(self, project: str = "") -> list[dict[str, Any]]:
+        return [x for x in self.all() if self._live(x) and (not project or x.get("project") == project)]
+
+    def _live(self, x: dict[str, Any]) -> bool:
+        return x.get("status") in LIVE and (x.get("owner") != GATEWAY or self.instance_alive(x.get("iid") or ""))
+
+    @contextmanager
+    def locked(self) -> Iterator[list[dict[str, Any]]]:
+        """拿着文件锁读改写，正常结束才落盘。不能嵌套。"""
+        os.makedirs(self.dir, exist_ok=True)
+        end = time.monotonic() + LOCK_WAIT_SEC
+        while (lock := compat.try_lock(self.path + ".lock")) is None:
+            if time.monotonic() > end:
+                raise TimeoutError("任务登记一直被占用，稍后再试")
+            time.sleep(0.02)
+        try:
+            rows = self.all()
+            before = json.dumps(rows, ensure_ascii=False)
+            for x in rows:
+                if x.get("status") in LIVE and not self._live(x):
+                    x.update(status="closed", closed=_now(), result="crashed")
+            yield rows
+            rows[:] = [x for x in rows if not x.get("ts") or x.get("status") in LIVE or time.time() - x["ts"] < KEEP_SEC]
+            if json.dumps(rows, ensure_ascii=False) != before:
+                tmp = self.path + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(rows, f, ensure_ascii=False, indent=1)
+                os.replace(tmp, self.path)
+        finally:
+            lock.close()
+
+    # ---------- 监控会话登记任务 ----------
+    def add(self, refs: list[str], project: str, session: str = "", title: str = "") -> dict[str, Any]:
+        """登记任务。同一项目同时只做一个（共用编辑器和目录）：已有在做的就排队，轮到时用同一个 ref 再登记一次。
+        同一个会话再登记别的来源 = 并进它正在做的任务。网关已经在做的来源返回 taken，不登记。"""
+        with self.locked() as rows:
+            live = [x for x in rows if x.get("status") in LIVE]
+            theirs = next((x for x in live if x.get("owner") == GATEWAY and set(refs) & set(x["refs"])), None)
+            if theirs:
+                return {**theirs, "status": "taken"}
+            ours = [x for x in live if x.get("owner") != GATEWAY]
+            row = next((x for x in ours if set(refs) & set(x["refs"])), None) or next((x for x in ours if session and x.get("session") == session), None)
+            if row is None:
+                row = {"refs": [], "project": project, "session": "", "title": title, "status": "queued", "at": _now()}
+                rows.append(row)
+            row["refs"] = list(dict.fromkeys(row["refs"] + refs))
+            row["done"] = [x for x in row.get("done", []) if x not in refs]  # 做完的又登记一次 = 返工
+            if row["status"] == "queued" and not any(x["status"] == "open" and x["project"] == row["project"] for x in live):
+                row["status"] = "open"
+            if row["status"] == "open" and session:
+                row["session"] = session
+            return row
+
+    def close(self, ref: str) -> list[dict[str, Any]]:
+        """一个任务常并了好几张单：关一个来源只算它做完，全部做完才关任务；给会话 ID 则整条关掉。返回真正关掉的任务。
+        网关的占位只有网关自己能关。"""
+        with self.locked() as rows:
+            hit = [x for x in rows if x.get("status") in LIVE and x.get("owner") != GATEWAY and (ref in x["refs"] or ref == x.get("session"))]
+            for x in hit:
+                x["done"] = list(dict.fromkeys(x.get("done", []) + ([ref] if ref in x["refs"] else x["refs"])))
+            hit = [x for x in hit if not set(x["refs"]) - set(x["done"])]
+            for x in hit:
+                x.update(status="closed", closed=_now())
+            return hit
+
+    # ---------- 监控会话在不在听 ----------
+    def beat(self) -> None:
+        """watch 每转一圈调一次。"""
+        if self._watch is None:
+            self._watch = compat.try_lock(os.path.join(self.dir, "triage_watch.lock"))
+        compat.atomic_write_json(os.path.join(self.dir, "triage_watch.json"), {"at": time.time(), "pid": os.getpid()})
+
+    def listening(self) -> bool:
+        st = compat.read_json(os.path.join(self.dir, "triage_watch.json"), {})
+        age = time.time() - float((st or {}).get("at") or 0)
+        return age < GAP_SEC or (age < STUCK_SEC and self._held(os.path.join(self.dir, "triage_watch.lock")))
+
+    @staticmethod
+    def _held(path: str) -> bool:
+        if not os.path.exists(path):
+            return False
+        f = compat.try_lock(path)
+        if f is None:
+            return True
+        f.close()
+        return False
+
+    def collect(self, emit: Callable[[str, dict[str, Any], dict[str, Any] | None], None]) -> None:
+        """watch 领走转交过来的消息；网关做完、而监控会话有同项目任务在排队时也说一声。输出成功才算领走。"""
+        with self.locked() as rows:
+            for x in rows:
+                if x.get("status") == "handoff":
+                    emit("handoff", x, None)
+                    x["status"] = "handed"
+                elif x.get("owner") == GATEWAY and x.get("status") == "closed" and not x.get("told"):
+                    same = [y for y in rows if y.get("project") == x["project"] and y.get("status") in LIVE]
+                    if x["project"] and same and all(y["status"] == "queued" for y in same):
+                        emit("done", x, same[0])
+                    x["told"] = True
+
+    def records(self, mid: str) -> list[dict[str, Any]]:
+        """网关对这条消息的处理结论（在做、做完了、转交了），新的在前；一条说了几个项目就有几行。"""
+        return [x for x in reversed(self.all()) if mid in x.get("refs", []) and (x.get("owner") == GATEWAY or x.get("status") in ("handoff", "handed"))]
+
+    # ---------- 网关占位 ----------
+    def _instance_path(self, iid: str) -> str:
+        return os.path.join(self.dir, "claims", f"{iid}.lock")
+
+    def join(self) -> tuple[str, Any]:
+        """登记一个网关实例，返回 (实例号, 要一直拿着的锁)。"""
+        iid = secrets.token_hex(4)
+        os.makedirs(os.path.join(self.dir, "claims"), exist_ok=True)
+        return iid, compat.try_lock(self._instance_path(iid))
+
+    def instance_alive(self, iid: str) -> bool:
+        path = self._instance_path(iid)
+        if self._held(path):
+            return True
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return False
+
+    def gateway_alive(self) -> bool:
+        """有没有会登记占位的网关在运行（旧版网关不登记）。"""
+        try:
+            names = os.listdir(os.path.join(self.dir, "claims"))
+        except OSError:
+            return False
+        return any(self.instance_alive(n[:-5]) for n in names if n.endswith(".lock"))
+
+    def claim(self, iid: str, project: str, cwd: str, refs: list[str], text: str, *, force: bool = False, **extra: Any) -> str:
+        """网关要开工前调用，判断和占位在同一把锁里。返回：
+        mine 占到了；monitor 转给监控会话；again 已经转过；other 另一个网关实例在做这条。
+        force：用户在控制台指定了会话、或后台任务自动继续，不让出，只登记。"""
+        with self.locked() as rows:
+            live = [x for x in rows if x.get("status") in LIVE]
+            if any(x.get("owner") == GATEWAY and x.get("iid") != iid and refs and refs[0] in x["refs"] for x in live):
+                return "other"
+            row = next((x for x in live if x.get("owner") == GATEWAY and x.get("iid") == iid and x.get("cwd") == cwd), None)
+            if row is None and not force and project and self.listening() and any(x.get("owner") != GATEWAY and x.get("project") == project for x in live):
+                return self._handoff(rows, project, cwd, refs, text, extra)
+            if row is None:
+                row = {"refs": [], "project": project, "session": "", "title": " ".join(text.split())[:80], "status": "open", "at": _now(),
+                       "ts": time.time(), "owner": GATEWAY, "iid": iid, "cwd": cwd}
+                rows.append(row)
+            row["refs"] = list(dict.fromkeys(row["refs"] + refs))
+            return "mine"
+
+    def release(self, iid: str, cwd: str, result: str) -> None:
+        with self.locked() as rows:
+            for x in rows:
+                if x.get("status") in LIVE and x.get("owner") == GATEWAY and x.get("iid") == iid and x.get("cwd") == cwd:
+                    x.update(status="closed", closed=_now(), result=result)
+
+    @staticmethod
+    def _handoff(rows: list[dict[str, Any]], project: str, cwd: str, refs: list[str], text: str, extra: dict[str, Any]) -> str:
+        if any(x.get("status") in ("handoff", "handed") and refs and refs[0] in x["refs"] and x.get("project") == project for x in rows):
+            return "again"
+        rows.append({"refs": refs, "project": project, "session": "", "title": " ".join(text.split())[:80], "status": "handoff", "at": _now(),
+                     "ts": time.time(), "cwd": cwd, "text": text[:6000], **extra})
+        return "monitor"
+
+    def handoff(self, project: str, refs: list[str], text: str, **extra: Any) -> str:
+        """不看项目忙不忙，直接归监控会话（引用它推的进度来回复）。它不在听时返回空串。"""
+        with self.locked() as rows:
+            return self._handoff(rows, project, "", refs, text, extra) if self.listening() else ""
+
+    def take_back(self) -> list[dict[str, Any]]:
+        """转交后没人领、监控会话也不在听了：收回来由网关做。"""
+        late = lambda x: x.get("status") == "handoff" and time.time() - (x.get("ts") or 0) > HANDOFF_SEC  # noqa: E731
+        if not any(late(x) for x in self.all()) or self.listening():
+            return []
+        out = []
+        with self.locked() as rows:
+            for x in rows:
+                if late(x):
+                    x.update(status="closed", closed=_now(), result="taken_back")
+                    out.append(dict(x))
+        return out
+
+
+class ClaimsMixin:
+    """网关这一侧。占位跟着「这个目录还有没有活」走：正在启动、会话在途、有排队，三样都没有就关掉。"""
+
+    def _claims_init(self) -> None:
+        # 只有放在助手数据目录下的 gateway/ 才和 triage.py 共用；单独运行时自己记自己的
+        home = os.path.dirname(self.data_dir) if os.path.basename(self.data_dir) == "gateway" else self.data_dir
+        self.tasks = Tasks(os.path.join(home, "triage_tasks.json"))
+        self._claim_lock = threading.RLock()  # 先拿它再拿 _live_lock，不能反过来
+        self._claimed: set[str] = set()
+        self._starting: Counter[str] = Counter()
+        self._claim_result: dict[str, str] = {}
+        self._iid, self._iid_lock = "", None
+
+    def _claims_join(self) -> None:
+        with self._claim_lock:
+            if self._iid_lock is None:
+                self._iid, self._iid_lock = self.tasks.join()
+
+    def _claim_begin(self, project: Any, cwd: str, msg: Any, text: str, *, refs: list[str] | None = None,
+                     meta: dict[str, Any] | None = None, cfg: dict[str, Any] | None = None, force: bool = False) -> bool:
+        """占到返回 True，之后必须配一次 _claim_end。让给别人返回 False。登记出问题时照常做：宁可登记缺一条，不能没人接。"""
+        refs = refs if refs is not None else self._claim_refs(msg)
+        name = project.name if project else ""
+        with self._claim_lock:
+            try:
+                self._claims_join()
+                got = self.tasks.claim(self._iid, name, cwd, refs, text, force=force, meta=meta or {}, quote=(msg.quoted_text or "")[:1500])
+            except Exception as ex:
+                self.store.append_history("claim_error", error=str(ex)[:200])
+                got = "mine"
+            if got == "mine":
+                self._claimed.add(cwd)
+                self._starting[cwd] += 1
+                return True
+        self.store.append_history("claim_yield", project=name, to=got, preview=text[:60])
+        if got == "monitor":
+            self.push("已转给正在做的会话", f"↪️ 【{name}】已有任务在做，已转给正在做的会话，不另开。", reply_to=self._reply_to_of(msg, cfg or self.get_config()))
+        return False
+
+    @staticmethod
+    def _claim_refs(msg: Any, *more: Any) -> list[str]:
+        ids = [str(x) for x in (msg.message_id, *more) if x]
+        return list(dict.fromkeys(x for x in ids if not x.startswith("sys-")))
+
+    def _claim_end(self, cwd: str) -> None:
+        with self._claim_lock:
+            self._starting[cwd] = max(0, self._starting[cwd] - 1)
+            self._claim_settle(cwd)
+
+    def _claim_settle(self, cwd: str) -> None:
+        with self._claim_lock:
+            if cwd not in self._claimed or self._starting[cwd] or self._queues.get(cwd):
+                return
+            with self._live_lock:
+                slot = self._slots.get(cwd)
+                if slot is not None and slot.in_flight > 0:
+                    return
+            try:
+                self.tasks.release(self._iid, cwd, self._claim_result.get(cwd) or "failed")
+            except Exception as ex:  # 留在 _claimed 里，后台循环会再试
+                self.store.append_history("claim_error", error=str(ex)[:200])
+                return
+            self._claimed.discard(cwd)
+            self._claim_result.pop(cwd, None)
+
+    def _claims_tick(self) -> None:
+        for cwd in list(self._claimed):
+            self._claim_settle(cwd)
+        for x in self.tasks.take_back():
+            self._take_back(x)
+
+    def _take_back(self, x: dict[str, Any]) -> None:
+        cfg, msg = self.get_config(), self._group_msg((x.get("refs") or [""])[0])
+        msg.quoted_text = x.get("quote") or ""
+        self.push("改由网关处理", f"↩️ 监控会话没在监听，这条改由网关处理：\n> {x.get('title')}")
+        if not x.get("cwd") and cfg.get("smart_routing", True) and self.registry.projects():
+            self._enqueue_route(("msg", x["text"], msg, cfg, None))
+            return
+        self._launch_turn({"cwd": x.get("cwd") or "", "project": self.registry.find_by_path(x["cwd"]) if x.get("cwd") else None,
+                           "note": "监控会话没接，网关收回", "text": x["text"], "meta": {**(x.get("meta") or {}), "refs": x.get("refs") or []}}, msg, cfg, x["text"])
+
+    def _claims_shutdown(self) -> None:
+        """网关停下：没做完的下次启动会续接并重新占位，这期间不占着。"""
+        with self._claim_lock:
+            for cwd in list(self._claimed):
+                try:
+                    self.tasks.release(self._iid, cwd, "stopped")
+                except Exception as ex:
+                    self.store.append_history("claim_error", error=str(ex)[:200])
+            self._claimed.clear()
+            if self._iid_lock is not None:
+                self._iid_lock.close()
+                self.tasks.instance_alive(self._iid)  # 顺手删掉锁文件
+                self._iid, self._iid_lock = "", None
+
+    def _handle_progress_quote(self, text: str, msg: Any, cfg: dict[str, Any]) -> bool:
+        """引用监控会话推的进度来回复：归监控会话。它不在听就照常分诊。"""
+        if not is_progress(msg.quoted_text) or APPROVAL_ID_RE.search(text or ""):
+            return False
+        hits = {h[0].name for h in self.assigner.rule_hits(text)} or {h[0].name for h in self.assigner.rule_hits(msg.quoted_text)}
+        try:
+            got = self.tasks.handoff(hits.pop() if len(hits) == 1 else "", self._claim_refs(msg), text, quote=msg.quoted_text[:1500])
+        except Exception as ex:
+            self.store.append_history("claim_error", error=str(ex)[:200])
+            return False
+        if got == "monitor":
+            self.push("已转给监控会话", "↪️ 这条在回复进度，已转给监控会话。", reply_to=self._reply_to_of(msg, cfg))
+        return bool(got)

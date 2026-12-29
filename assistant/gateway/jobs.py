@@ -116,6 +116,7 @@ class JobsMixin:
     def _record_job(self, turn: dict[str, Any] | None, cwd: str, project: str, status: str, *, result: str = "", error: str = "",
                     cost_usd: float | None = None, tokens: int = 0) -> None:
         """一轮处理结束：连同过程和结果存进历史。App 退出时不记，重启后会自动续接。"""
+        self._claim_result[cwd] = status
         if not turn or self._stopping:
             return
         try:

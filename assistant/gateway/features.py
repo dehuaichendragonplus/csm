@@ -176,7 +176,7 @@ class FeaturesMixin:
             self.store.append_history("resume_error", error=str(ex)[:200])
 
     def _features_loop(self) -> None:
-        last_sched = 0.0
+        last_sched = last_claim = 0.0
         while not self._stop_event.is_set():
             try:
                 self._scan_approvals()
@@ -186,6 +186,12 @@ class FeaturesMixin:
                 self._scan_decisions()
             except Exception as ex:
                 self.store.append_history("decision_error", error=str(ex)[:200])
+            if time.time() - last_claim >= 5:
+                last_claim = time.time()
+                try:
+                    self._claims_tick()
+                except Exception as ex:
+                    self.store.append_history("claim_error", error=str(ex)[:200])
             if time.time() - last_sched >= 20:
                 last_sched = time.time()
                 try:
@@ -411,7 +417,7 @@ class FeaturesMixin:
             meta = {}
             for m in e.get("metas") or []:
                 if isinstance(m, dict):
-                    meta.update({k: v for k, v in m.items() if v})
+                    meta.update({k: v if k != "refs" else [*(meta.get("refs") or []), *v] for k, v in m.items() if v})
             decision = {"cwd": cwd, "project": p, "note": "重启后自动续接", "text": text, "meta": meta}
             self._launch_turn(decision, self._group_msg(str(e.get("reply_to") or "")), cfg, text)
             resumed.append(p.name if p else os.path.basename(cwd))
