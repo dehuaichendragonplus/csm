@@ -193,17 +193,17 @@ class Tasks:
             compat.atomic_write_json(path, ids[-2000:])
             return True
 
-    def ack(self, mid: str, react: Callable[[], tuple[bool, str]], *, retry_after: float = 2) -> str:
-        """在消息上贴表情，网关、需求研判、watch 共用，一条只贴一次。返回失败原因，成功或已贴过为空串。"""
+    def ack(self, mid: str, react: Callable[[], tuple[bool, str]], *, retry_after: float = 2, attempts: int = 2) -> str:
+        """在消息上贴表情，网关、需求研判、watch 共用，一条只贴一次。每次重试的间隔是上次的 3 倍。返回失败原因，成功或已贴过为空串。"""
         try:
             if not self._acks(lambda ids: mid not in ids and not ids.append(mid)):
                 return ""
         except (OSError, TimeoutError):
             pass  # 记不下来也照常贴，最多重复一次
         err = ""
-        for attempt in range(2):
+        for attempt in range(attempts):
             if attempt:
-                time.sleep(retry_after)
+                time.sleep(retry_after * 3 ** (attempt - 1))
             try:
                 ok, err = react()
             except Exception as ex:

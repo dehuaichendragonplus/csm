@@ -427,6 +427,14 @@ class WatchTest(Base):
         self.assertEqual(self.tasks.ack("m", bad), "")  # 贴上了就不再贴
         self.assertEqual(len(n), 2)
 
+    def test_ack_waits_out_a_network_drop(self):
+        """断线一分钟左右也能贴上：隔 2、6、18、54 秒各试一次"""
+        n, waits = [], []
+        react = lambda: n.append(1) or (len(n) == 5, "网络波动")  # noqa: E731
+        with mock.patch("gateway.claims.time.sleep", waits.append):
+            self.assertEqual(self.tasks.ack("m", react, attempts=5), "")
+        self.assertEqual(waits, [2, 6, 18, 54])
+
     def test_gateway_down_waits_then_monitor(self):
         """开着但没在跑：多半在重启，先等；一直没回来才归监控会话"""
         self.hear("a", "x11 引导再改下")

@@ -846,7 +846,7 @@ def watch(t: Triage, cursor: str, interval: float = 5.0, *, host: Host | None = 
 
     def ack(mid: str) -> None:
         def go() -> None:
-            err = tasks.ack(mid, lambda: react(mid))
+            err = tasks.ack(mid, lambda: react(mid), attempts=5)  # 代理断线常要几十秒才恢复
             if err:
                 _append(os.path.join(t.dir, "triage_log.jsonl"), {"at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "msg": mid, "action": "ack_failed", "reason": err[:200]})
         if react:
