@@ -3,7 +3,7 @@
 - prepare(items)：用 `dws chat +messages-mget`（只读）拿每条来源消息的 senderId（即 openDingTalkId），
   排除自己，得到要 @ 的人。
 - draft(...)：调用本机 `claude -p`（不给工具）根据需求、AI 研判和仓库近期提交起草一段回复。
-- send(...)：`dws chat +messages-reply` 引用主消息发送，群聊带 --at-open-dingtalk-ids，单聊走 --open-dingtalk-id；
+- send(...)：`dws chat +messages-reply` 引用主消息发送，群聊带 --at-open-dingtalk-ids，单聊靠原消息定位会话；
   带 --wait-delivery 和幂等键。回执状态不明时不重发，需要人工去群里核对。
 发送记录存在 state.json 的 replies 字段：{主消息 id: {at, content, status, to, msg_id}}。
 """
@@ -23,6 +23,8 @@ def _dws(args, timeout=60):
         js = json.loads(p.stdout or "{}")
     except ValueError:
         js = {"error": {"message": (p.stderr or p.stdout or "dws 无输出").strip()[-500:]}}
+    if p.returncode and not js:  # 只在 stderr 里说了原因；丢掉的话失败只剩一个 {}，没法判断该不该重发
+        js = {"error": {"message": (p.stderr or "").strip()[-500:] or f"dws 退出码 {p.returncode}，没有输出"}}
     return p.returncode, js
 
 
@@ -114,10 +116,8 @@ def send(target_mid, content, at, direct, dry_run=False):
     body = content.strip()
     args = ["chat", "+messages-reply", "--message-id", target_mid, "--wait-delivery",
             "--idempotency-key", idem_key(target_mid, body), "--yes"]
-    if direct:
-        if at:
-            args += ["--open-dingtalk-id", at[0]["id"]]
-    elif at:
+    # 单聊不带 --open-dingtalk-id:它不能和 --wait-delivery 一起用，会被参数校验拒掉;原消息已经能定位到会话
+    if at and not direct:
         prefix = " ".join(f"<@{a['id']}>" for a in at if f"<@{a['id']}>" not in body)
         body = (prefix + " " + body).strip() if prefix else body
         args += ["--at-open-dingtalk-ids", ",".join(a["id"] for a in at)]
