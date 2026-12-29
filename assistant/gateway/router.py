@@ -56,6 +56,11 @@ SWITCH_RE = re.compile(r"^\s*(?:切换|切到|切去|进入|打开|去)(?:到|�
 REASSIGN_RE = re.compile(
     r"^\s*(?:改派|转派|转给|转到|派给|交给|改到|这(?:个|条)?(?:是|应该是|属于))\s*(?:到|给)?\s*(?P<name>[^，,。]{2,30}?)\s*(?:的|项目|那边)?\s*[。.!！]?\s*$"
 )
+# 「上面的截图是 FindTM2 的任务」「刚才那条是 x11 的」：指着前面的消息说归属
+REASSIGN_REF_RE = re.compile(
+    r"^\s*(?:(?:上面|上边|上一条|刚才|刚刚|前面|这|那)(?:的|这|那|个|条|张|些|几|两)*(?:截图|图片|图|消息|任务|需求|单子)?\s*都?(?:应该是|是|属于)\s*)+"
+    r"(?P<name>[^，,。是]{2,30}?)\s*(?:的|项目|那边)+(?:截图|任务|需求|问题|消息|单子)?\s*[。.!！]?\s*$"
+)
 CHOICE_RE = re.compile(r"^\s*(?P<n>[0-9])\s*[号个]?\s*$")
 
 # 识别像 /compact、/init、/review、/plugin:skill 这类 Claude CLI 命令（排除 /Volumes/Work/... 等路径）
@@ -111,7 +116,7 @@ def match_switch(text: str) -> str:
 
 
 def match_reassign(text: str) -> str:
-    m = REASSIGN_RE.match(text or "")
+    m = REASSIGN_REF_RE.match(text or "") or REASSIGN_RE.match(text or "")
     return m.group("name") if m else ""
 
 

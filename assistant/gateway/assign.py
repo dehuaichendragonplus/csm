@@ -418,16 +418,17 @@ def _parse_json_obj(raw: str) -> dict[str, Any] | None:
     return obj if isinstance(obj, dict) else None
 
 
-def make_cli_ai_call(executor: Any, *, model: str = "haiku", cwd: str = "", timeout_sec: int = 60, on_usage=None, on_error=None,
+def make_cli_ai_call(executor: Any, *, model: str = "haiku", cwd: str = "", timeout_sec: int = 90, attempt_sec: int = 30, on_usage=None, on_error=None,
                      retry_delays: tuple[float, ...] = (3, 8, 15)) -> Callable[[str], str]:
     """用网关现有 ClaudeExecutor 以无工具模式调用小模型做路由判定。
 
-    CLI 自动升级时会有几十秒找不到命令，所以失败要等一会儿重试；原因通过 on_error(错误, 是否已放弃) 上报。"""
+    CLI 自动升级时会有几十秒找不到命令，所以失败要等一会儿重试；正常几秒就有结果，偶尔会整个卡死，
+    所以单次只等 attempt_sec，别让一次卡死耗光总时限 timeout_sec。原因通过 on_error(错误, 是否已放弃) 上报。"""
 
     def _call(prompt: str, images: list[str] | None = None) -> str:
         deadline = time.monotonic() + timeout_sec
         for delay in (*retry_delays, None):
-            res = _once(prompt, images)
+            res = _once(prompt, images, max(10, int(min(attempt_sec, deadline - time.monotonic()))))
             if getattr(res, "ok", False):
                 return res.text
             final = delay is None or time.monotonic() + delay > deadline
@@ -441,14 +442,14 @@ def make_cli_ai_call(executor: Any, *, model: str = "haiku", cwd: str = "", time
             time.sleep(delay)
         return ""
 
-    def _once(prompt: str, images: list[str] | None = None) -> Any:
+    def _once(prompt: str, images: list[str] | None, limit: int) -> Any:
         res = executor.run(
             prompt,
             cwd=cwd,
             model=model,
             effort="",
             tool_mode="none",
-            timeout_sec=timeout_sec,
+            timeout_sec=limit,
             task_id=f"route-{int(time.time() * 1000)}",
             **({"images": images} if images else {}),
         )

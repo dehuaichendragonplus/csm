@@ -536,6 +536,8 @@ class GatewayService(FeaturesMixin):
             quoted_text=q_text,
         )
         tgt = (target_cwd or "").strip()
+        if tgt and not local_paths and self._reassign_from_scope(body, tgt, msg, cfg):
+            return {"ok": True, "message": rec, "synced": synced, "sync_error": sync_error}
         if tgt and not router.parse_command(prompt_text):
             if tgt == "__general__":
                 self.store.add_route_recent("", "", prompt_text)
@@ -1118,7 +1120,9 @@ class GatewayService(FeaturesMixin):
             if not held or held["id"] != hid:
                 return
             self._held_media = None
-            decision = self._route_media_only(held["text"], held["cfg"], held["hold"], held["msg_ids"])
+            decision = self._route_media_only(held["text"], held["msg"], held["cfg"], held["hold"], held["msg_ids"])
+            if decision is None:
+                return
             decision["extra_msg_ids"] = held["msg_ids"][:-1]
             self._absorb_pending(decision)
         self._launch_turn(decision, held["msg"], held["cfg"], held["text"])
@@ -1151,8 +1155,11 @@ class GatewayService(FeaturesMixin):
             return self._assign(text, cfg, msg_ids, retry=False)
         return a
 
-    def _route_media_only(self, text: str, cfg: dict[str, Any], hold: float, msg_ids: list[str] | None = None) -> dict[str, Any]:
-        """只有图片、没等到文字：先看图里是哪个项目，看不出来再跟随最近聊的项目，绝不丢弃。"""
+    def _route_media_only(
+        self, text: str, msg: GatewayMessage, cfg: dict[str, Any], hold: float, msg_ids: list[str] | None = None
+    ) -> dict[str, Any] | None:
+        """只有图片、没等到文字：先看图里是哪个项目，看不出来再跟随最近聊的项目，都没有就问，绝不丢弃。返回 None 表示已发问。"""
+        a: Assignment | None = None
         if gw_media.split_local_images(text)[1] and not self.store.get_pinned():
             a = self._assign(text, cfg, msg_ids)
             if a.project is not None and a.confidence >= 0.7:
@@ -1160,6 +1167,21 @@ class GatewayService(FeaturesMixin):
         p, age = self._sticky(cfg)
         if age is None or age > hold + float(cfg.get("route_sticky_sec") or 600):
             p = None
+        if p is None and a is not None and not a.general:
+            # AI 没认出来（或当时不可用）：塞给通用助手等于瞎派，列出最近聊过的项目来问
+            options: list[Project] = []
+            recent = [self.registry.find_by_path(str(r["cwd"])) for r in reversed(self.store.route_recent()) if r.get("cwd")]
+            for c in [a.project, *a.candidates, *recent]:
+                if c is not None and all(c.path != o.path for o in options):
+                    options.append(c)
+            reply_to = msg.message_id if cfg.get("sender_mode") == "dws_user" else ""
+            pending = self._live_pending()
+            if pending:
+                self._merge_into_pending(pending, text, msg, options[:4], reply_to)
+                return None
+            if options:
+                self._ask_route(text, options[:4], a, msg, reply_to, msg_ids)
+                return None
         return self._dispatch_decision(p, text, "跟随上一条消息（仅图片/文件）" if p else "")
 
     def _dispatch_decision(self, project: Project | None, text: str, note: str) -> dict[str, Any]:
@@ -1249,7 +1271,7 @@ class GatewayService(FeaturesMixin):
             # 刚聊过某个项目也不直接塞过去：截图很可能属于接下来要说的另一件事
             hold = float(cfg.get("route_media_hold_sec") or 0)
             if hold <= 0:
-                return self._route_media_only(text, cfg, 0.0, [msg.message_id])
+                return self._route_media_only(text, msg, cfg, 0.0, [msg.message_id])
             hid = _new_tag()
             self._held_media = {"id": hid, "hold": hold, "text": text, "msg_ids": [msg.message_id], "msg": msg, "cfg": cfg}
             t = threading.Timer(hold, lambda: self._enqueue_route(("flush_media", hid)))
@@ -1347,7 +1369,7 @@ class GatewayService(FeaturesMixin):
             reply_to=reply_to,
         )
 
-    def _ask_route(self, text: str, options: list[Project], a: Assignment, msg: GatewayMessage, reply_to: str) -> None:
+    def _ask_route(self, text: str, options: list[Project], a: Assignment, msg: GatewayMessage, reply_to: str, msg_ids: list[str] | None = None) -> None:
         self.store.bump_route_stat("asked")
         tag = _new_tag()
         nums = ["1️⃣", "2️⃣", "3️⃣", "4️⃣"]
@@ -1366,7 +1388,7 @@ class GatewayService(FeaturesMixin):
                 "names": [p.name for p in options],
                 "ts": time.time(),
                 "msg_id": msg.message_id,
-                "msg_ids": [msg.message_id],
+                "msg_ids": list(msg_ids or [msg.message_id]),
                 "ai_guess": a.label,
             }
         )
@@ -1409,13 +1431,34 @@ class GatewayService(FeaturesMixin):
             return
         self.store.add_route_example(text, project)
 
+    def _reassign_from_scope(self, text: str, scope: str, msg: GatewayMessage, cfg: dict[str, Any]) -> bool:
+        """在控制台某个会话窗口里说「上面的截图是 X 的任务」：把这个窗口最近一条消息改派给 X，而不是继续在错的会话里做。"""
+        name = router.match_reassign(text)
+        target = self._resolve_project(name) if name else None
+        scope_cwd = "" if scope == "__general__" else scope
+        if target is None or target.path == scope_cwd:
+            return False
+        last = next((r for r in reversed(self.store.route_recent()) if str(r.get("cwd") or "") == scope_cwd), None)
+        if not last or not last.get("text") or time.time() - float(last.get("ts") or 0) >= 1800:
+            return False
+
+        def _go() -> None:
+            with self._route_lock:
+                d = self._reassign(target, {"prompt": last["text"], "cwd": scope_cwd}, cfg, "")
+            if d:
+                self._launch_turn(d, msg, cfg, text)
+
+        threading.Thread(target=_go, name="gw-reassign", daemon=True).start()
+        return True
+
     def _reassign(self, target: Project, ref: dict[str, Any] | None, cfg: dict[str, Any], reply_to: str) -> dict[str, Any] | None:
         """把派错的消息改派到 target：优先取被引用回复对应的原始消息，其次取最近一次路由的消息。"""
         original = ""
         wrong_cwd = ""
+        general_cwd = str(cfg.get("default_cwd") or os.getcwd())  # 派给通用助手的消息记的是空目录，实际跑在默认目录
         if ref and ref.get("prompt"):
             original = str(ref.get("prompt") or "")
-            wrong_cwd = str(ref.get("cwd") or "")
+            wrong_cwd = str(ref.get("cwd") or "") or general_cwd
         else:
             pending = self.store.get_route_pending()
             if pending:
@@ -1425,7 +1468,7 @@ class GatewayService(FeaturesMixin):
                 recent = self.store.route_recent()
                 if recent and time.time() - float(recent[-1].get("ts") or 0) < 1800:
                     original = str(recent[-1].get("text") or "")
-                    wrong_cwd = str(recent[-1].get("cwd") or "")
+                    wrong_cwd = str(recent[-1].get("cwd") or "") or general_cwd
         if not original:
             self.push("无法改派", "没找到要改派的消息：请**引用**那条回复再说「改派 项目名」。", reply_to=reply_to)
             return None
@@ -1437,7 +1480,7 @@ class GatewayService(FeaturesMixin):
             if busy:
                 self._close_slot(wrong_cwd)
                 wp = self.registry.find_by_path(wrong_cwd)
-                stopped = f"（已停止 **{wp.name if wp else wrong_cwd}** 上正在进行的处理）"
+                stopped = f"（已停止 **{wp.name if wp else ('通用助手' if wrong_cwd == general_cwd else wrong_cwd)}** 上正在进行的处理）"
         self._learn_route(original, target.name)
         self.store.bump_route_stat("reassigned")
         self.push("已改派", f"↪️ 已改派到 **{target.name}**{stopped}，并记住了这次纠正。", reply_to=reply_to)

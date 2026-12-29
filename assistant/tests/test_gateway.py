@@ -811,6 +811,35 @@ sys.stdin.readline()
         self.assertEqual(make_cli_ai_call(ex, retry_delays=(0,), on_error=lambda e, final: errs.append((e, final)))("p"), "{}")
         self.assertEqual(errs, [("未检测到本机 claude CLI", False)])
 
+    def test_route_call_timeout_leaves_room_for_retry(self):
+        """单次调用整个卡死时，不能耗光总时限：要留出时间重试。"""
+        from gateway.assign import make_cli_ai_call
+
+        limits, errs = [], []
+
+        class Ex:
+            def run(self, _p, **kw):
+                limits.append(kw["timeout_sec"])
+                if len(limits) == 1:
+                    return ExecutionResult(ok=False, text="", status="error", error="执行超时")
+                return ExecutionResult(ok=True, text="{}")
+
+        self.assertEqual(make_cli_ai_call(Ex(), retry_delays=(0,), on_error=lambda e, final: errs.append(final))("p"), "{}")
+        self.assertEqual(errs, [False])
+        self.assertLessEqual(limits[0], 30)
+
+    def test_match_reassign_refers_to_previous_message(self):
+        for text, name in (
+            ("上面的截图是这个是MergeX11的任务", "MergeX11"),
+            ("上面的截图是 FindTM2 的任务", "FindTM2"),
+            ("刚才那条是 x11 的", "x11"),
+            ("这张图是 cooking3 的问题", "cooking3"),
+            ("改派 cooking3", "cooking3"),
+        ):
+            self.assertEqual(router.match_reassign(text).strip(), name, text)
+        for text in ("上面的截图是什么意思", "上面的截图是 FindTM2 的任务，顺便把包也打了", "刚才那条做完了吗", "FindTM2 的包出了吗"):
+            self.assertEqual(router.match_reassign(text), "", text)
+
 
 # ======================= 智能项目分配 =======================
 from gateway.assign import ProjectAssigner  # noqa: E402
@@ -971,6 +1000,34 @@ class ProjectRegistryAndAssignerTests(unittest.TestCase):
             self.assertIsNone(multi.project)
             self.assertEqual({p.name for p in multi.candidates}, {"MergeX11", "MergeCooking3"})
 
+    def test_route_model_setting_takes_effect_without_restart(self):
+        from gateway import executor as gw_exec
+
+        self.assertEqual(cfg_mod.normalize_config({})["route_model"], "haiku")
+        self.assertEqual(cfg_mod.normalize_config({"route_model": "  "})["route_model"], "haiku")
+        with tempfile.TemporaryDirectory() as tmp:
+            ex = gw_exec.ClaudeExecutor()
+            used = []
+
+            def fake_run(prompt, **kw):
+                used.append(kw["model"])
+                return ExecutionResult(ok=True, text="{}", tokens={"input": 1, "output": 1, "total": 2}, cost_usd=0.01)
+
+            ex.run = fake_run
+            svc = GatewayService(
+                os.path.join(tmp, "gw"), inbound=FakeInbound([]), outbound=FakeOutbound(), executor=ex,
+                owner_loader=lambda _b: {"user_id": "owner_1", "user_name": "主人"},
+            )
+            svc.assigner.ai_call("p")
+            pub = svc.update_config({"route_model": "fable"})
+            svc.assigner.ai_call("p")
+            self.assertEqual(used, ["haiku", "fable"])
+            self.assertEqual(pub["route_model"], "fable")
+            self.assertEqual(svc.get_config()["default_model"], "sonnet")  # 不影响处理任务的模型
+            svc.update_config({"default_model": "opus"})
+            self.assertEqual(svc.get_config()["route_model"], "fable")  # 切主模型也不动分诊模型
+            self.assertIn("fable", svc.store.usage_summary()["by_model"])
+
     def test_ai_routing_and_general(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             src, _paths = _make_projects(tmp)
@@ -999,34 +1056,6 @@ class SmartRoutingAccuracyTests(unittest.TestCase):
     def _assigner(self, tmp, answer):
         src, paths = _make_projects(tmp)
         calls = []
-
-    def test_route_model_setting_takes_effect_without_restart(self):
-        from gateway import executor as gw_exec
-
-        self.assertEqual(cfg_mod.normalize_config({})["route_model"], "haiku")
-        self.assertEqual(cfg_mod.normalize_config({"route_model": "  "})["route_model"], "haiku")
-        with tempfile.TemporaryDirectory() as tmp:
-            ex = gw_exec.ClaudeExecutor()
-            used = []
-
-            def fake_run(prompt, **kw):
-                used.append(kw["model"])
-                return ExecutionResult(ok=True, text="{}", tokens={"input": 1, "output": 1, "total": 2}, cost_usd=0.01)
-
-            ex.run = fake_run
-            svc = GatewayService(
-                os.path.join(tmp, "gw"), inbound=FakeInbound([]), outbound=FakeOutbound(), executor=ex,
-                owner_loader=lambda _b: {"user_id": "owner_1", "user_name": "主人"},
-            )
-            svc.assigner.ai_call("p")
-            pub = svc.update_config({"route_model": "fable"})
-            svc.assigner.ai_call("p")
-            self.assertEqual(used, ["haiku", "fable"])
-            self.assertEqual(pub["route_model"], "fable")
-            self.assertEqual(svc.get_config()["default_model"], "sonnet")  # 不影响处理任务的模型
-            svc.update_config({"default_model": "opus"})
-            self.assertEqual(svc.get_config()["route_model"], "fable")  # 切主模型也不动分诊模型
-            self.assertIn("fable", svc.store.usage_summary()["by_model"])
 
         def ai(prompt, images=None):
             calls.append((prompt, images))
@@ -1633,6 +1662,44 @@ class SmartRoutingServiceTests(unittest.TestCase):
             self.assertFalse(ex.by_cwd(paths["MergeCooking3"])[0].stopped)
             svc.handle_message(self._msg("m6", "/projects"), "/projects")
             self.assertTrue(any("项目看板" in o["markdown"] for o in ob.sent))
+
+    def test_image_with_failed_ai_asks_instead_of_general(self):
+        """只发了图片、AI 判断又失败：列出最近的项目来问，不塞给通用助手。"""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            svc, ex, ob, paths = self._svc(tmp, ai=lambda _p, *_a: "", cfg={"route_media_hold_sec": 0})
+            img = os.path.join(tmp, "shot.png")
+            with open(img, "wb") as f:
+                f.write(b"png")
+            for name in ("MergeX11", "FoodFlow1"):
+                svc.store.add_route_recent(name, paths[name], "昨天的事")
+            for r in svc.store._state["route_recent"]:
+                r["ts"] -= 50000
+            text = f"[图片]\n\n[已下载图片到本地，可用 Read 工具直接查看]\n- {img}"
+            svc.handle_message(self._msg("m1", text), text)
+            self.assertTrue(self._wait(lambda: len(ob.sent) == 1))
+            self.assertIn("FoodFlow1", ob.sent[0]["markdown"])
+            self.assertEqual(ex.sessions, [])
+            svc.handle_message(self._msg("m2", "1"), "1")
+            self.assertTrue(self._wait(lambda: len(ex.by_cwd(paths["FoodFlow1"])) == 1))
+            self.assertIn(img, ex.by_cwd(paths["FoodFlow1"])[0].sent[0])
+
+    def test_console_correction_in_general_window_moves_message(self):
+        """在「通用助手」窗口里说「上面的截图是 x11 的任务」：停掉通用助手，原消息（含图片路径）转给 x11。"""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            svc, ex, ob, paths = self._svc(tmp)
+            img = os.path.join(tmp, "很长的目录名" * 12, "shot.png")
+            text = f"[图片消息](mediaId={'x' * 90})\n\n[已下载图片到本地，可用 Read 工具直接查看]\n- {img}"
+            svc.send_from_ui(text, sync_to_group=False, target_cwd="__general__")
+            self.assertTrue(self._wait(lambda: len(ex.by_cwd(tmp)) == 1 and ex.by_cwd(tmp)[0].sent))
+            svc.store.add_route_recent("FoodFlow1", paths["FoodFlow1"], "别的窗口的消息")  # 不能误改派到它
+            svc.send_from_ui("上面的截图是这个是 x11 的任务", sync_to_group=False, target_cwd="__general__")
+            self.assertTrue(self._wait(lambda: len(ex.by_cwd(paths["MergeX11"])) == 1))
+            self.assertTrue(ex.by_cwd(tmp)[0].stopped)
+            self.assertTrue(self._wait(lambda: ex.by_cwd(paths["MergeX11"])[0].sent))
+            self.assertIn(img, ex.by_cwd(paths["MergeX11"])[0].sent[0])
+            # 在 x11 自己的窗口里说「这个是 x11 的问题」不算纠正，照常发给它
+            svc.send_from_ui("这个是 x11 的问题", sync_to_group=False, target_cwd=paths["MergeX11"])
+            self.assertTrue(self._wait(lambda: len(ex.by_cwd(paths["MergeX11"])[0].sent) == 2))
 
     def test_console_scope_overview_and_targeted_send(self):
         """控制台会话栏：消息按项目归属可筛选、总览列出各会话、指定会话发送跳过智能分配。"""

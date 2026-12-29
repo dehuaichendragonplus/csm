@@ -301,7 +301,7 @@ class GatewayStore:
     def add_route_recent(self, project: str, cwd: str, text: str) -> None:
         with self._lock:
             lst = list(self._state.get("route_recent") or [])
-            lst.append({"ts": time.time(), "project": project, "cwd": cwd, "text": (text or "")[:200]})
+            lst.append({"ts": time.time(), "project": project, "cwd": cwd, "text": (text or "")[:6000]})  # 改派时要拿它当原消息重发，截短会丢图片路径
             self._state["route_recent"] = lst[-30:]
             self._save_unlocked()
 
