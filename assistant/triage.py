@@ -77,6 +77,8 @@ TOPIC_SEC = 20 * 60  # 群里点过名的项目，之后这么久内没点名的
 PIC_SEC = 5 * 60  # 先发截图再说「这个项目」，隔这么久以内才算说的是图里那个
 # 「同步 PA2」「换成 PA2 里那个」「和 PA2 一致」：拿别的项目作参照，说的还是本群的项目
 REF_RE = re.compile(r"(?:同步|参考|参照|对齐|仿照|照着|换成)\s*[A-Za-z]\w{1,20}\b(?!\s*的?\s*(?:项目|包|群))|[和跟与]\s*[A-Za-z]\w{1,20}\s*(?=不?一样|不?一致|相同|相似|对不上)", re.A)
+# 分支名里的项目名多半指改动来源（RoomMatch2 就有 feat/asmr2-shop-wheel），不代表在聊那个项目
+BRANCH_RE = re.compile(r"(?<![\w/])(?:feat|feature|fix|hotfix|bugfix|chore|refactor)/[\w./-]+", re.A)
 THIS_RE = re.compile(r"(这个?|该)(老|新)?(项目|游戏|产品)")
 GATEWAY_WAIT_SEC = 120  # 网关分诊要几秒到几十秒，单发的图片还会先等 45 秒文字；这么久没登记就不等了
 MEDIA = (("图片", re.compile(r"\[(?:图片|图片消息)[^\]]*\]")), ("语音", re.compile(r"\[(?:语音|语音消息)[^\]]*\]")), ("文件", re.compile(r"\[(?:文件|视频)[^\]]*\]")))
@@ -332,7 +334,7 @@ class Triage:
         now, found = _ts(e), {}
         for x in evs:
             if x.get("conversation_id") == e.get("conversation_id") and x.get("message_id") != e.get("message_id") and 0 <= now - _ts(x) <= TOPIC_SEC:
-                found.update({h[0].path: h[0] for h in self.assigner.rule_hits(self._drop_refs(self._said(x, e), e.get("chat") or ""))})
+                found.update({h[0].path: h[0] for h in self.assigner.rule_hits(self._drop_refs(BRANCH_RE.sub("某分支", self._said(x, e)), e.get("chat") or ""))})
         return next(iter(found.values())) if len(found) == 1 else None
 
     def route(self, e: dict[str, Any], evs: list[dict[str, Any]] | None = None, *, hint: bool = True) -> dict[str, Any]:
@@ -340,6 +342,7 @@ class Triage:
         vs = self.verdicts()
         v = vs.get(e.get("message_id") or "") or {}
         body, quoted, quote = split_quote(e.get("content") or "")
+        body, quote = (BRANCH_RE.sub("某分支", x) for x in (body, quote))
         if e.get("kind") != "all-direct":
             body, quote = (self._drop_refs(x, e.get("chat") or "") for x in (body, quote))
         img = _load(os.path.join(self.dir, "img_desc.json"), {}).get(e.get("message_id") or "", "")

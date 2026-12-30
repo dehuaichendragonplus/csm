@@ -264,6 +264,12 @@ class ReferenceTest(Base):
         self.assertEqual(t.route(ev("同步 RoomMatch2 的项目库", chat="FindTM2研发"), [])["project"], "RoomMatch2")
         self.assertEqual(t.route(ev("同步 RoomMatch2 配置", chat="核心群"), [])["project"], "RoomMatch2")
 
+    def test_branch_name_is_not_project(self):
+        """分支名里带的项目名不算点名；正文另外点了项目的照旧"""
+        t = self.make()
+        self.assertNotEqual(t.route(ev("都在分支 feat/roommatch2-shop 上，明早合进 main", chat="FindTM2研发"), [])["project"], "RoomMatch2")
+        self.assertEqual(t.route(ev("RoomMatch2 把 feat/findtm2-shop 合一下", chat="核心群"), [])["project"], "RoomMatch2")
+
 
 class FakeHost:
     def __init__(self, prev=None, status="delivered", lost=False):
