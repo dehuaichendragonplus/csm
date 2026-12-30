@@ -12,8 +12,8 @@
   python3 assistant/triage.py watch                       # 持续输出找我的新消息（每行一个 JSON）
   python3 assistant/triage.py eval -n 40                  # 用历史消息和需求研判的项目对比
   python3 assistant/triage.py pending                     # 助手浮窗上还剩哪些待办
-  python3 assistant/triage.py task add --ref <消息ID或单号> --project P --title 标题 [--session <会话ID>] [--place <独立副本路径>|readonly]
-                                                        # 同一个目录排队，独立副本和只读任务可同时做：返回 open 才开工，queued 就等，taken 是网关已经在做
+  python3 assistant/triage.py task add --ref <消息ID或单号> --project P --title 标题 [--session <会话ID>] [--readonly]
+                                                        # 同项目的修改排队，只读的（--readonly）可同时做：返回 open 才开工，queued 就等，taken 是网关已经在做
   python3 assistant/triage.py task list | task close --ref <消息ID或单号>   # 会给出下一个该做的，或该关的编辑器
   python3 assistant/triage.py unity --project P [--quit]  # 查 / 关这个项目的 Unity 编辑器
   python3 assistant/triage.py reply --msg <消息ID> --text 正文            # 只预览：列出之后的新消息，给出 seen
@@ -51,7 +51,7 @@ from dashboard.platform_compat import default_data_dir  # noqa: E402
 from gateway import decision  # noqa: E402
 from gateway import router  # noqa: E402
 from gateway.assign import Assignment, ProjectAssigner, make_cli_ai_call  # noqa: E402
-from gateway.claims import APPROVAL_ID_RE, GATEWAY, Tasks, is_progress, same_place  # noqa: E402
+from gateway.claims import APPROVAL_ID_RE, GATEWAY, READONLY, Tasks, is_progress, conflicts  # noqa: E402
 from gateway import config as gateway_config  # noqa: E402
 from gateway.executor import ClaudeExecutor  # noqa: E402
 from gateway.features import APPROVE_RE, DENY_RE  # noqa: E402
@@ -1009,7 +1009,7 @@ def main() -> int:
     k.add_argument("--project", default="")
     k.add_argument("--session", default="")
     k.add_argument("--title", default="")
-    k.add_argument("--place", default="", help="独立副本的路径；只查不改写 readonly；不写就是项目主目录，同一个目录要排队")
+    k.add_argument("--readonly", action="store_true", help="只查不改，不用排队")
     dc = sub.add_parser("decide", help="要用户拍板时推到网关群并 @ 用户，带选项按钮；答复由 watch 输出")
     dc.add_argument("op", choices=["ask", "list", "wait", "close"])
     dc.add_argument("--title", default="", help="要定的那一件事，一句话")
@@ -1064,13 +1064,13 @@ def main() -> int:
             p = t.registry.find_by_name(a.project)
             if p is None:
                 ap.error("--project 要写已登记的项目名")
-            row = ts.add(a.ref, p.name, a.session, a.title, a.place)
+            row = ts.add(a.ref, p.name, a.session, a.title, READONLY if a.readonly else "")
             if row["status"] == "taken":
                 say({**row, "msg": "网关正在做这条，不用再派；只跟进度"})
                 return 0
-            ahead = [x["title"] + ("（网关在做）" if x.get("owner") == GATEWAY else "") for x in ts.open(p.name) if x["status"] == "open" and x["refs"] != row["refs"] and same_place(x, row)]
+            ahead = [x["title"] + ("（网关在做）" if x.get("owner") == GATEWAY else "") for x in ts.open(p.name) if x["status"] == "open" and x["refs"] != row["refs"] and conflicts(x, row)]
             learned = learn_from_task(t, a.ref, p.name)
-            say({**row, "path": p.path, "unity": unity_editors(p.path), "learned": learned, **({"msg": f"同一个目录还有任务在做，先排队（能分开改就用独立副本，加 --place）：{'、'.join(ahead)}"} if row["status"] == "queued" else {})})
+            say({**row, "path": p.path, "unity": unity_editors(p.path), "learned": learned, **({"msg": f"同项目还有修改任务在做，先排队（只查不改的加 --readonly）：{'、'.join(ahead)}"} if row["status"] == "queued" else {})})
         else:
             closed = [x for r in a.ref for x in ts.close(r)]
             nxt = {}

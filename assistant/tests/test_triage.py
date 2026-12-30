@@ -529,26 +529,18 @@ class TasksTest(unittest.TestCase):
         self.assertEqual(len(self.t.close("m2")), 1)
         self.assertEqual([x["project"] for x in self.t.open()], ["B"])
 
-    def test_parallel_only_across_places(self):
-        """同一个目录一次只有一个人改；独立副本和只读任务不用排队。"""
+    def test_only_readonly_runs_in_parallel(self):
+        """同项目的修改排队，免得抢 Unity；只查不改的不用排。"""
         self.t.add(["m1"], "A", "s1", "甲")
-        self.assertEqual(self.t.add(["m2"], "A", "s2", "乙", "/w/A_wt/x")["status"], "open")
-        self.assertEqual(self.t.add(["m3"], "A", "s3", "丙", "/w/A_wt/x/")["status"], "queued")  # 同一个副本仍排队
         self.assertEqual(self.t.add(["r1"], "A", "s4", "查一", READONLY)["status"], "open")
         self.assertEqual(self.t.add(["r2"], "A", "s5", "查二", READONLY)["status"], "open")
-        self.assertEqual(self.t.add(["m4"], "A", "s6", "丁")["status"], "queued")
-        self.assertEqual({x["refs"][0] for x in self.t.ready("A")}, set())
-        self.t.close("m2")
-        self.assertEqual([x["refs"][0] for x in self.t.ready("A")], ["m3"])
+        self.assertEqual(self.t.add(["m2"], "A", "s2", "乙")["status"], "queued")
+        self.assertEqual(self.t.add(["m3"], "A", "s3", "丙")["status"], "queued")
+        self.assertEqual(self.t.ready("A"), [])
         self.t.close("m1")
-        self.assertEqual([x["refs"][0] for x in self.t.ready("A")], ["m3", "m4"])
-        self.assertEqual(self.t.add(["m3"], "A", "s3")["status"], "open")  # 再登记时不用重写目录
-        self.assertEqual(self.t.add(["m4"], "A", "s6")["status"], "open")
-
-    def test_queued_task_can_move_to_its_own_copy(self):
-        self.t.add(["m1"], "A", "s1", "甲")
-        self.assertEqual(self.t.add(["m2"], "A", "", "乙")["status"], "queued")
-        self.assertEqual(self.t.add(["m2"], "A", "s2", "", "/w/A_wt/y")["status"], "open")
+        self.assertEqual([x["refs"][0] for x in self.t.ready("A")], ["m2"])  # 还有查询在跑也轮得到
+        self.assertEqual(self.t.add(["m2"], "A", "s2")["status"], "open")
+        self.assertEqual(self.t.add(["m3"], "A", "s3")["status"], "queued")
 
 
 class UnityTest(unittest.TestCase):
