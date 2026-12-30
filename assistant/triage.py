@@ -2,7 +2,7 @@
 """钉钉问题处理工具：找出发给我的消息 → 判断属于哪个项目 → 登记处理会话 → 回复 → 更新助手显示。
 
 配合 dingtalk-watch skill 使用：机械、容易出错的步骤在这里，核实和要不要回复由会话判断。
-只有 reply --seen 和 decide ask 会发消息，watch 在网关关着时会给我在网关群里的话贴「OK」，done 会改助手里的已处理状态，unity --quit 会关编辑器，其余命令只读（watch、task 只写自己的文件）。项目判定直接复用网关的 ProjectAssigner
+只有 reply --seen、send 和 decide ask 会发消息，watch 在网关关着时会给我在网关群里的话贴「OK」，done 会改助手里的已处理状态，unity --quit 会关编辑器，其余命令只读（watch、task 只写自己的文件）。项目判定直接复用网关的 ProjectAssigner
 （规则初筛 → AI 终审），这里补的是钉钉群特有的线索：群名、引用、同会话上文、图片识别结果，
 再和「需求研判」（ai_reqs.json）的结论互相印证，两边对不上时交给人定，不硬派。
 
@@ -72,6 +72,7 @@ JIRA_DONE = ("已解决", "已关闭", "完成", "待验收", "QA")
 QUOTE_RE = re.compile(r"\n?\[引用\]\s*([^:：\s]+)\s*[:：]\s*", re.S)
 NOISE_RE = re.compile(r"\(mediaId=[^)]*\)|\bfileId:\s*\S+|注意：如需下载[^\n]*")
 CONTEXT_SEC = 2 * 3600
+SENT_LOG = "triage_sent.jsonl"  # send 命令发过的新消息，监听据此分清是工具代发还是我亲手说的
 CONTEXT_MAX = 10
 TOPIC_SEC = 20 * 60  # 群里点过名的项目，之后这么久内没点名的话算接着它说
 PIC_SEC = 5 * 60  # 先发截图再说「这个项目」，隔这么久以内才算说的是图里那个
@@ -95,6 +96,11 @@ def _load(path: str, default: Any) -> Any:
             return json.load(f)
     except (OSError, ValueError):
         return default
+
+
+def _bare(x: str) -> str:
+    """去掉 @ 人和标点空白，只留字：钉钉回传的正文会改写 @ 和 Markdown。"""
+    return re.sub(r"[\W_]+", "", re.sub(r"<@[^>]*>|^\s*(?:@\S+\s*)+", "", x or ""))
 
 
 def _ts(e: dict[str, Any]) -> float:
@@ -228,7 +234,13 @@ class Triage:
         """我亲手发的群消息。工具代发的都是「@对方」开头并引用对方，不算。"""
         body = split_quote(e.get("content") or "")[0]
         return bool(self.me) and e.get("sender") == self.me and e.get("kind") != "all-direct" and bool(body) and not (
-            body.startswith("@") and bool(e.get("quoted_sender")) and e.get("quoted_sender") not in self.names)
+            body.startswith("@") and bool(e.get("quoted_sender")) and e.get("quoted_sender") not in self.names) and not self.sent_by_tool(e)
+
+    def sent_by_tool(self, e: dict[str, Any]) -> bool:
+        """send 命令发出去的新消息。发之前就登记了正文，回执超时也认得出来。"""
+        body = _bare(split_quote(e.get("content") or "")[0])
+        return any(x.get("chat_id") == e.get("conversation_id") and -60 <= _ts(e) - x.get("at", 0) <= 3600 and x.get("text") and body.startswith(x["text"])
+                   for x in _lines(os.path.join(self.dir, SENT_LOG))[-200:])
 
     def answering(self, e: dict[str, Any], evs: list[dict[str, Any]]) -> dict[str, Any] | None:
         """对方是在答我之前 @ 他的哪条消息；不是则返回 None。很多人回话既不 @ 也不引用。"""
@@ -595,6 +607,29 @@ def reply(t: Triage, host: Host, mid: str, text: str, *, seen: str = "", partial
     if r.get("lost"):  # 请求发出去后断了，不知道送没送到
         return {"ok": False, "status": "unknown", "msg": "发送途中和助手断开，先去群里核对有没有送达，不要重发", **base}
     return {"ok": bool(r.get("ok")) and r.get("status") == "delivered", "status": r.get("status") or "failed", "msg": r.get("msg") or "", **base}
+
+
+def send(t: Triage, chat_id: str, title: str, text: str, key: str, at: list[str], run: Callable[..., Any] = subprocess.run) -> dict[str, Any]:
+    """在群里或单聊发一条新消息（不引用）。先登记再发，监听就不会把它当成我亲手说的推回来。"""
+    text = re.sub(r"\$\s?(\d[\d,]*(?:\.\d+)?)\s*", r"\1 美元", text.strip()).replace("$", "＄")
+    bad = SECRET_RE.search(text)
+    if not text or bad:
+        return {"ok": False, "msg": f"正文里有不该发出去的内容：{bad.group(0)}" if bad else "正文是空的"}
+    miss = [x for x in at if f"<@{x}>" not in text]
+    if miss:
+        return {"ok": False, "msg": f"正文里要写 <@ID> 才会真的 @ 到人，缺：{miss}"}
+    _append(os.path.join(t.dir, SENT_LOG), {"at": time.time(), "chat_id": chat_id, "text": _bare(text)[:40], "key": key})
+    cmd = ["dws", "chat", "+messages-send", "--as", "user", "--chat-id", chat_id, "--title", title, "--markdown", text,
+           "--wait-delivery", "--idempotency-key", key, "--yes", "--format", "json"] + (["--at-open-dingtalk-ids", ",".join(at)] if at else [])
+    unknown = {"ok": False, "status": "unknown", "msg": "回执不明，先去会话里核对有没有送达，不要重发"}
+    try:
+        ps = run(cmd, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return unknown
+    out = (ps.stdout or "") + (ps.stderr or "")
+    if re.search(r'"deliveryStatus":\s*"delivered"', out):
+        return {"ok": True, "status": "delivered"}
+    return unknown if "delivery_unknown" in out else {"ok": False, "status": "failed", "msg": out[-400:]}
 
 
 # ---------- 自我学习：从实际派发结果里学、看趋势、到点提醒复盘 ----------
@@ -1032,6 +1067,12 @@ def main() -> int:
     rp.add_argument("--seen", default="", help="预览时给出的最新消息 ID")
     rp.add_argument("--partial", action="store_true", help="只是说明进度，不标记已处理")
     rp.add_argument("--update", action="store_true", help="已经回复过，这次是补充新进展")
+    sd = sub.add_parser("send", help="发一条新消息（不引用）；监听不会把它推回来")
+    sd.add_argument("--chat-id", required=True)
+    sd.add_argument("--title", required=True)
+    sd.add_argument("--text", required=True, help="正文 Markdown，写 - 从标准输入读")
+    sd.add_argument("--key", required=True, help="幂等键，同一条消息用同一个")
+    sd.add_argument("--at", action="append", default=[], help="要 @ 的人的 openDingTalkId，正文里也要写 <@ID>")
     co = sub.add_parser("correct", help="分错项目时记下正确答案")
     co.add_argument("--msg", required=True)
     co.add_argument("--project", required=True)
@@ -1123,6 +1164,10 @@ def main() -> int:
         r = reply(t, Host(), a.msg, sys.stdin.read() if a.text == "-" else a.text, seen=a.seen, partial=a.partial, update=a.update)
         say(r)
         return 0 if r["ok"] or not a.seen and r.get("seen") else 1
+    if a.cmd == "send":
+        r = send(t, a.chat_id, a.title, sys.stdin.read() if a.text == "-" else a.text, a.key, a.at)
+        print(json.dumps(r, ensure_ascii=False))
+        return 0 if r["ok"] else 1
     if a.cmd == "correct":
         r = t.correct(a.msg, a.project, a.note)
         say(r)

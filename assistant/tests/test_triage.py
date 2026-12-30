@@ -318,6 +318,21 @@ class ReplyTest(Base):
         reply(self.t, h, "q", "还在查", seen="n", partial=True)
         self.assertFalse(h.sent[0]["mark_done"])
 
+    def test_send_is_not_taken_as_my_own_words(self):
+        """工具发的新消息不推回来，同群里我亲手说的照常推"""
+        me, calls = "陈小明", []
+        def run(cmd, **kw):
+            calls.append(cmd)
+            return mock.Mock(stdout='{"error": {"reason": "delivery_unknown"}}', stderr="")
+        r = triage.send(self.t, "c1", "标题", "<@id1> 提交号 **abc123**，先拉最新。", "k1", ["id1"], run)
+        self.assertEqual((r["status"], len(calls)), ("unknown", 1))
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        self.assertFalse(self.t.by_hand(ev("@小王  提交号 abc123，先拉最新。", sender=me, when=now)))
+        self.assertTrue(self.t.by_hand(ev("提交号发我", sender=me, when=now)))
+        self.assertTrue(self.t.by_hand(ev("提交号 abc123，先拉最新。", sender=me, when=now, conv="c2")))
+        self.assertFalse(triage.send(self.t, "c1", "标题", "没写艾特", "k2", ["id1"], run)["ok"])
+        self.assertEqual(len(calls), 1)
+
     def test_replied_or_unknown_not_resent(self):
         h = FakeHost(prev={"status": "delivered"})
         self.assertFalse(reply(self.t, h, "q", "好了", seen="n")["ok"])
