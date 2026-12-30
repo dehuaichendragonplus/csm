@@ -48,6 +48,7 @@ import platform_compat
 import identity
 import discovery
 import repo_policy
+import repostat
 import resrelay
 import jenkins
 import worktime
@@ -868,7 +869,9 @@ def discover_repos():
     for p in CFG.get("projects") or []:
         for raw_r in p.get("repos") or []:
             nr = repo_policy.normalize_repo(raw_r)
-            if nr["path"] and os.path.isdir(nr["path"]) and os.path.exists(os.path.join(nr["path"], ".git")):
+            # 在别的机器上的仓库不经共享盘确认，盘断了也照样能查
+            if nr["path"] and (repostat.host_of(nr["path"], CFG.get("repo_hosts")) or
+                               (os.path.isdir(nr["path"]) and os.path.exists(os.path.join(nr["path"], ".git")))):
                 norm = platform_compat.normalize_path(nr["path"])
                 if norm not in seen:
                     seen.add(norm)
@@ -885,32 +888,6 @@ def discover_repos():
     return out
 
 
-def repo_status(d):
-    r = {"name": os.path.basename(d), "path": d}
-    _, br, _ = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], 20, d)
-    r["branch"] = br.strip()
-    _, st, _ = run(["git", "status", "--porcelain", "--untracked-files=no"], 60, d)
-    r["dirty"] = len([l for l in st.splitlines() if l.strip()])
-    code, ab, _ = run(["git", "rev-list", "--left-right", "--count", "@{u}...HEAD"], 20, d)
-    if code == 0 and ab.split():
-        r["behind"], r["ahead"] = (int(x) for x in ab.split()[:2])
-        r["upstream"] = True
-    else:
-        r["behind"] = r["ahead"] = 0
-        r["upstream"] = False
-    _, lg, _ = run(["git", "log", "-1", "--format=%ct%x1f%an%x1f%s"], 20, d)
-    parts = lg.strip().split("\x1f")
-    if len(parts) == 3:
-        r["last_ts"] = int(parts[0])
-        r["last_time"] = datetime.fromtimestamp(int(parts[0])).strftime("%m-%d %H:%M")
-        r["last_author"], r["last_msg"] = parts[1], parts[2]
-    # 子模块指针是否与工作区不一致（+ 号开头）
-    _, sm, _ = run(["git", "submodule", "status"], 30, d)
-    r["submodule_drift"] = len([l for l in sm.splitlines() if l.startswith("+")])
-    r["project"] = project_of(r["name"])
-    return r
-
-
 def classify_repo_tier(repo):
     if repo.get("ahead", 0) > 0 or repo.get("behind", 0) > 0 or repo.get("submodule_drift", 0) > 0:
         return "p0"
@@ -925,15 +902,19 @@ def repos_loop():
     while True:
         try:
             repos = discover_repos()
+            hosts = CFG.get("repo_hosts")
             if CFG.get("git_fetch") and time.time() - last_fetch > 1800:
                 for d in repos:
+                    if repostat.host_of(d, hosts):
+                        continue     # 不经共享盘拉取，由那台机器自己更新
                     run(["git", "fetch", "--quiet", "--no-tags"], 120, d)
                 last_fetch = time.time()
-            rs = [repo_status(d) for d in repos]
+            rs, errs = repostat.collect(repos, hosts, data.get("repos"))
             for r in rs:
+                r["project"] = project_of(r["name"])
                 r["tier"] = classify_repo_tier(r)
             rs.sort(key=lambda r: (tier_rank[r["tier"]], -r["ahead"], -r["dirty"], -r.get("last_ts", 0)))
-            set_part("repos", rs)
+            set_part("repos", rs, "；".join(errs) or None)
         except Exception as ex:
             set_part("repos", data.get("repos", []), f"{ex!r}")
         time.sleep(120)
