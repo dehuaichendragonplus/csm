@@ -14,6 +14,7 @@ from datetime import datetime  # noqa: E402
 
 import triage  # noqa: E402
 from triage import _append, learn_from_task, review, Tasks, Triage, pending, reply, split_quote, unity_editors  # noqa: E402
+from gateway.claims import READONLY  # noqa: E402
 
 
 def ev(content, mid="m1", chat="核心群", sender="小王", kind="all-group", when="2026-12-29 12:00:00", conv="c1", **kw):
@@ -527,6 +528,27 @@ class TasksTest(unittest.TestCase):
         self.assertEqual((self.t.add(["m2"], "A", "s2")["status"], self.t.open("A")[0]["session"]), ("open", "s2"))
         self.assertEqual(len(self.t.close("m2")), 1)
         self.assertEqual([x["project"] for x in self.t.open()], ["B"])
+
+    def test_parallel_only_across_places(self):
+        """同一个目录一次只有一个人改；独立副本和只读任务不用排队。"""
+        self.t.add(["m1"], "A", "s1", "甲")
+        self.assertEqual(self.t.add(["m2"], "A", "s2", "乙", "/w/A_wt/x")["status"], "open")
+        self.assertEqual(self.t.add(["m3"], "A", "s3", "丙", "/w/A_wt/x/")["status"], "queued")  # 同一个副本仍排队
+        self.assertEqual(self.t.add(["r1"], "A", "s4", "查一", READONLY)["status"], "open")
+        self.assertEqual(self.t.add(["r2"], "A", "s5", "查二", READONLY)["status"], "open")
+        self.assertEqual(self.t.add(["m4"], "A", "s6", "丁")["status"], "queued")
+        self.assertEqual({x["refs"][0] for x in self.t.ready("A")}, set())
+        self.t.close("m2")
+        self.assertEqual([x["refs"][0] for x in self.t.ready("A")], ["m3"])
+        self.t.close("m1")
+        self.assertEqual([x["refs"][0] for x in self.t.ready("A")], ["m3", "m4"])
+        self.assertEqual(self.t.add(["m3"], "A", "s3")["status"], "open")  # 再登记时不用重写目录
+        self.assertEqual(self.t.add(["m4"], "A", "s6")["status"], "open")
+
+    def test_queued_task_can_move_to_its_own_copy(self):
+        self.t.add(["m1"], "A", "s1", "甲")
+        self.assertEqual(self.t.add(["m2"], "A", "", "乙")["status"], "queued")
+        self.assertEqual(self.t.add(["m2"], "A", "s2", "", "/w/A_wt/y")["status"], "open")
 
 
 class UnityTest(unittest.TestCase):

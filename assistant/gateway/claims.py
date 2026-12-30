@@ -43,6 +43,15 @@ def _now() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+READONLY = "readonly"  # 只查不改的任务，和谁都不冲突
+
+
+def same_place(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """两个任务会不会改到同一个目录。没写 place 的算项目主目录。"""
+    pa, pb = a.get("place") or "", b.get("place") or ""
+    return a["project"] == b["project"] and pa == pb != READONLY
+
+
 class Tasks:
     def __init__(self, path: str):
         self.path = path
@@ -91,8 +100,9 @@ class Tasks:
                 os.replace(tmp, self.path)
 
     # ---------- 监控会话登记任务 ----------
-    def add(self, refs: list[str], project: str, session: str = "", title: str = "") -> dict[str, Any]:
-        """登记任务。同一项目同时只做一个（共用编辑器和目录）：已有在做的就排队，轮到时用同一个 ref 再登记一次。
+    def add(self, refs: list[str], project: str, session: str = "", title: str = "", place: str = "") -> dict[str, Any]:
+        """登记任务。同一个目录同时只做一个（共用编辑器和文件）：已有在做的就排队，轮到时用同一个 ref 再登记一次。
+        place：空 = 项目主目录；独立副本写它的路径；只查不改写 READONLY。目录不同就能同时做。
         同一个会话再登记别的来源 = 并进它正在做的任务。网关已经在做的来源返回 taken，不登记。"""
         with self.locked() as rows:
             live = [x for x in rows if x.get("status") in LIVE]
@@ -104,13 +114,24 @@ class Tasks:
             if row is None:
                 row = {"refs": [], "project": project, "session": "", "title": title, "status": "queued", "at": _now()}
                 rows.append(row)
+            if place and row["status"] == "queued":  # 开工后不能换目录
+                row["place"] = place.rstrip("/")
             row["refs"] = list(dict.fromkeys(row["refs"] + refs))
             row["done"] = [x for x in row.get("done", []) if x not in refs]  # 做完的又登记一次 = 返工
-            if row["status"] == "queued" and not any(x["status"] == "open" and x["project"] == row["project"] for x in live):
+            if row["status"] == "queued" and not any(x["status"] == "open" and same_place(x, row) for x in live):
                 row["status"] = "open"
             if row["status"] == "open" and session:
                 row["session"] = session
             return row
+
+    def ready(self, project: str) -> list[dict[str, Any]]:
+        """排着队、所在目录已经空出来的任务；同一个目录只给最早的一个。"""
+        out: list[dict[str, Any]] = []
+        rows = self.open(project)
+        for x in rows:
+            if x["status"] == "queued" and not any(same_place(x, y) for y in out + [y for y in rows if y["status"] == "open"]):
+                out.append(x)
+        return out
 
     def close(self, ref: str) -> list[dict[str, Any]]:
         """一个任务常并了好几张单：关一个来源只算它做完，全部做完才关任务；给会话 ID 则整条关掉。返回真正关掉的任务。
@@ -155,7 +176,7 @@ class Tasks:
                     emit("handoff", x, None)
                     x["status"] = "handed"
                 elif x.get("owner") == GATEWAY and x.get("status") == "closed" and not x.get("told"):
-                    same = [y for y in rows if y.get("project") == x["project"] and y.get("status") in LIVE]
+                    same = [y for y in rows if y.get("project") == x["project"] and y.get("status") in LIVE and not y.get("place")]
                     nxt = same[0] if x["project"] and same and all(y["status"] == "queued" for y in same) else None
                     again = not x["refs"] or any(x["refs"][0] in y["refs"] for y in rows[i + 1:])  # 已经续接上，或被别人接走
                     if x.get("result") in ("shutdown", "crashed") and not again and time.time() - x["ts"] < 6 * 3600:
