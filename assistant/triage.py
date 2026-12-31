@@ -397,6 +397,10 @@ class Triage:
             if p is not None and (a.project is None or a.project.path != p.path):
                 a = Assignment(project=p, confidence=0.8, source="topic", reason=f"群里刚点名在聊 {p.name}", candidates=[a.project] if a.project else [])
                 conf = 0.8  # 只是承接上文，仍要有需求研判印证才直接派
+        if a.project is None and len(chat_named) == 1 and (watch_rules.hints(body) or watch_rules.DO_RE.search(body)):
+            # 「打个最新的debug包」在 BubbleWord3研发 群里说，正文没点名、上文也没有，群名就是答案；仍只是建议，不直接派
+            p = self.registry.find_by_path(next(iter(chat_named)))
+            a, conf = Assignment(project=p, confidence=0.8, source="chat", reason=f"正文没点名，群名是 {p.name}"), 0.8
 
         names = [p.name for p in a.projects] or ([a.project.name] if a.project else [])
         out = {"project": a.label, "path": a.project.path if a.project else "", "projects": names, "confidence": round(conf, 2),

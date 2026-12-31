@@ -38,6 +38,10 @@ class Rules(unittest.TestCase):
         for x in ("启动画面要改两处，中间能不能不闪黑屏？", "帮忙改成以下配置", "体验优化3.0处理完了吗？完了就打个debug包", "资源在上传", "这个按钮点了没反应，怎么回事？", "能不能把图标换成新的？", "活动档期对过了，" * 20 + "这样行吗？"):
             self.assertFalse(w.is_query(x), x)
 
+    def test_build_request_is_recognised(self):
+        for x in ("打个最新的debug包", "出个双端测试包", "打包", "麻烦打一个安卓包"):
+            self.assertTrue(any("Debug 默认只打热更" in h for h in w.hints(x)), x)
+
     def test_only_ack(self):
         for x in ("收到", "好的，正在处理", "@小王 收到，谢谢", "<@id1> 马上", "在看了", "ok"):
             self.assertTrue(w.only_ack(x), x)

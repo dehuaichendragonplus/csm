@@ -196,6 +196,13 @@ class TriageTest(Base):
         t = self.make({"project": "RoomMatch2", "confidence": 0.95, "basis": "explicit", "reason": "群名"})
         self.assertEqual(t.route(e, [])["action"], "ask")
 
+    def test_chat_name_fills_in_a_work_request(self):
+        """2026-12-31 邓豪在 BubbleWord3研发 说「打个最新的debug包」，没认出项目"""
+        t = self.make({"project": "__general__", "confidence": 0.4, "basis": "context", "reason": "没点名"})
+        r = t.route(ev("打个最新的debug包", chat="roommatch核心讨论"), [])
+        self.assertEqual((r["project"], r["source"], r["action"]), ("RoomMatch2", "chat", "ask"))
+        self.assertEqual(t.route(ev("元旦快乐", chat="roommatch核心讨论"), [])["project"], self.make({"project": "__general__", "confidence": 0.4, "basis": "context", "reason": "x"}).route(ev("元旦快乐", chat="日常群"), [])["project"])
+
     def test_follows_the_only_project_named_recently(self):
         t = self.make({"project": "__general__", "confidence": 0.6, "basis": "context", "reason": "没点名"})
         e, near = ev("要提前预定开启买量", chat="roommatch核心讨论"), ev("findtm2 是双端吗", "a", when="2026-12-29 11:50:00")
