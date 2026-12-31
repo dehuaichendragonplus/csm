@@ -1070,10 +1070,12 @@ TODO_SYNC = os.path.expanduser("~/.claude/skills/dingtalk-watch/scripts/todo_syn
 
 SHARE = "/Volumes/Work"
 SHARE_URL_FILE = os.path.expanduser("~/Library/Application Support/CSM/net/share_url")  # 地址只存本机，不进仓库
+SHARE_MOUNT = os.path.join(os.path.dirname(SHARE_URL_FILE), "smb_mount")  # 不弹登录框的挂载工具，源码在同目录
 
 
 def share_disk(run: Callable[..., Any] = subprocess.run, wait: Callable[[float], None] = time.sleep, url_file: str = SHARE_URL_FILE) -> str:
-    """共享盘掉了就直接挂一次。不先试登录：smbutil 会误报「被拒」，2026-12-31 因此多断了 26 分钟。"""
+    """共享盘掉了就直接挂一次。不先试登录：smbutil 会误报「被拒」，2026-12-31 因此多断了 26 分钟。
+    也不用 open smb://：那会弹登录框，人不在电脑前就一直卡着。"""
     def up() -> bool:
         return f" on {SHARE} " in (run(["/sbin/mount"], capture_output=True, text=True, timeout=10).stdout or "")
 
@@ -1082,11 +1084,15 @@ def share_disk(run: Callable[..., Any] = subprocess.run, wait: Callable[[float],
     if not os.path.exists(url_file):
         return "没挂上：本机没配共享盘地址"
     with open(url_file, encoding="utf-8") as f:
-        run(["/usr/bin/open", "-g", f.read().strip()], capture_output=True, text=True, timeout=10)
-    for _ in range(10):
-        wait(2)
+        url = f.read().strip()
+    try:
+        run([SHARE_MOUNT, url], capture_output=True, text=True, timeout=25)
+    except (OSError, subprocess.TimeoutExpired):
+        pass  # 没挂上由下面的检查如实报告
+    for _ in range(3):
         if up():
             return "刚才断着，已直接挂回"
+        wait(1)
     return "没挂上：别只信守护日志里的「拒绝登录」，请用户在访达按 Command+K 连一次，看真正的报错；git 和打包不依赖共享盘，先走 ssh 继续做"
 
 

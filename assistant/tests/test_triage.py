@@ -663,7 +663,8 @@ class ShareDiskTest(unittest.TestCase):
     def test_remount_without_login_probe(self):
         run, calls = self.fake(2)
         self.assertIn("挂回", triage.share_disk(run, lambda s: None, self.url))
-        self.assertEqual([c for c in calls if "open" in c[0]], [["/usr/bin/open", "-g", "smb://u@host/Work"]])
+        self.assertEqual([c for c in calls if "smb_mount" in c[0]], [[triage.SHARE_MOUNT, "smb://u@host/Work"]])
+        self.assertFalse([c for c in calls if c[0].endswith("open")])  # open 会弹登录框，没人点就卡住
         self.assertFalse([c for c in calls if "smbutil" in c[0]])
 
     def test_still_down_says_what_to_do(self):
