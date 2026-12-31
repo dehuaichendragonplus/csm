@@ -210,6 +210,14 @@ def only_ack(text: str) -> bool:
 WORKER_ROOT, WORKER_HOST = "/Volumes/Work/", "算力机"  # 这个盘是算力机的本机硬盘；名字是桌面端里存的 SSH 连接名
 
 
+TOOL_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def real_path(path: str) -> str:
+    """监控工具自己的仓库在总控上用，登记的却是 Work 盘里的旧目录，换成正在用的这份。"""
+    return TOOL_REPO if os.path.basename(path.rstrip("/")) == "SyncManager" else path
+
+
 def where(path: str) -> str:
     """会话开在哪台机器（用户 2026-12-31 定：新任务都开到算力机，不再经共享盘）。"""
     if path.startswith(WORKER_ROOT):
@@ -220,11 +228,13 @@ def where(path: str) -> str:
 
 COMMON = [
     "不要自己发钉钉，不改正式服和商店后台；汇报先说结论，没验证的写明没验证。",
-    "先看 `hostname`：是 dedeMacBook-Pro 就说明你在算力机上，git、搜索、Unity 都在本机直接跑；不是就在总控上，git 一律用 `ssh -n mac-worker 'git -C {path} …'`，大范围搜索也 ssh 过去跑。提交信息用中文、从标准输入传。遇到 index.lock 先查谁占用，不直接删。",
+    "{git}",
     "动手前先读项目自己的 CLAUDE.md：`{path}/CLAUDE.md` 和下一层同名工程目录里的那份，后者不会自动加载。",
     "能从本项目、在线表、兄弟项目查到依据的直接做并写明依据；界面问题照迁移来源项目的同一个界面做；多语言自己改。只有查不到依据的数值和玩法取舍才报我去问。",
     "工作区里别人没提交的改动不动、不还原、不带进提交。",
 ]
+GIT_WORKER = "先看 `hostname`：是 dedeMacBook-Pro 就说明你在算力机上，git、搜索、Unity 都在本机直接跑；不是就在总控上，git 一律用 `ssh -n mac-worker 'git -C {path} …'`，大范围搜索也 ssh 过去跑。提交信息用中文、从标准输入传。遇到 index.lock 先查谁占用，不直接删。"
+GIT_LOCAL = "项目就在总控本机：git 用 `git -C {path} …` 直接跑，不经过算力机。提交信息用中文。遇到 index.lock 先查谁占用，不直接删。"
 BRIEF: dict[str, list[str]] = {
     "query": ["只读：不改文件、不切分支、不提交、不开关 Unity、不改在线表和后台。写清看的是哪个提交。", "交回：结论、证据（文件和行号）、不确定的地方。"],
     "fix": [
@@ -248,6 +258,7 @@ def brief(kind: str, project: str, path: str, title: str, msg: dict[str, Any] | 
     """派活简报的固定部分；目标、完成标准、已查到的事实由派活的人补。"""
     src = f"来源：{msg.get('create_time')} {msg.get('chat')} {msg.get('sender')}（{msg.get('message_id')}）\n原话：{(msg.get('content') or '')[:1500]}\n" if msg else ""
     rules = hints((msg or {}).get("content") or title)
-    lines = [x.format(path=path) for x in COMMON + BRIEF[kind]]
+    git = (GIT_WORKER if path.startswith(WORKER_ROOT) else GIT_LOCAL).format(path=path)
+    lines = [x.format(path=path, git=git) for x in COMMON + BRIEF[kind]]
     return "\n".join([f"【{project}】{title}", src + "目标：<补上>\n完成标准：<补上>\n已查到：<补上，没有就删掉>", "必须遵守："] + [f"{i}. {x}" for i, x in enumerate(lines, 1)]
                      + (["这件事碰到的规则："] + [f"- {x}" for x in rules] if rules else []))

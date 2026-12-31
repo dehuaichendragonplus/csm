@@ -158,7 +158,11 @@ class Wired(Base):
         s = w.where("/Volumes/Work/FoodFlow1")
         for x in ("target=ssh", "host=算力机", "cwd=/Volumes/Work/FoodFlow1", "use_worktree=false"):
             self.assertIn(x, s)
-        self.assertNotIn("ssh", w.where("/Users/me/SyncManager"))  # 总控本机的项目不往算力机开
+        self.assertNotIn("ssh", w.where("/Users/me/Other"))  # 总控本机的项目不往算力机开
+        self.assertEqual(w.real_path("/Volumes/Work/SyncManager"), w.TOOL_REPO)  # 工具自己在总控上改
+        self.assertEqual(w.real_path("/Volumes/Work/FoodFlow1"), "/Volumes/Work/FoodFlow1")
+        self.assertIn("ssh -n mac-worker 'git -C /Volumes/Work/FoodFlow1", w.brief("fix", "FoodFlow1", "/Volumes/Work/FoodFlow1", "t"))
+        self.assertNotIn("mac-worker", w.brief("fix", "X", "/Users/me/X", "t"))
         self.assertIn("/Volumes/Work/FoodFlow1/CLAUDE.md", w.brief("fix", "FoodFlow1", "/Volumes/Work/FoodFlow1", "t"))
 
     def test_round_survives_a_broken_part(self):

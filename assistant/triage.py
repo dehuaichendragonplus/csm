@@ -1332,8 +1332,9 @@ def main() -> int:
         src = next((x for x in t.events(3_000_000) if x["message_id"] == a.msg), None) if a.msg else None
         if a.msg and src is None:
             ap.error("找不到这条消息")
-        print(watch_rules.where(p.path) + "\n")
-        print(watch_rules.brief(a.kind, p.name, p.path, a.title, src))
+        path = watch_rules.real_path(p.path)
+        print(watch_rules.where(path) + "\n")
+        print(watch_rules.brief(a.kind, p.name, path, a.title, src))
         return 0
     if a.cmd == "ok":
         res = thumbs(t, a.msg)
