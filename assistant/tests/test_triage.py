@@ -62,6 +62,8 @@ class TriageTest(Base):
         self.assertTrue(t.by_hand(ev("先别做了", sender=me)))
         self.assertFalse(t.by_hand(ev("@小王  改好了\n[引用] 小王: 好了吗", sender=me, quoted_sender="小王")))
         self.assertFalse(t.by_hand(ev("先别做了")))
+        self.assertFalse(t.by_hand(ev("[文件] logo.png fileId: abc 注意：如需下载使用dws drive download命令下载", sender=me)))
+        self.assertTrue(t.by_hand(ev("[图片消息](mediaId=x)", sender=me)))
 
     def test_jira_notice(self):
         """工作通知里的工单是机器人发的，经办人是我的不能漏"""

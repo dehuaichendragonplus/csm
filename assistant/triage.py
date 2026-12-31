@@ -237,8 +237,10 @@ class Triage:
         return e["message_id"] not in (_load(os.path.join(self.dir, "gateway", "state.json"), {}).get("sent_ids") or [])
 
     def by_hand(self, e: dict[str, Any]) -> bool:
-        """我亲手发的群消息。工具代发的都是「@对方」开头并引用对方，不算。"""
+        """我亲手发的群消息。工具代发的都是「@对方」开头并引用对方，不算；只发一个文件也不算，不是在拍板。"""
         body = split_quote(e.get("content") or "")[0]
+        if body.startswith("[文件]") and "\n" not in body.strip():
+            return False
         return bool(self.me) and e.get("sender") == self.me and e.get("kind") != "all-direct" and bool(body) and not (
             body.startswith("@") and bool(e.get("quoted_sender")) and e.get("quoted_sender") not in self.names) and not self.sent_by_tool(e)
 
