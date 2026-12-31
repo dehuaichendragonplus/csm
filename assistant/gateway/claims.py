@@ -102,7 +102,7 @@ class Tasks:
     def add(self, refs: list[str], project: str, session: str = "", title: str = "", place: str = "") -> dict[str, Any]:
         """登记任务。同一个项目的修改同时只做一个（共用 Unity 编辑器）：已有在做的就排队，轮到时用同一个 ref 再登记一次。
         place：只查不改写 READONLY，不用排队；要改东西的不写。
-        同一个会话再登记别的来源 = 并进它正在做的任务。网关已经在做的来源返回 taken，不登记。"""
+        同一个会话再登记别的来源 = 并进它正在做的任务，排着队的也能这样并过去。网关已经在做的来源返回 taken，不登记。"""
         with self.locked() as rows:
             live = [x for x in rows if x.get("status") in LIVE]
             theirs = next((x for x in live if x.get("owner") == GATEWAY and set(refs) & set(x["refs"])), None)
@@ -110,6 +110,12 @@ class Tasks:
                 return {**theirs, "status": "taken"}
             ours = [x for x in live if x.get("owner") != GATEWAY]
             row = next((x for x in ours if set(refs) & set(x["refs"])), None) or next((x for x in ours if session and x.get("session") == session), None)
+            host = next((x for x in ours if session and x.get("session") == session and x["status"] == "open" and x["project"] == project), None)
+            if host is not None and row is not host and row is not None and row["status"] == "queued":  # 排队的并给在做的会话
+                rows.remove(row)
+                refs = list(dict.fromkeys(row["refs"] + refs))
+                host.setdefault("merged", []).append({"refs": refs, "title": title or row["title"]})
+                row = host
             if row is None:
                 row = {"refs": [], "project": project, "session": "", "title": title, "status": "queued", "at": _now()}
                 rows.append(row)
@@ -133,12 +139,13 @@ class Tasks:
         return out
 
     def close(self, ref: str) -> list[dict[str, Any]]:
-        """一个任务常并了好几张单：关一个来源只算它做完，全部做完才关任务；给会话 ID 则整条关掉。返回真正关掉的任务。
-        网关的占位只有网关自己能关。"""
+        """一个任务常并了好几张单：关一个来源只算它做完，全部做完才关任务。给会话 ID 是关它原来那件；
+        后来并进去的要按来源逐件关，免得没做完的跟着一起消失。返回真正关掉的任务。网关的占位只有网关自己能关。"""
         with self.locked() as rows:
             hit = [x for x in rows if x.get("status") in LIVE and x.get("owner") != GATEWAY and (ref in x["refs"] or ref == x.get("session"))]
             for x in hit:
-                x["done"] = list(dict.fromkeys(x.get("done", []) + ([ref] if ref in x["refs"] else x["refs"])))
+                later = {r for m in x.get("merged", []) for r in m["refs"]}
+                x["done"] = list(dict.fromkeys(x.get("done", []) + ([ref] if ref in x["refs"] else [r for r in x["refs"] if r not in later])))
             hit = [x for x in hit if not set(x["refs"]) - set(x["done"])]
             for x in hit:
                 x.update(status="closed", closed=_now())

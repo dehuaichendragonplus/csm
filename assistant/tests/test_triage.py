@@ -764,6 +764,38 @@ class GoTest(Base):
         self.assertEqual((res["status"], text, len(self.acked)), ("queued", "", 2))
         self.assertNotIn("stale", res)
 
+    ALIVE = staticmethod(lambda sid: {"idle": 60, "archived": False, "last": ""} if sid else {})
+
+    def tasks(self):
+        return Tasks(os.path.join(self.dir, "triage_tasks.json"))
+
+    def test_goes_to_the_session_already_working(self):
+        """同项目有会话在改：并给它，不等它全部做完（2026-12-31 扫帚、磁铁就是这样一起做完的）"""
+        self.tasks().add(["m1"], "RoomMatch2", "s1", "甲")
+        res, text = self.go(mid="m2", extra="完成标准：第 6 关能过", state=self.ALIVE)
+        self.assertEqual((res["status"], res["session"], res["ack"]), ("merge", "s1", "已贴 OK"))
+        self.assertTrue(text.startswith("新增一项"))
+        for want in ("第 6 关改一下", "完成标准：第 6 关能过", "各自单独提交"):
+            self.assertIn(want, text)
+        self.assertNotIn("开会话参数", text)
+        self.assertEqual([x["status"] for x in self.rows()], ["open", "queued"])  # 送到之前仍在排队，发失败也不会丢
+        self.assertIn("task add --ref m2 --project RoomMatch2 --session s1", res["next"])
+        self.tasks().add(["m2"], "RoomMatch2", "s1")
+        self.assertEqual([(x["refs"], x["merged"]) for x in self.rows()], [(["m1", "m2"], [{"refs": ["m2"], "title": "改关卡"}])])
+
+    def test_when_not_to_merge(self):
+        self.tasks().add(["m1"], "RoomMatch2", "s1", "甲")
+        states = {"单独排队": ({"alone": True}, self.ALIVE), "已归档": ({}, lambda _: {"idle": 60, "archived": True, "last": ""}),
+                  "停太久": ({}, lambda _: {"idle": 13 * 3600, "archived": False, "last": ""}), "查不到": ({}, lambda _: {})}
+        for name, (kw, st) in states.items():
+            with self.subTest(name):
+                res, text = self.go(mid="m2", state=st, **kw)
+                self.assertEqual((res["status"], text), ("queued", ""))
+
+    def test_session_not_registered_yet(self):
+        self.tasks().add(["m1"], "RoomMatch2", "", "甲")
+        self.assertEqual(self.go(mid="m2")[0]["status"], "queued")
+
     def test_query_takes_no_place(self):
         res, text = self.go("query", "q")
         self.assertTrue(res["ok"] and text)
@@ -795,6 +827,22 @@ class GoTest(Base):
             res, _ = self.go(mid="m2")
         self.assertEqual((res["stale"][0]["hours"], res["stale"][0]["last"]), (2.0, "已推送"))
         self.assertIn("task close", res["msg"])
+
+
+class MergedCloseTest(unittest.TestCase):
+    def test_closing_the_session_keeps_merged_work(self):
+        with tempfile.TemporaryDirectory() as d:
+            t = Tasks(os.path.join(d, "t.json"))
+            t.add(["a1"], "A", "s1", "甲")
+            t.add(["a2"], "A", "s1")  # 同一件事的补充，跟着原来那件走
+            t.add(["b"], "A", "", "乙")
+            t.add(["c"], "B", "", "丙")
+            t.add(["b"], "A", "s1")
+            self.assertEqual(t.close("s1"), [])
+            self.assertEqual([(x["title"], x["status"], x["done"]) for x in t.open("A")], [("甲", "open", ["a1", "a2"])])
+            self.assertEqual([x["title"] for x in t.close("b")], ["甲"])
+            self.assertEqual(t.open("A"), [])
+            self.assertEqual([x["refs"] for x in t.open("B")], [["c"]])
 
 
 class StaleTest(unittest.TestCase):

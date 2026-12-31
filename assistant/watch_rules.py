@@ -128,7 +128,7 @@ def lane(text: str, *, why: str = "", project: str = "", action: str = "", msg: 
     def session(reason: str) -> dict[str, str]:
         ref = shlex.quote(jira or msg)
         if doing:
-            reason += f"；项目里在做「{doing[0].get('title') or '未命名'}」，是同一件事就转给那个会话，不是就排队"
+            reason += f"；项目里在做「{doing[0].get('title') or '未命名'}」，go 会并给那个会话一起做；另一个分支或独立大功能加 --alone 排队"
         cmd = brief_cmd("fix", project, msg, text)
         return out(SESSION, reason + unsure, "几十分钟起", cmd + (f" --ref {ref}" if cmd and jira else ""))
 
@@ -484,6 +484,23 @@ BRIEF: dict[str, list[str]] = {
         "Release 包、合 release、传商店没有用户在会话里点头不做。",
     ],
 }
+
+
+MERGE = [
+    "手上的活先收到一个断点：跑到一半的用例跑完，没提交的改动别丢，再重排顺序。",
+    "和没做完的放在一起看：同一个界面、同一批文件、同一个原因的合并改；互不相干的按急缓排，挡着提审、打包、测试的在前。",
+    "编辑器尽量少进：几项一起改完、一起编译，进一次 Play Mode 把各项用例都跑掉。一起跑出问题分不清是哪项的，再拆开单独跑。",
+    "合并的是编辑器时间，不是验收：每项各有用例、各自单独提交。一项没过不拖住别的，过了的先推。",
+    "已经验证完、别人在等的先推，不为等这一项压着。",
+    "这项要在另一个分支或版本做、范围特别大、或会拖住正在等的包：先不做，汇报说明，由我另外排。",
+    "汇报逐项写：来源、提交号、怎么测的、没验证什么；合并或调过顺序的说一句。",
+]
+
+
+def merge_brief(project: str, path: str, title: str, msg: dict[str, Any] | None = None) -> str:
+    """给正在改同一个项目的会话加一项。第一行对方会先看到，要能单独看懂。"""
+    head, _, body = brief("fix", project, path, title, msg).partition("\n")
+    return "\n".join([f"新增一项，和你手上的一起安排：{head}", body, "怎么和手上的活合并："] + [f"{i}. {x}" for i, x in enumerate(MERGE, 1)])
 
 
 def brief(kind: str, project: str, path: str, title: str, msg: dict[str, Any] | None = None) -> str:
