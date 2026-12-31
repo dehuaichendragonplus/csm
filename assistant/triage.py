@@ -24,7 +24,8 @@
   python3 assistant/triage.py sweep [--since "YYYY-MM-DD HH:MM:SS"]       # 只核对漏消息：绕过监听直接问钉钉，列出没推过的
   python3 assistant/triage.py ok --msg <消息ID> [--done]  # 收到别人的话只贴「OK」，不发文字
   python3 assistant/triage.py night [off|on]              # 夜间不接活：看状态 / 今晚放开 / 恢复
-  python3 assistant/triage.py brief --kind query|fix|pack --project P --title 标题 [--msg <消息ID>]  # 派活简报的固定条款
+  python3 assistant/triage.py pkg - --version 1.0.8 --code 9 --since "开打时间" <<<链接   # 核安装包，在算力机上跑，后台用；只打印一段结论
+  python3 assistant/triage.py brief --kind query|fix|pack|check --project P --title 标题 [--msg <消息ID>]  # 派活简报的固定条款
   python3 assistant/triage.py review [--mark]            # 复盘：派错的、要问的、评测趋势
 watch 也输出我在网关群里发的消息，handler 说明归谁：monitor 由监控会话转给在做的会话；gateway 网关在做，只跟进度。
 判断和占位都在 gateway/claims.py，网关和这里共用 triage_tasks.json。
@@ -69,6 +70,10 @@ BOT_RE = re.compile(r"千问小钉|助手|员工关怀|钉钉运动|钉钉电话
 JIRA_RE = re.compile(r"JIRA\s+ISSUE_(\w+).*?\[([A-Z][A-Z0-9]+-\d+)\].*?状态[:：]\s*(\S+).*?经办人[:：]\s*([^\n]+)", re.S)
 # 打包通知也是机器人发的；执行人是我又失败了的要推（2026-12-29 漏掉过 FindTM2_Android_Debug #25）
 BUILD_FAIL_RE = re.compile(r"jenkins\S*/job/.*?状态[:：]\s*(?:<[^>]*>)?\s*failure.*?执行人[:：]\s*([^\n]+)", re.S | re.I)
+# 同一种通知的各个状态：任务路径、构建号、状态、执行人。成功了也要推，不然每次都得手写脚本等（2026-12-31）
+BUILD_RE = re.compile(r"/job/(\S+?)/?\).*?任务[:：]\s*\[#(\d+)[^\]]*\].*?状态[:：]\s*(?:<[^>]*>)?\s*(\w+).*?执行人[:：]\s*([^\n]+)", re.S | re.I)
+BATCH_SEC = 30 * 60  # 同一个项目前后半小时内触发的算一批，等齐了一起核
+BUILD_MAX = 4 * 3600  # 开打后这么久还没结果，多半是通知漏了，不再等它
 # 机器人也会在项目群里 @ 我派玩家问题（2026-12-29 漏掉过）；例行播报就算 @ 了我也不推
 ALERT_RE = re.compile(r"玩家|问题\s*(?:#\s*\d|[:：])|告警|报警|崩溃|故障|异常")
 REPORT_RE = re.compile(r"^\s*#\s*JIRA\b|/job/|(?:构建|导出)\s*(?:Succeeded|Failed)|\buploaded\b|逾期|考勤|打卡", re.I)
@@ -90,6 +95,8 @@ THIS_RE = re.compile(r"(这个?|该)(老|新)?(项目|游戏|产品)")
 GATEWAY_WAIT_SEC = 120  # 网关分诊要几秒到几十秒，单发的图片还会先等 45 秒文字；这么久没登记就不等了
 MEDIA = (("图片", re.compile(r"\[(?:图片|图片消息)[^\]]*\]")), ("语音", re.compile(r"\[(?:语音|语音消息)[^\]]*\]")), ("文件", re.compile(r"\[(?:文件|视频)[^\]]*\]")))
 VERDICT_WAIT_SEC = 150  # 需求研判约 20 秒一批，等不到也照样放行
+JUDGE_DOWN_WAIT = 15  # 研判停着时不白等 150 秒（2026-12-30 起停了一天多，每条都晚推两分半）；留几秒让连发的几条一起到
+SAME_SEC = 5 * 60  # 同一个人在同一个群里接着说的，隔这么久以内多半是同一件事
 TAIL_BYTES = 800_000
 ANSWER_SEC = 8 * 3600  # 我在群里 @ 过谁，之后这么久内对方没 @ 也没引用就直接说话，算在答我
 ANSWER_MAX = 3  # 只认对方接下来的这么几条，再往后多半是别的话题
@@ -122,6 +129,11 @@ def split_quote(content: str) -> tuple[str, str, str]:
     if not m:
         return (content or "").strip(), "", ""
     return content[: m.start()].strip(), m.group(1), content[m.end():].strip()
+
+
+def is_package(job: str) -> bool:
+    """这个任务会不会出安装包（或热更资源）；打 DLL、传商店的不会。"""
+    return bool(re.search(r"android|ios", job, re.I)) and not re.search(r"dll|upload|upapk", job, re.I)
 
 
 class Triage:
@@ -200,6 +212,50 @@ class Triage:
         m = BUILD_FAIL_RE.search(e.get("content") or "") if BOT_RE.search(e.get("sender") or "") else None
         return bool(m and self.jira_name and m[1].strip().lower() == self.jira_name.lower())
 
+    def build(self, e: dict[str, Any]) -> dict[str, str] | None:
+        """我触发的一条构建通知；别人触发的、人转发的返回 None。"""
+        m = BUILD_RE.search(e.get("content") or "") if BOT_RE.search(e.get("sender") or "") else None
+        if not m or not self.jira_name or m[4].strip().lower() != self.jira_name.lower():
+            return None
+        return {"job": m[1].replace("/job/", "/").split("/")[-1], "number": m[2], "status": m[3].lower()}
+
+    def build_done(self, e: dict[str, Any]) -> bool:
+        """打完了（或被中止了）：都要推，不然同一批里先打好的没人想起来核。失败的走「打包失败」。"""
+        return (self.build(e) or {}).get("status") in ("success", "aborted")
+
+    def batch(self, e: dict[str, Any], evs: list[dict[str, Any]]) -> dict[str, list[str]]:
+        """和这次构建同一批的：都是我触发的、同一个通知群、前后半小时内开打的。还在打的列在 running。"""
+        runs: dict[tuple[str, str], dict[str, Any]] = {}
+        for x in sorted(evs, key=_ts):
+            b = self.build(x) if x.get("conversation_id") == e.get("conversation_id") and _ts(x) <= _ts(e) else None
+            if b:
+                run = runs.setdefault((b["job"], b["number"]), {"at": _ts(x), "time": x.get("create_time")})
+                run["status"] = b["status"]
+        me = self.build(e) or {}
+        mine = runs.get((me.get("job", ""), me.get("number", "")), {"at": _ts(e), "time": ""})
+        near = {f"{j} #{n}": x for (j, n), x in runs.items() if abs(x["at"] - mine["at"]) <= BATCH_SEC and is_package(j)}
+        return {"done": [k for k, x in near.items() if x["status"] == "success"], "running": [k for k, x in near.items() if x["status"] == "start" and _ts(e) - x["at"] < BUILD_MAX],
+                "failed": [k for k, x in near.items() if x["status"] not in ("success", "start")], "since": min((x["time"] or "" for x in near.values()), default="")}
+
+    def build_line(self, e: dict[str, Any], evs: list[dict[str, Any]]) -> dict[str, Any]:
+        """构建成功的推送：该派谁去核、同一批齐了没有。项目按任务名认，不用问 AI。"""
+        b = self.build(e) or {}
+        named = {h[0].name for h in self.assigner.rule_hits(b["job"].replace("_", " "))} or {h[0].name for h in self.assigner.rule_hits(e.get("chat") or "")}
+        project = next(iter(named)) if len(named) == 1 else ""
+        out = {"time": e.get("create_time"), "chat": e.get("chat"), "why_mine": "打包完成", "msg": e["message_id"], "project": project, "build": f"{b['job']} #{b['number']}"}
+        if not is_package(b["job"]):
+            note = "美术库 DLL 打好了：核对美术库有新提交，再通知对方拉美术库、点更新代码" if re.search(r"dll", b["job"], re.I) else "上传任务跑完不等于传上了：看「包包上传通知」群里这个包名是 uploaded 还是 failed" if re.search(r"upload", b["job"], re.I) else "任务跑完了，看看后面还有没有要接着做的"
+            return {**out, "lane": watch_rules.NOW, "do": note}
+        g = self.batch(e, evs)
+        out["batch"] = g
+        if not g["done"] and not g["running"]:
+            return {**out, "lane": watch_rules.NOW, "do": "被中止了，没有包要核"}
+        if g["running"]:
+            return {**out, "lane": watch_rules.NOW, "do": f"先记下，不用动：同一批还有 {'、'.join(g['running'])} 在打，等齐了一起核；急着要这个包才先单独派"}
+        cmd = watch_rules.brief_cmd("check", project, "", "核包 " + " ".join(x.replace(" #", " ") for x in g["done"]), 120)
+        return {**out, "lane": watch_rules.AGENT, "do": f"这批打完了，现在就派一个后台「核包」分身，别在前台下载：{'、'.join(g['done'])}，开打时间 {g['since']}" + (f"；没打成的 {'、'.join(g['failed'])}" if g["failed"] else ""),
+                **({"cmd": cmd} if cmd else {})}
+
     def alert(self, e: dict[str, Any]) -> bool:
         """机器人在群里明确 @ 我的玩家问题或告警。Claude 是网关自己，不算。"""
         sender, body = e.get("sender") or "", split_quote(e.get("content") or "")[0]
@@ -221,7 +277,7 @@ class Triage:
 
     def ignored(self, e: dict[str, Any]) -> bool:
         """自己发的、机器人发的、网关所在群（那边网关自己会处理）。"""
-        if self.jira(e) or self.build_failed(e) or self.alert(e):
+        if self.jira(e) or self.build_failed(e) or self.build_done(e) or self.alert(e):
             return False
         return e.get("sender") == self.me or bool(BOT_RE.search(e.get("sender") or "")) or (
             bool(self.gateway_group) and e.get("conversation_id") == self.gateway_group)
@@ -302,6 +358,8 @@ class Triage:
             return "Jira 工单"
         if self.build_failed(e):
             return "打包失败"
+        if self.build_done(e):
+            return "打包完成"
         body, quoted, _ = split_quote(e.get("content") or "")
         if e.get("kind") == "all-direct":
             return "单聊"
@@ -325,10 +383,53 @@ class Triage:
         body = split_quote(e.get("content") or "")[0]
         if not e.get("sender") or e.get("sender") == self.me or len(" ".join(body.split())) < 6 or "通知群" in (e.get("chat") or "") or watch_rules.only_ack(body):
             return False
-        items = _load(os.path.join(self.dir, "promises.json"), {}).get("items") or {}
         chat = {h[0].name for h in self.assigner.rule_hits(e.get("chat") or "")}
         return any(x.get("dir") == "in" and x.get("status") == "open" and x.get("project") in chat and (x.get("created") or "") <= (e.get("create_time") or "")
-                   and e["sender"].split("（")[0] in re.split(r"[、,，/\s]+", x.get("to") or "") for x in (items.values() if isinstance(items, dict) else items))
+                   and e["sender"].split("（")[0] in re.split(r"[、,，/\s]+", x.get("to") or "") for x in self.promises())
+
+    # ---------- 急不急、是不是同一件事 ----------
+    def promises(self) -> list[dict[str, Any]]:
+        items = _load(os.path.join(self.dir, "promises.json"), {}).get("items") or {}
+        return [x for x in (items.values() if isinstance(items, dict) else items) if isinstance(x, dict)]
+
+    def releasing(self, project: str, now: datetime | None = None) -> bool:
+        """这个项目今天有没有没做完的发版待办。"""
+        day = (now or datetime.now()).strftime("%Y-%m-%d")
+        return bool(project) and any(x.get("project") == project and x.get("status") == "open" and str(x.get("due") or "")[:10] == day and watch_rules.RELEASE_RE.search(str(x.get("what") or ""))
+                                     for x in self.promises())
+
+    def unanswered(self, log: list[dict[str, Any]], evs: list[dict[str, Any]], tasks: list[dict[str, Any]], now: float = 0) -> list[dict[str, Any]]:
+        """推过来的提问，到现在我在那个群里一句话都没说、没标已处理、也没派活的。问别人的不算。"""
+        now, by = now or time.time(), {e["message_id"]: e for e in evs}
+        st = _load(os.path.join(self.dir, "state.json"), {})
+        settled = set(st.get("handled") or {}) | set(st.get("replies") or {}) | {r for x in tasks for r in x.get("refs") or []}
+        said: dict[str, float] = {}
+        for e in evs:
+            if e.get("sender") == self.me:
+                said[e.get("conversation_id") or ""] = max(said.get(e.get("conversation_id") or "", 0.0), _ts(e))
+        out: dict[str, dict[str, Any]] = {}
+        for x in log:
+            e = by.get(x.get("msg") or "")
+            if not e or x.get("action") == "skip" or x.get("why_mine") not in ("@我", "单聊", "点名", "引用我") or e["message_id"] in settled or not 0 <= now - _ts(e) <= MAX_AGE_SEC:
+                continue
+            body = split_quote(e.get("content") or "")[0]
+            if said.get(e.get("conversation_id") or "", 0.0) > _ts(e) or not watch_rules.is_query(body) or x.get("why_mine") == "引用我" and "@" in body and not any(n in body for n in self.names):
+                continue
+            out[e["message_id"]] = {"time": e.get("create_time"), "chat": e.get("chat"), "sender": e.get("sender"), "msg": e["message_id"], "project": x.get("project") or "", "text": " ".join(NOISE_RE.sub("", body).split())[:120]}
+        return list(out.values())
+
+    def follows(self, e: dict[str, Any], evs: list[dict[str, Any]], pushed: list[dict[str, Any]]) -> str:
+        """接着哪条说的：同一个人几分钟内在同一个群里刚推过的那条。只做标记，每条照样推，不会吞消息。"""
+        ids = {x.get("msg") for x in pushed[-50:] if x.get("action") != "skip"}
+        near = [x for x in evs if x["message_id"] in ids and x["message_id"] != e["message_id"] and x.get("conversation_id") == e.get("conversation_id")
+                and x.get("sender") == e.get("sender") and 0 <= _ts(e) - _ts(x) <= SAME_SEC]
+        return max(near, key=_ts)["message_id"] if near else ""
+
+    def judge_down(self, evs: list[dict[str, Any]], vs: dict[str, Any], now: float = 0) -> bool:
+        """需求研判是不是停了：最近几条早该有结论的别人的话，一条都没有。"""
+        now = now or time.time()
+        due = [e for e in evs if VERDICT_WAIT_SEC < now - _ts(e) <= MAX_AGE_SEC and not self.ignored(e)][-5:]
+        return len(due) == 5 and not any(e["message_id"] in vs for e in due)
 
     # ---------- 属于哪个项目 ----------
     def _timeline(self, e: dict[str, Any], evs: list[dict[str, Any]], vs: dict[str, Any], hint: bool) -> list[dict[str, Any]]:
@@ -971,6 +1072,7 @@ def watch(t: Triage, cursor: str, interval: float = 5.0, *, host: Host | None = 
         except TimeoutError as ex:
             say({"error": str(ex)})
         evs, vs = t.events(), t.verdicts()
+        patience = JUDGE_DOWN_WAIT if t.judge_down(evs, vs) else VERDICT_WAIT_SEC
         refs = {x for k in tasks.open() for x in k["refs"]}
         taken = {x for k in tasks.all() if k.get("owner") != GATEWAY and k.get("status") not in ("handoff", "handed") for x in k["refs"]}
         busy = {e.get("conversation_id") for e in evs if e["message_id"] in refs}
@@ -1007,7 +1109,14 @@ def watch(t: Triage, cursor: str, interval: float = 5.0, *, host: Host | None = 
                 closing = t.closing(e, evs) if t.jira(e) else False
                 if closing is None:
                     continue
-                if v is None and not own and not t.jira(e) and not t.build_failed(e) and time.time() - seen < VERDICT_WAIT_SEC:
+                if v is None and not own and not t.jira(e) and not t.build_failed(e) and not t.build_done(e) and time.time() - seen < patience:
+                    continue
+                if not own and t.build_done(e):
+                    line = {**t.build_line(e, evs), "late": late_note(e, evs, False)}
+                    say(line)
+                    done.add(mid)
+                    first.pop(mid, None)
+                    save()
                     continue
                 why = "我自己说的" if own else t.mine(e, v, evs)
                 ask = t.answering(e, evs) if why == "答我的提问" else None
@@ -1022,20 +1131,35 @@ def watch(t: Triage, cursor: str, interval: float = 5.0, *, host: Host | None = 
                         r = t.route(e, evs)
                     except Exception as ex:  # 分诊失败也不能吞消息
                         r = {"action": "ask", "reason": f"分诊出错：{ex!r}"[:200]}
-                    _append(os.path.join(t.dir, "triage_log.jsonl"), {"at": e.get("create_time"), "msg": mid, "chat": e.get("chat"), "why_mine": why,
+                    log = _lines(os.path.join(t.dir, "triage_log.jsonl"))
+                    body, project = split_quote(e.get("content") or "")[0], r.get("project") or ""
+                    working = tasks.open(project or "-")
+                    to = watch_rules.lane(body, why="机器人告警" if t.alert(e) else why, project=project, action=r.get("action") or "", msg=mid, jira=t.jira(e), names=t.names, open_tasks=working)
+                    urgent, reason = watch_rules.urgency(body, why=why, releasing=t.releasing(project),
+                                                         asked_before=any(x["sender"] == e.get("sender") and x["chat"] == e.get("chat") for x in t.unanswered(log, evs, tasks.all())))
+                    if own:
+                        urgent, reason = watch_rules.URGENT[0], "用户本人说的"
+                    same = t.follows(e, evs, log)
+                    _append(os.path.join(t.dir, "triage_log.jsonl"), {"at": e.get("create_time"), "msg": mid, "chat": e.get("chat"), "why_mine": why, "lane": to["to"],
                                                                       **{k: r.get(k) for k in ("action", "project", "confidence", "source", "reason")}})
                     # 推送有长度上限，后面的会被截掉：先要看的放前面
+                    if why == "打包失败":
+                        g = t.batch(e, evs)
+                        if g["done"]:
+                            to["why"] += f"；同一批已经打好的 {'、'.join(g['done'])}" + ("等剩下的打完一起核" if g["running"] else "没有别的要等了，派一个后台「核包」分身")
                     line = {"time": e.get("create_time"), "chat": e.get("chat"), "sender": e.get("sender"), "why_mine": why, "jira": t.jira(e), "msg": mid,
-                            "project": r.get("project") or "", "action": r.get("action"), "night": "",
-                            "do": "" if own else watch_rules.note(split_quote(e.get("content") or "")[0]),
-                            "rules": watch_rules.hints(split_quote(e.get("content") or "")[0]),
+                            "project": project, "action": r.get("action"), "night": "",
+                            "lane": to["to"], "urgent": urgent + (f"：{reason}" if reason else ""), "do": f"{to['why']}（{to['cost']}）", "cmd": to.get("cmd") or "",
+                            **({"same_as": same, "same_note": "接着上一条说的，多半是同一件事：并进去，不要重复派"} if same else {}),
+                            "rules": watch_rules.hints(body),
                             "text": (e.get("content") or "")[:700],
-                            "open_tasks": [{k: x[k] for k in ("title", "session", "status")} for x in tasks.open(r.get("project") or "-")],
+                            "open_tasks": [{k: x[k] for k in ("title", "session", "status")} for x in working],
                             "late": late_note(e, evs, own or bool(ask)),
                             "answers": {**rel, "ask": (ask.get("content") or "")[:1200]} if ask else None,
                             "req": {k: v.get(k) for k in ("is_req", "title", "todo", "why", "merge_into")} if v else None, "route": r}
                     if night.hold(line):
                         line["night"] = "只记不办：不派活、不回复、不贴手势，9 点后会一次交出来；是 20:00 前已开工任务的后续才照常转给会话"
+                        line.update(do="", cmd="")  # 免得一边说只记不办，一边说现在就派
                     say(line)
             done.add(mid)
             first.pop(mid, None)
@@ -1129,8 +1253,45 @@ def round_up(t: Triage, host: Host, run: Callable[..., Any] = subprocess.run) ->
 
     with ThreadPoolExecutor(len(jobs)) as ex:
         out = dict(zip(jobs, ex.map(one, jobs.values())))
-    out["next"] = "逐条看 sweep.messages；pending 里做完有证据的用 done 勾掉；tasks 里已经交付的 close；到点要答复的先处理"
-    return out
+    return summary(t, out)
+
+
+def summary(t: Triage, raw: dict[str, Any]) -> dict[str, Any]:
+    evs, tasks = t.events(3_000_000), Tasks(os.path.join(t.dir, "triage_tasks.json")).all()
+    since = datetime.fromtimestamp(time.time() - 3 * 86400).strftime("%Y-%m-%d %H:%M:%S")
+
+    def projects(e: dict[str, Any], body: str) -> set[str]:
+        return {h[0].name for h in t.assigner.rule_hits(body)} or {h[0].name for h in t.assigner.rule_hits(e.get("chat") or "")}
+
+    said = []
+    for e in evs:
+        if (e.get("create_time") or "") >= since and (e.get("sender") == "Claude" or not BOT_RE.search(e.get("sender") or "")):
+            body = split_quote(e.get("content") or "")[0]
+            said.append({"time": e.get("create_time"), "chat": e.get("chat"), "sender": e.get("sender"), "text": body, "projects": projects(e, body)})
+    live = {r for x in tasks if x.get("status") in ("open", "queued") for r in x.get("refs") or [] if r not in x.get("done", [])}
+    closed = {r for x in tasks if x.get("status") == "closed" and x.get("result") != "crashed" for r in x.get("refs") or []} - live
+    return watch_rules.digest(raw, {x.get("id") or "": x for x in t.promises()}, said, t.unanswered(_lines(os.path.join(t.dir, "triage_log.jsonl")), evs, tasks), closed, t.me)
+
+
+# ---------- 核安装包 ----------
+WORKER = "mac-worker"  # 本机 ssh 配置里的别名，地址不进仓库
+PKG_BOOT = "import sys,json; j=json.loads(sys.stdin.readline()); exec(compile(sys.stdin.read(),'pkgcheck','exec'),{'JOB':j,'__name__':'__main__'})"
+
+
+def check_packages(sources: list[str], want: dict[str, Any], run: Callable[..., Any] = subprocess.run) -> tuple[int, str]:
+    """在算力机上核包，返回 (0 没问题 / 1 有问题 / 2 没核成, 结论)。链接里有下载码，只走标准输入，不进命令行和日志。"""
+    if not sources:
+        return 2, "没给链接或路径"
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pkgcheck.py"), encoding="utf-8") as f:
+        text = json.dumps({"sources": sources, **{k: v for k, v in want.items() if v}}) + "\n" + f.read()
+    try:
+        ps = run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", WORKER, f'/usr/bin/python3 -I -c "{PKG_BOOT}"'], input=text, capture_output=True, text=True, timeout=1800)
+    except subprocess.TimeoutExpired:
+        return 2, "没核成：半小时还没跑完"
+    out = (ps.stdout or "").strip()
+    if ps.returncode not in (0, 1) or not out.startswith("结论："):
+        return 2, "没核成：" + re.sub(r"https?://\S+", "<链接>", ((ps.stderr or "").strip() or out)[-300:])
+    return ps.returncode, out
 
 
 def evaluate(t: Triage, n: int, skip: int = 0) -> int:
@@ -1223,6 +1384,14 @@ def main() -> int:
     bf.add_argument("--project", required=True)
     bf.add_argument("--title", required=True)
     bf.add_argument("--msg", default="")
+    pk = sub.add_parser("pkg", help="核安装包（在算力机上跑）：版本、code、包名、签名、16 KB、ironSource、包内资源")
+    pk.add_argument("source", nargs="+", help="算力机上的文件路径；带下载码的链接用 - 从标准输入给，一行一个")
+    pk.add_argument("--version", default="", help="应该是哪个版本号")
+    pk.add_argument("--code", default="", help="应该是哪个 code")
+    pk.add_argument("--package", default="", help="应该是哪个包名")
+    pk.add_argument("--target", default="", help="安卓目标版本应该是多少")
+    pk.add_argument("--since", default="", help="构建开始时间 YYYY-MM-DD HH:MM:SS；包比它早就是拿错了")
+    pk.add_argument("--keep", action="store_true", help="核完不删下载的包")
     dn = sub.add_parser("done", help="标记完成（不发消息）")
     dn.add_argument("--msg", action="append", default=[])
     dn.add_argument("--promise", action="append", default=[])
@@ -1232,6 +1401,15 @@ def main() -> int:
     ev.add_argument("--skip", type=int, default=0, help="跳过最近多少条，用没拿来调过规则的消息验证")
     ev.add_argument("--no-ai", action="store_true")
     a = ap.parse_args()
+    if a.cmd == "pkg":
+        if any("://" in x for x in a.source):
+            ap.error("链接里有下载码，别写在命令行里：用 - 从标准输入给")
+        if a.since and not re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", a.since):
+            ap.error("--since 要写成 YYYY-MM-DD HH:MM:SS")
+        given = [y for x in a.source for y in (sys.stdin.read().split("\n") if x == "-" else [x])]
+        code, text = check_packages([x.strip() for x in given if x.strip()], {k: getattr(a, k) for k in ("version", "code", "package", "target", "since", "keep")})
+        print(text)
+        return code
     t = Triage(use_ai=not getattr(a, "no_ai", False))
     say = lambda x: print(json.dumps(x, ensure_ascii=False, indent=2))  # noqa: E731
     if a.cmd == "pending":
@@ -1333,7 +1511,7 @@ def main() -> int:
         if a.msg and src is None:
             ap.error("找不到这条消息")
         path = watch_rules.real_path(p.path)
-        print(watch_rules.where(path) + "\n")
+        print(("派给后台分身，不用开会话。" if a.kind == "check" else watch_rules.where(path)) + "\n")
         print(watch_rules.brief(a.kind, p.name, path, a.title, src))
         return 0
     if a.cmd == "ok":

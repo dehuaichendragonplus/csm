@@ -94,9 +94,66 @@ class TriageTest(Base):
         t = self.make()
         for e in (note(), note(sender="AI小龙"), note(sender="Jenkins 通知助手")):
             self.assertEqual((t.build_failed(e), t.ignored(e), t.mine(e)), (True, False, "打包失败"))
-        for e in (note("start"), note("success"), note(who="Abby Liu")):
-            self.assertEqual((t.build_failed(e), t.ignored(e)), (False, True))
+        for e in (note("start"), note(who="Abby Liu"), note("success", who="Abby Liu"), note("success", sender="王小虎")):
+            self.assertEqual((t.build_failed(e), t.build_done(e)), (False, False))
+        self.assertTrue(t.ignored(note("start")) and t.ignored(note("success", who="Abby Liu")))
+        self.assertEqual((t.ignored(note("success")), t.mine(note("success"))), (False, "打包完成"))
         self.assertFalse(t.build_failed(note(sender="王小虎")))  # 人转发的走普通规则
+
+    def test_build_batch_is_checked_once(self):
+        """同一批的包等齐了才派一个核包分身；中止、失败的不耽误已经打好的"""
+        def n(job, num, status, when, who="Xiaoming Chen"):
+            return ev(f"# [find_tm2 » {job}](https://jenkins.x.vip/job/find_tm2/job/{job}/)\n---\n- 任务：[#{num}:main](https://jenkins.x.vip/job/find_tm2/job/{job}/{num}/)\n- 状态：<font color=#1>{status}</font>\n- 执行人：{who}\n- 变更：1 x",
+                      mid=f"{job}{num}{status}", chat="FindTM2打包通知群", sender="包包下载", when=f"2026-12-29 {when}")
+        t, a, i = self.make(), "FindTM2_Android_Debug", "FindTM2_iOS_Release"
+        evs = [n(a, 9, "start", "08:00:00"), n(a, 9, "success", "08:40:00"), n(a, 38, "start", "12:00:00"), n(i, 6, "start", "12:01:00"), n("FindTM2_iOS_Debug", 7, "start", "12:02:00", who="Abby Liu"),
+               n(a, 38, "success", "12:40:00"), n(i, 6, "success", "12:50:00")]
+        r = t.build_line(evs[-2], evs)
+        self.assertEqual((r["lane"], r["batch"]["running"], r["project"]), (triage.watch_rules.NOW, [f"{i} #6"], "FindTM2"))
+        r = t.build_line(evs[-1], evs)
+        self.assertEqual((r["lane"], r["batch"]["done"], r["batch"]["since"]), (triage.watch_rules.AGENT, [f"{a} #38", f"{i} #6"], "2026-12-29 12:00:00"))
+        self.assertIn("--kind check --project FindTM2", r["cmd"])
+        over = n(i, 6, "aborted", "12:50:00")
+        r = t.build_line(over, evs[:-1] + [over])
+        self.assertEqual((r["lane"], r["batch"]["done"]), (triage.watch_rules.AGENT, [f"{a} #38"]))
+        self.assertIn("没有包要核", t.build_line(n(a, 50, "aborted", "20:00:00"), evs)["do"])
+        for job, word in (("FindTM2_Res_Dll", "拉美术库"), ("FindTM2_Android_Release_Upload", "包包上传通知")):
+            r = t.build_line(n(job, 1, "success", "12:55:00"), evs)
+            self.assertIn(word, r["do"])
+            self.assertNotIn("cmd", r)
+
+    def test_judge_down_is_noticed(self):
+        """需求研判停了就别每条都白等两分半；只是个别没判的照等"""
+        t, now = self.make(), datetime(2026, 12, 29, 12, 30).timestamp()
+        evs = [ev("看下", f"m{i}", when=f"2026-12-29 12:0{i}:00") for i in range(6)] + [ev("刚发的", "new", when="2026-12-29 12:29:00")]
+        self.assertTrue(t.judge_down(evs, {}, now))
+        self.assertFalse(t.judge_down(evs, {"m4": {}}, now))
+        self.assertFalse(t.judge_down(evs[-3:], {}, now))
+        self.assertTrue(t.judge_down(evs, {"m0": {}}, now))
+
+    def test_unanswered(self):
+        """推过、是在问我、我之后没在那个群说过话、也没派活没标处理的，才算没回"""
+        t, now = self.make(), datetime(2026, 12, 29, 13).timestamp()
+        self.put("state.json", {"handled": {"h": "x"}, "replies": {}})
+        evs = [ev("好了吗", "a", conv="c1"), ev("好了吗", "b", conv="c2"), ev("在的", "me", conv="c2", sender="陈小明", when="2026-12-29 12:05:00"), ev("好了吗", "h", conv="c3"), ev("好了吗", "k", conv="c4"),
+               ev("改好了", "s", conv="c5"), ev("@小李 好了吗", "q", conv="c6"), ev("好了吗", "old", conv="c7", when="2026-12-27 12:00:00")]
+        log = [{"msg": e["message_id"], "action": "ask", "why_mine": "引用我" if e["message_id"] == "q" else "@我"} for e in evs]
+        self.assertEqual([x["msg"] for x in t.unanswered(log, evs, [{"refs": ["k"]}], now)], ["a"])
+        self.assertEqual(t.unanswered([{**log[0], "action": "skip"}], evs, [], now), [])
+
+    def test_follows_marks_the_same_talk(self):
+        t = self.make()
+        evs = [ev("看这个", "a"), ev("还有这个", "b", when="2026-12-29 12:03:00"), ev("别人", "c", sender="小李", when="2026-12-29 12:03:00"), ev("隔很久", "d", when="2026-12-29 12:20:00")]
+        got = [t.follows(e, evs, [{"msg": "a", "action": "ask"}]) for e in evs]
+        self.assertEqual(got, ["", "a", "", ""])
+        self.assertEqual(t.follows(evs[1], evs, [{"msg": "a", "action": "skip"}]), "")  # 没推过的不能说「接着上一条」
+
+    def test_releasing_today(self):
+        t, now = self.make(), datetime(2026, 12, 29, 12)
+        p = {"project": "FindTM2", "status": "open", "due": "2026-12-29 18:00:00", "what": "双端提审"}
+        for row, want in ((p, True), ({**p, "status": "done"}, False), ({**p, "due": "2026-12-30 18:00:00"}, False), ({**p, "what": "换图"}, False), ({**p, "project": "RoomMatch2"}, False)):
+            self.put("promises.json", {"items": {"x": row}})
+            self.assertEqual(t.releasing("FindTM2", now), want, row)
 
     def test_bot_alert_to_me(self):
         """机器人在项目群 @ 我的玩家问题、告警要推；没 @ 我的、播报类的不推"""
@@ -524,6 +581,27 @@ class WatchListenTest(Base):
         self.assertIn("先别合", late["after"][0])
         self.assertFalse(got["miss"]["late"]["confirm_first"])
         self.assertIsNone(got["live"]["late"])
+
+    def test_push_says_who_does_it(self):
+        note = "# [find_tm2 » {0}](https://jenkins.x.vip/job/find_tm2/job/{0}/)\n---\n- 任务：[#25](https://jenkins.x.vip/job/find_tm2/25/)\n- 状态：<font color=#1>{1}</font>\n- 执行人：Xiaoming Chen"
+        got, order = self.run_watch(
+            (300, ev("@陈小明 findtm2 每日任务有个数限制吗？", "q", mentioned=True)), (290, ev("@陈小明 findtm2 第 5 关进不去，改一下", "f", mentioned=True)),
+            (200, ev(note.format("FindTM2_iOS_Debug", "start"), "b0", chat="FindTM2打包通知群", sender="包包下载", conv="c9")),
+            (100, ev(note.format("FindTM2_iOS_Debug", "success"), "b1", chat="FindTM2打包通知群", sender="包包下载", conv="c9")))
+        self.assertEqual(order, ["q", "f", "b1"])
+        self.assertEqual((got["q"]["lane"], got["f"]["lane"], got["b1"]["lane"]), ("后台分身查", "排给项目会话", "后台分身查"))
+        self.assertIn("--kind query --project FindTM2", got["q"]["cmd"])
+        self.assertEqual((got["f"]["same_as"], got["f"]["urgent"][:2]), ("q", "马上"))
+        self.assertIn("核包", got["b1"]["do"])
+        log = [json.loads(x) for x in open(os.path.join(self.dir, "triage_log.jsonl"), encoding="utf-8")]
+        self.assertEqual([(x["msg"], x["lane"]) for x in log], [("q", "后台分身查"), ("f", "排给项目会话")])  # 打包完成不算分诊，不计入复盘
+
+    def test_does_not_wait_for_a_stopped_judge(self):
+        rows = [(200 + i, ev(f"第 {i} 条", f"m{i}")) for i in range(6)] + [(60, ev("@陈小明 roommatch 好了吗", "x", mentioned=True))]
+        with mock.patch.object(triage, "JUDGE_DOWN_WAIT", 0), mock.patch.object(Triage, "verdicts", return_value={}):
+            self.assertIn("x", self.run_watch(*rows)[0])
+        with mock.patch.object(Triage, "verdicts", return_value={"m0": {}}):
+            self.assertNotIn("x", self.run_watch(*rows)[0])  # 研判正常时照旧等结论
 
     def test_backfilled_message_already_dispatched_is_skipped(self):
         for status in ("open", "closed"):
