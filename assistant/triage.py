@@ -685,6 +685,47 @@ class ListenHealth:
         return ""
 
 
+class JudgeHealth:
+    """需求研判还在不在干活。它停了不会漏消息，但没人印证项目，要问的会变多、推送变慢，光看监听看不出来。
+    2026-12-30 画像文件写坏后停了一天多才被发现。"""
+
+    PROBE_SEC = 300
+    ERROR_SEC = 600  # 偶尔一批失败会自己重试
+    STUCK_SEC = 1200
+
+    def __init__(self, host: Host | None):
+        self.host, self.asked, self.last = host, 0.0, ""
+        self.mark: Any = None  # 上次看到的 (状态, 最近一次完成时间)，和它从什么时候起没变过
+        self.since = 0.0
+
+    def problem(self, now: float = 0, *, once: bool = False) -> str:
+        """有问题返回一句话，正常返回空串。once：只查一次的场合，出错就报，不等第二次。"""
+        now = now or time.time()
+        if self.host is None or (self.asked and now - self.asked < self.PROBE_SEC):
+            return self.last
+        self.asked = now
+        try:
+            st = self.host.call("/api/data").get("ai_status") or {}
+        except Exception:  # 查不到不能把监听带停
+            if once:
+                raise
+            st = {}
+        if once and not st:
+            raise RuntimeError("连不上助手，查不到需求研判的状态")
+        state, n = st.get("state"), st.get("pending") or 0
+        mark = state if state == "error" else (state, st.get("at"))
+        if mark != self.mark:
+            self.mark, self.since = mark, now
+        for_ = now - self.since
+        why = ""
+        if state == "need_profile" or state == "error" and (once or for_ >= self.ERROR_SEC):
+            why = st.get("msg") or state
+        elif state == "running" and n and for_ >= self.STUCK_SEC:
+            why = f"{int(for_ // 60)} 分钟没有进展"
+        self.last = f"停了：{why}；积压 {n} 条，没 @ 我的需求可能推不过来，要问项目的会变多" if why else ""
+        return self.last
+
+
 def reply(t: Triage, host: Host, mid: str, text: str, *, seen: str = "", partial: bool = False, update: bool = False) -> dict[str, Any]:
     """不带 seen 只预览；带 seen 才发，且要求群里最新一条就是 seen（发之前必须看过最新消息）。"""
     # 钉钉把两个 $ 之间的字当公式吞掉（2026-12-29 给李丹的回复丢了半句），金额改写成「2.99 美元」，其余换成全角
@@ -1026,6 +1067,7 @@ def watch(t: Triage, cursor: str, interval: float = 5.0, *, host: Host | None = 
     first: dict[str, float] = {}
     tasks = Tasks(os.path.join(t.dir, "triage_tasks.json"))
     health, trouble, nagged = ListenHealth(t.dir), "", False
+    judge, judge_bad = JudgeHealth(host), False
     night = watch_rules.Night(t.dir)
 
     def say(x: dict[str, Any]) -> None:
@@ -1062,6 +1104,10 @@ def watch(t: Triage, cursor: str, interval: float = 5.0, *, host: Host | None = 
         if now_bad != trouble:
             print(json.dumps({"error": now_bad} if now_bad else {"info": "钉钉监听恢复正常"}, ensure_ascii=False), flush=True)
         trouble = now_bad
+        lazy = judge.problem()
+        if bool(lazy) != judge_bad:  # 积压条数一直在变，只在停和恢复时各说一次
+            judge_bad = bool(lazy)
+            say({"judge_stopped": "需求研判" + lazy, "note": "监听照常，消息不会丢；先按原因修好助手，再看积压有没有往下走"} if lazy else {"info": "需求研判恢复正常"})
         held = night.release()
         if held:
             say({"night_over": len(held), "items": held, "note": "夜间攒下的，现在开始处理：先看各群后来有没有变化，去重合并，再按急缓派活和回复"})
@@ -1236,6 +1282,7 @@ def round_up(t: Triage, host: Host, run: Callable[..., Any] = subprocess.run) ->
 
     jobs: dict[str, Callable[[], Any]] = {
         "health": lambda: ListenHealth(t.dir).problem() or "正常",
+        "judge": lambda: JudgeHealth(host).problem(once=True) or "正常",
         "share": lambda: share_disk(run),
         "sweep": lambda: sweep(t),
         "todo_sync": todo,

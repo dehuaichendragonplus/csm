@@ -14,13 +14,13 @@ import json
 import math
 import os
 import re
-import subprocess
 import threading
 import time
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
 import platform_compat
+import repostat
 
 DATA_DIR = platform_compat.default_data_dir()
 STATE_FILE = os.path.join(DATA_DIR, "learning.json")
@@ -200,12 +200,7 @@ def people_source(rows, limit=15, titles=None):
 # ---------------- 3. 模块归属 ----------------
 
 def _git(args, cwd, timeout=60):
-    try:
-        p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=timeout,
-                           encoding="utf-8", errors="replace", env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
-        return p.stdout if p.returncode == 0 else ""
-    except Exception:
-        return ""
+    return repostat.git_text(args, cwd, timeout)
 
 
 def build_module_index(repo, days=730):

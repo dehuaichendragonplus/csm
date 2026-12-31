@@ -542,6 +542,62 @@ class WatchListenTest(Base):
         h.problem(self.now + 700)
         self.assertIn("核对不了", h.problem(self.now + 2000))
 
+    def test_judge_health(self):
+        """需求研判停了要有人知道：2026-12-30 停了一天多，只是推送变慢、要问的变多，没有任何提示"""
+        now = {"state": "ok", "pending": 0, "at": "12-31 10:00"}
+        calls = []
+
+        class Fake:
+            def call(self, path, body=None):
+                calls.append(path)
+                return {"ai_status": dict(now)} if now else {"ok": False, "lost": True}
+        h = triage.JudgeHealth(Fake())
+        self.assertEqual(h.problem(1000), "")
+        self.assertEqual(h.problem(1010), "")
+        self.assertEqual(len(calls), 1)  # 监听每 5 秒一圈，不能每圈都查
+        now.update(state="need_profile", msg="工作画像文件读不出来", pending=576)
+        got = h.problem(1400)
+        self.assertIn("工作画像文件读不出来", got)
+        self.assertIn("576", got)
+        now.update(state="error", msg="超时", at="12-31 10:10")
+        self.assertEqual(h.problem(1800), "")  # 偶尔失败会自己重试，先不报
+        self.assertIn("超时", h.problem(2500))
+        now.update(state="running", msg="", at="12-31 10:20")
+        self.assertEqual(h.problem(2900), "")
+        self.assertIn("没有进展", h.problem(2900 + 1300))
+        now.update(state="ok", pending=0, at="12-31 11:00")
+        self.assertEqual(h.problem(4700), "")
+        now.clear()
+        self.assertEqual(h.problem(5100), "")  # 连不上助手另有提示，不重复报
+        now.update(state="error", msg="没登录", pending=3)
+        self.assertIn("没登录", triage.JudgeHealth(Fake()).problem(1000, once=True))
+
+        class Down:
+            def call(self, path, body=None):
+                raise RuntimeError("断了")
+        self.assertEqual(triage.JudgeHealth(Down()).problem(1000), "")
+        with self.assertRaises(RuntimeError):
+            triage.JudgeHealth(Down()).problem(1000, once=True)
+
+    def test_watch_says_judge_stopped_once(self):
+        """停和恢复各说一次；积压条数变了不重复说"""
+        self.put("logs/listen_state.json", {"pid": os.getpid(), "checked_at": self.now, "missing": []})
+        says, out, turns = ["停了：甲；积压 5 条", "停了：甲；积压 9 条", "", ""], [], []
+
+        class Stop(Exception):
+            pass
+
+        def sleep(_):
+            turns.append(1)
+            if len(turns) == len(says):
+                raise Stop
+        with mock.patch("builtins.print", side_effect=lambda x, **k: out.append(json.loads(x))), mock.patch.object(triage.time, "sleep", sleep), \
+                mock.patch.object(triage.JudgeHealth, "problem", lambda *_a, **_k: says[len(turns)]):
+            with self.assertRaises(Stop):
+                triage.watch(self.make(), os.path.join(self.dir, "c.json"))
+        got = [x.get("judge_stopped") or x["info"] for x in out if "judge_stopped" in x or "研判" in str(x.get("info"))]
+        self.assertEqual(got, ["需求研判停了：甲；积压 5 条", "需求研判恢复正常"])
+
     def run_watch(self, *rows, tasks=()):
         stamp = lambda ago: datetime.fromtimestamp(self.now - ago).strftime("%Y-%m-%d %H:%M:%S")  # noqa: E731
         self.put("logs/listen_state.json", {"pid": os.getpid(), "checked_at": self.now, "missing": []})

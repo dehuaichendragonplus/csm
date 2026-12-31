@@ -7,10 +7,13 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import subprocess
 from datetime import datetime
+
+import platform_compat
 
 MARK = "@@csm:"
 # --no-optional-locks：只读查询不去抢 index.lock，不和正在提交的人冲突
@@ -44,6 +47,28 @@ def _exec(cmd: list[str], timeout: int, cwd: str | None = None) -> str:
     if p.returncode != 0:
         raise RuntimeError((p.stderr or "").strip()[-200:] or f"退出码 {p.returncode}")
     return p.stdout
+
+
+def configured_hosts(path: str = "") -> list:
+    """projects.json 里的 repo_hosts；没配或读不出来就当都在本机。"""
+    try:
+        with open(path or os.path.join(platform_compat.default_data_dir(), "projects.json"), encoding="utf-8") as f:
+            return json.load(f).get("repo_hosts") or []
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
+def git_text(args: list[str], cwd: str, timeout: int = 20, hosts=None) -> str:
+    """只读 git 查询的输出，失败返回空串。仓库在别的机器上就到那台机器上跑：
+    2026-12-31 工作画像经共享盘逐个仓库跑 git log，一条要 30 秒以上，需求研判一直等着它；在算力机本地约 1 秒。"""
+    at = host_of(cwd, configured_hosts() if hosts is None else hosts)
+    try:
+        if at:
+            cmd = f"git --no-optional-locks -C {shlex.quote(at[1])} {shlex.join(args)}"
+            return _exec(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", at[0], cmd], timeout)
+        return _exec(["git", *args], timeout, cwd)
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
+        return ""
 
 
 def _sections(out: str) -> dict[str, str]:

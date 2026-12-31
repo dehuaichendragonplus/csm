@@ -274,7 +274,7 @@ class Wired(Base):
         self.addCleanup(setattr, triage, "sweep", old)
         r = triage.round_up(self.make(), Down(), lambda *a, **k: type("P", (), {"stdout": "完成，0 个失败", "stderr": ""})())
         self.assertIn("断了", r["broken"]["pending"])
-        self.assertIn("没查成：pending", r["conclusion"])  # 查不到不能当成没事
+        self.assertIn("没查成：judge、pending", r["conclusion"])  # 查不到不能当成没事
         self.assertEqual((r["missed"], r["working"], r["waiting"]), ([], [], []))
 
 

@@ -1,5 +1,7 @@
 """代码仓状态：本机仓库就地查；在别的机器上的仓库走 ssh，绝不经共享盘；一个失败不拖垮整轮"""
+import json
 import os
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -86,6 +88,30 @@ class TestCollect(unittest.TestCase):
     def test_truncated_remote_output_is_error(self):
         with self.assertRaises(RuntimeError):
             repostat._sections(repostat.MARK + "branch\nmain\n")
+
+    def test_git_text_runs_where_the_repo_lives(self):
+        done = mock.Mock(returncode=0, stdout="ok\n", stderr="")
+        args = ["log", "--author=陈 小明", "--format=%H\t%s"]
+        with mock.patch.object(repostat.subprocess, "run", return_value=done) as run:
+            self.assertEqual(repostat.git_text(args, "/Volumes/Work/A 1", hosts=HOSTS), "ok\n")
+            cmd = run.call_args[0][0]
+            self.assertEqual((cmd[0], cmd[-2]), ("ssh", "worker"))
+            self.assertEqual(shlex.split(cmd[-1]), ["git", "--no-optional-locks", "-C", "/Volumes/Work/A 1", *args])
+            self.assertIsNone(run.call_args[1]["cwd"])  # 不碰共享盘
+            repostat.git_text(args, "/Users/me/B", hosts=HOSTS)
+            self.assertEqual((run.call_args[0][0], run.call_args[1]["cwd"]), (["git", *args], "/Users/me/B"))
+        for ex in (subprocess.TimeoutExpired("ssh", 1), OSError("没有 ssh")):
+            with mock.patch.object(repostat.subprocess, "run", side_effect=ex):
+                self.assertEqual(repostat.git_text(args, "/Volumes/Work/A", hosts=HOSTS), "")
+
+    def test_hosts_come_from_projects_json(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "projects.json")
+            self.assertEqual(repostat.configured_hosts(f), [])
+            for text, want in (("{坏", []), ("[]", []), (json.dumps({"repo_hosts": HOSTS}), HOSTS)):
+                with open(f, "w", encoding="utf-8") as h:
+                    h.write(text)
+                self.assertEqual(repostat.configured_hosts(f), want)
 
 
 if __name__ == "__main__":

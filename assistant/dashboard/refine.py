@@ -731,7 +731,7 @@ def loop():
                 first = False
             if not workprofile.confirmed():  # 首次引导未完成：不做 AI 研判，只按规则兜底提醒
                 with lock:
-                    status.update(state="need_profile", msg="请先完成首次引导：授权 Claude 并确认工作画像")
+                    status.update(state="need_profile", msg=workprofile.user_problem() or "请先完成首次引导：授权 Claude 并确认工作画像")
                 for e in cands:
                     if e["rule_req"] and e["message_id"] not in notified:
                         notify_req(e)

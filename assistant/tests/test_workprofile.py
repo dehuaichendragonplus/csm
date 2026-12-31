@@ -1,6 +1,8 @@
+import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 
 os.environ["CSM_ASSISTANT_DATA"] = os.environ.get("CSM_ASSISTANT_DATA", "") if "csm-test-data-" in os.environ.get("CSM_ASSISTANT_DATA", "") else tempfile.mkdtemp()
@@ -85,6 +87,52 @@ class TestProfile(unittest.TestCase):
         workprofile.save_user(confirmed_at="2026-12-20 10:00")
         self.assertTrue(workprofile.confirmed())
         workprofile.save_user(notes="", confirmed_at="")
+
+    def test_broken_file_is_recovered(self):
+        """2026-12-30 文件末尾多出半截旧内容，读不出来就被当成没确认过画像，需求研判停了一天多"""
+        self.addCleanup(workprofile.save_user, notes="", confirmed_at="")
+        good = json.dumps({"notes": "补充", "confirmed_at": "2026-12-26 18:14"}, ensure_ascii=False, indent=1)
+        with open(workprofile.USER_FILE, "w", encoding="utf-8") as f:
+            f.write(good + '2-26 18:14"\n}')
+        self.assertTrue(workprofile.confirmed())
+        self.assertEqual(workprofile.user_problem(), "")
+        workprofile.save_user(notes="新补充")
+        with open(workprofile.USER_FILE, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"notes": "新补充", "confirmed_at": "2026-12-26 18:14"})
+
+    def test_unreadable_file_is_reported_and_kept(self):
+        self.addCleanup(workprofile.save_user, notes="", confirmed_at="")
+        bad = workprofile.USER_FILE + ".bad"
+        self.addCleanup(lambda: os.path.exists(bad) and os.remove(bad))
+        with open(workprofile.USER_FILE, "w", encoding="utf-8") as f:
+            f.write('{"notes": "写到一半')
+        self.assertFalse(workprofile.confirmed())
+        self.assertIn("读不出来", workprofile.user_problem())
+        workprofile.save_user(notes="x")  # 覆盖之前留一份，别把原来的内容弄没了
+        with open(bad, encoding="utf-8") as f:
+            self.assertIn("写到一半", f.read())
+        self.assertEqual(workprofile.user_problem(), "")
+
+    def test_concurrent_writes_keep_file_whole(self):
+        """面板点保存和后台重算画像会同时写，文件要一直完整，谁的字段都不能丢"""
+        self.addCleanup(workprofile.save_user, notes="", confirmed_at="", last_text="")
+        workprofile.save_user(confirmed_at="2026-12-26 18:14")
+        errors = []
+
+        def work(key, size):
+            try:
+                for i in range(150):
+                    workprofile.save_user(**{key: str(i % 10) * (size * (i % 5 + 1))})
+                    with open(workprofile.USER_FILE, encoding="utf-8") as f:
+                        json.load(f)
+            except Exception as ex:
+                errors.append(repr(ex))
+        ts = [threading.Thread(target=work, args=a) for a in (("notes", 50), ("last_text", 4000), ("other", 900))]
+        [x.start() for x in ts]
+        [x.join() for x in ts]
+        self.assertEqual(errors, [])
+        u = workprofile.load_user()
+        self.assertEqual((u["confirmed_at"], len(u["notes"]), len(u["last_text"])), ("2026-12-26 18:14", 250, 20000))
 
     def test_render(self):
         txt = workprofile.render({

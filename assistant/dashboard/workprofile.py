@@ -8,10 +8,12 @@ import hashlib
 import json
 import os
 import re
-import subprocess
+import shutil
+import tempfile
 import threading
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
 import agent
@@ -21,6 +23,7 @@ import jobtitle
 import learning
 import persona
 import platform_compat
+import repostat
 
 DATA_DIR = platform_compat.default_data_dir()
 PROFILE_FILE = os.path.join(DATA_DIR, "profile.json")
@@ -82,13 +85,7 @@ _cache = {"at": 0.0, "text": "", "data": None, "stale": False}
 
 
 def _git(args, cwd, timeout=20):
-    try:
-        p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=timeout,
-                           env=dict(os.environ, GIT_TERMINAL_PROMPT="0"),
-                           encoding="utf-8", errors="replace")
-        return p.stdout if p.returncode == 0 else ""
-    except Exception:
-        return ""
+    return repostat.git_text(args, cwd, timeout)
 
 
 def _scope_cfg():
@@ -126,22 +123,55 @@ def is_work(name, path_key, project_of=None):
     return any(path_key and path_key.lower().startswith(_path_key(r).lower() + "-") for r in work_roots())
 
 
-def load_user():
+_user_lock = threading.RLock()
+
+
+def _read_user():
+    """返回 (内容, 问题)。末尾多出内容的取前面完整的那段；整个读不出来才算有问题，不能当成「没确认过」悄悄停掉研判。"""
     try:
         with open(USER_FILE, encoding="utf-8") as f:
-            d = json.load(f)
-        return d if isinstance(d, dict) else {}
-    except Exception:
-        return {}
+            s = f.read()
+    except FileNotFoundError:
+        return {}, ""
+    except (OSError, ValueError) as ex:
+        return {}, f"工作画像文件读不出来：{str(ex)[:80]}"
+    try:
+        d, _ = json.JSONDecoder().raw_decode(s.lstrip())
+    except ValueError as ex:
+        return {}, f"工作画像文件坏了，读不出来：{str(ex)[:80]}"
+    return (d, "") if isinstance(d, dict) else ({}, "工作画像文件坏了，读不出来：内容不对")
+
+
+def load_user():
+    return _read_user()[0]
+
+
+def user_problem():
+    """画像文件有没有坏，好的返回空串"""
+    return _read_user()[1]
+
+
+def _update_user(**kw):
+    """改几个字段写回去。读改写要一起锁住，临时文件各用各的：
+    面板保存和后台重算共用过一个 .tmp，2026-12-30 写串后文件末尾多出半截，研判停了一天多。"""
+    with _user_lock:
+        d, bad = _read_user()
+        if bad and os.path.exists(USER_FILE):
+            shutil.copyfile(USER_FILE, USER_FILE + ".bad")  # 覆盖之前留一份，好找回内容
+        d.update(kw)
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(USER_FILE), prefix="workprofile.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(d, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, USER_FILE)
+        except BaseException:
+            os.path.exists(tmp) and os.remove(tmp)
+            raise
+        return d
 
 
 def save_user(**kw):
-    d = load_user()
-    d.update(kw)
-    tmp = USER_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(d, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, USER_FILE)
+    d = _update_user(**kw)
     invalidate()
     return d
 
@@ -180,10 +210,10 @@ def repo_activity(path, authors, days=DAYS, long_days=LONG_DAYS):
     """仓库里我的长期投入（近 long_days 天的提交总数、起止日期、活跃月数、高频主题）+ 近 days 天的提交"""
     last_any = _git(["log", "-1", "--format=%cd", "--date=short"], path).strip()
     rows = set()
-    for a in authors:
-        out = _git(["log", "--all", f"--since={long_days}.days", f"--author={a}", "--no-merges",
+    if authors:  # 几个 --author 是「或」的关系，一次查完
+        out = _git(["log", "--all", f"--since={long_days}.days", *[f"--author={a}" for a in authors], "--no-merges",
                     "--format=%H\t%cd\t%s", "--date=short"], path, timeout=60)
-        rows |= {tuple(l.split("\t", 2)) for l in out.splitlines() if l.count("\t") >= 2}
+        rows = {tuple(l.split("\t", 2)) for l in out.splitlines() if l.count("\t") >= 2}
     mine = sorted(((d, s) for _, d, s in rows), reverse=True)
     cutoff = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
     recent = [m for m in mine if m[0] >= cutoff]
@@ -426,10 +456,11 @@ def build(me, project_of, my_projects, verdicts=None, events_file=None, extra_re
         job = ""  # 本人补充里写明了别的工种，以本人为准，不再带上通讯录的职位
     authors = [a for a in dict.fromkeys([prof.get("git_email"), prof.get("git_name"), *(me or [])]) if a]
     repos = []
-    for d in [d for d in local_repos(extra_repos) if is_work(os.path.basename(d), _path_key(d), project_of)][:MAX_REPOS * 2]:
-        act = repo_activity(d, authors) if authors else {"total": 0, "first": "", "months": 0, "topics": [],
-                                                          "long_subjects": [], "mine": 0, "my_last": "",
-                                                          "subjects": [], "last_any": ""}
+    dirs = [d for d in local_repos(extra_repos) if is_work(os.path.basename(d), _path_key(d), project_of)][:MAX_REPOS * 2]
+    none = {"total": 0, "first": "", "months": 0, "topics": [], "long_subjects": [], "mine": 0, "my_last": "", "subjects": [], "last_any": ""}
+    with ThreadPoolExecutor(4) as pool:  # 研判要等画像算完，几个仓库同时查
+        acts = list(pool.map(lambda d: repo_activity(d, authors) if authors else dict(none), dirs))
+    for d, act in zip(dirs, acts):
         repos.append({"path": d, "name": os.path.basename(d), "project": project_of(os.path.basename(d)) or "", **act})
     repos.sort(key=lambda r: (r["total"], r["months"], r["mine"], r["last_any"]), reverse=True)
     repos = repos[:MAX_REPOS]
@@ -535,12 +566,7 @@ def get(me, project_of, my_projects, verdicts=None, events_file=None, extra_repo
     with _lock:
         _cache.update(at=now, text=text, data=data, stale=False)
     try:  # 落盘，重启后面板仍能展示上次生成的画像
-        d = load_user()
-        d.update(last_text=text, last_at=now)
-        tmp = USER_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(d, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, USER_FILE)
+        _update_user(last_text=text, last_at=now)
     except OSError:
         pass
     return text

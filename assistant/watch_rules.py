@@ -376,7 +376,7 @@ def digest(raw: dict[str, Any], items: dict[str, dict[str, Any]], said: list[dic
     todo: list[tuple[int, str, str]] = []
     wait: list[tuple[str, str]] = []
     maybe: list[str] = []
-    for k, ok, fix in (("health", "正常", "监听"), ("share", "正常", "共享盘")):
+    for k, ok, fix in (("health", "正常", "监听"), ("judge", "正常", "需求研判"), ("share", "正常", "共享盘")):
         if isinstance(raw.get(k), str) and raw[k] != ok:
             todo.append((0, "", f"{fix}：{raw[k]}"))
     for x in unanswered:
