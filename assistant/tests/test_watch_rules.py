@@ -154,6 +154,13 @@ class Wired(Base):
         self.assertIn("中途不回大厅", w.brief("fix", "A", "/w", "t"))
         self.assertIn("只读", w.brief("query", "A", "/w", "t"))
 
+    def test_new_sessions_open_on_worker(self):
+        s = w.where("/Volumes/Work/FoodFlow1")
+        for x in ("target=ssh", "host=算力机", "cwd=/Volumes/Work/FoodFlow1", "use_worktree=false"):
+            self.assertIn(x, s)
+        self.assertNotIn("ssh", w.where("/Users/me/SyncManager"))  # 总控本机的项目不往算力机开
+        self.assertIn("/Volumes/Work/FoodFlow1/CLAUDE.md", w.brief("fix", "FoodFlow1", "/Volumes/Work/FoodFlow1", "t"))
+
     def test_round_survives_a_broken_part(self):
         class Down:
             def call(self, *a, **k):

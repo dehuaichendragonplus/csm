@@ -207,9 +207,21 @@ def only_ack(text: str) -> bool:
 
 
 # ---------- 派活简报 ----------
+WORKER_ROOT, WORKER_HOST = "/Volumes/Work/", "算力机"  # 这个盘是算力机的本机硬盘；名字是桌面端里存的 SSH 连接名
+
+
+def where(path: str) -> str:
+    """会话开在哪台机器（用户 2026-12-31 定：新任务都开到算力机，不再经共享盘）。"""
+    if path.startswith(WORKER_ROOT):
+        return (f"开会话参数（不放进简报）：target=ssh host={WORKER_HOST} cwd={path} use_worktree=false。"
+                "连不上算力机就先排队并告诉用户，不改开到总控的共享盘上。")
+    return f"开会话参数（不放进简报）：cwd={path}（项目在总控本机，不在算力机上）。"
+
+
 COMMON = [
     "不要自己发钉钉，不改正式服和商店后台；汇报先说结论，没验证的写明没验证。",
-    "项目文件在算力机上：git 一律用 `ssh -n mac-worker 'git -C {path} …'`，提交信息用中文、从标准输入传；大范围搜索也在算力机上跑。遇到 index.lock 先查谁占用，不直接删。",
+    "先看 `hostname`：是 dedeMacBook-Pro 就说明你在算力机上，git、搜索、Unity 都在本机直接跑；不是就在总控上，git 一律用 `ssh -n mac-worker 'git -C {path} …'`，大范围搜索也 ssh 过去跑。提交信息用中文、从标准输入传。遇到 index.lock 先查谁占用，不直接删。",
+    "动手前先读项目自己的 CLAUDE.md：`{path}/CLAUDE.md` 和下一层同名工程目录里的那份，后者不会自动加载。",
     "能从本项目、在线表、兄弟项目查到依据的直接做并写明依据；界面问题照迁移来源项目的同一个界面做；多语言自己改。只有查不到依据的数值和玩法取舍才报我去问。",
     "工作区里别人没提交的改动不动、不还原、不带进提交。",
 ]
