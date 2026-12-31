@@ -189,6 +189,15 @@ class DigestTest(unittest.TestCase):
         self.assertIn("pending", self.go(pending=(), **{}) and w.digest({"pending": {"ok": False, "msg": "连不上助手", "lost": True}}, {}, [], [], set(), "我", at(self.NOW))["broken"])
 
 
+class StalePlaceTest(unittest.TestCase):
+    def test_idle_place_comes_first_when_blocking(self):
+        x = {"project": "A", "title": "甲", "ref": "s1", "hours": 3.2, "archived": False, "last": "已推送", "blocking": ["乙"]}
+        r = w.digest({"stale": [x, {**x, "project": "B", "archived": True, "blocking": []}]}, {}, [], [], set(), "我", at("2026-12-31 12:00:00"))
+        self.assertIn("A「甲」会话 3.2 小时没动，后面排着 乙", r["do_now"][0])
+        self.assertIn("task close --ref s1", r["do_now"][0])
+        self.assertIn("会话已归档", r["do_now"][1])
+
+
 class SweepTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

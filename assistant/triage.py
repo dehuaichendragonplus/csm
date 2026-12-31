@@ -12,6 +12,7 @@
   python3 assistant/triage.py watch                       # 持续输出找我的新消息（每行一个 JSON）
   python3 assistant/triage.py eval -n 40                  # 用历史消息和需求研判的项目对比
   python3 assistant/triage.py pending                     # 助手浮窗上还剩哪些待办
+  python3 assistant/triage.py go --kind fix|query|check|pack --project P --title 标题 --msg <消息ID> [--ref 单号] [--text -]   # 派活一步到位：占位、贴 OK、出简报
   python3 assistant/triage.py task add --ref <消息ID或单号> --project P --title 标题 [--session <会话ID>] [--readonly]
                                                         # 同项目的修改排队，只读的（--readonly）可同时做：返回 open 才开工，queued 就等，taken 是网关已经在做
   python3 assistant/triage.py task list | task close --ref <消息ID或单号>   # 会给出下一个该做的，或该关的编辑器
@@ -37,6 +38,8 @@ action：dispatch 直接派到 path；ask 归属没把握，先问；general 和
 from __future__ import annotations
 
 import argparse
+import dataclasses
+import glob
 import json
 import os
 import re
@@ -95,6 +98,10 @@ THIS_RE = re.compile(r"(这个?|该)(老|新)?(项目|游戏|产品)")
 GATEWAY_WAIT_SEC = 120  # 网关分诊要几秒到几十秒，单发的图片还会先等 45 秒文字；这么久没登记就不等了
 MEDIA = (("图片", re.compile(r"\[(?:图片|图片消息)[^\]]*\]")), ("语音", re.compile(r"\[(?:语音|语音消息)[^\]]*\]")), ("文件", re.compile(r"\[(?:文件|视频)[^\]]*\]")))
 VERDICT_WAIT_SEC = 150  # 需求研判约 20 秒一批，等不到也照样放行
+DIRECT = ("单聊", "@我", "引用我", "点名")  # 一看就是找我的，不等研判先推；研判只影响项目归属，出来后再补一句
+IMAGE_WAIT = 60  # 带图的等一等：项目名常常只在图里，研判会先识图
+OWED_SEC = 15 * 60  # 先推出去的，这么久内研判出来了还值得补一句
+PURE_MIN, PURE_OTHER = 5, 0.1  # 群里至少看过这么多条、聊别的项目不超过一成，群名才信得过（「roommatch核心讨论」有三成在聊别的）
 JUDGE_DOWN_WAIT = 15  # 研判停着时不白等 150 秒（2026-12-30 起停了一天多，每条都晚推两分半）；留几秒让连发的几条一起到
 SAME_SEC = 5 * 60  # 同一个人在同一个群里接着说的，隔这么久以内多半是同一件事
 TAIL_BYTES = 800_000
@@ -463,13 +470,36 @@ class Triage:
         other = lambda m: any(h[0].path not in own for h in self.assigner.rule_hits(m.group(0)))  # noqa: E731
         return REF_RE.sub(lambda m: "参照别的项目" if other(m) else m.group(0), text)
 
-    def topic(self, e: dict[str, Any], evs: list[dict[str, Any]]) -> Any:
-        """这个群刚才在聊的项目：最近 20 分钟里只点过一个项目的名才算，点过两个就说不准。"""
+    def talked(self, e: dict[str, Any], evs: list[dict[str, Any]]) -> dict[str, Any]:
+        """这个群最近 20 分钟里点过名的项目：路径 → 项目。"""
         now, found = _ts(e), {}
         for x in evs:
             if x.get("conversation_id") == e.get("conversation_id") and x.get("message_id") != e.get("message_id") and 0 <= now - _ts(x) <= TOPIC_SEC:
                 found.update({h[0].path: h[0] for h in self.assigner.rule_hits(self._drop_refs(BRANCH_RE.sub("某分支", self._said(x, e)), e.get("chat") or ""))})
+        return found
+
+    def topic(self, e: dict[str, Any], evs: list[dict[str, Any]]) -> Any:
+        """这个群刚才在聊的项目：只点过一个项目的名才算，点过两个就说不准。"""
+        found = self.talked(e, evs)
         return next(iter(found.values())) if len(found) == 1 else None
+
+    def pure(self, e: dict[str, Any], evs: list[dict[str, Any]], vs: dict[str, Any], project: str) -> bool:
+        """这个群平时是不是只聊群名上的项目。拿最近的研判和人工纠正数，看得太少也不算。"""
+        fixes = self.fixes()
+        seen = [p for x in evs if x.get("conversation_id") == e.get("conversation_id") and x.get("message_id") != e.get("message_id")
+                for p in [(fixes.get(x["message_id"]) or vs.get(x["message_id"]) or {}).get("project")] if p]
+        return len(seen) >= PURE_MIN and sum(p != project for p in seen) <= len(seen) * PURE_OTHER
+
+    def settle(self, e: dict[str, Any], before: dict[str, Any], v: dict[str, Any]) -> dict[str, Any] | None:
+        """先推出去的消息，研判后来有了结论：当时没定项目的给出项目，已经派了但对不上的提醒核对。没有新信息返回 None。"""
+        p = self.registry.find_by_name(v.get("project") or "")
+        if p is None:
+            return None
+        if before.get("action") == "ask":
+            return {"project": p.name, "path": p.path, "action": "dispatch", "note": f"研判出来了，项目是 {p.name}：还没派就按这个派，已经派了不用理"}
+        if before.get("action") == "dispatch" and p.name not in (before.get("projects") or [before.get("project")]):
+            return {"project": before.get("project"), "action": "ask", "note": f"先核对再往下做：推送时定的是 {before.get('project')}，研判认为是 {p.name}"}
+        return None
 
     def route(self, e: dict[str, Any], evs: list[dict[str, Any]] | None = None, *, hint: bool = True) -> dict[str, Any]:
         """hint=False：不看需求研判的结论（评测时用，避免拿答案当线索）。"""
@@ -509,6 +539,11 @@ class Triage:
                 # 本人没点名、上文也没在聊别的项目，AI 只凭「像」猜：几个项目玩法相近，群名比它可靠（2026-12-31 晓悠在 ProjectASMR2开发 要包，猜成了 RoomMatch2）
                 p = self.registry.find_by_path(next(iter(chat_named)))
                 a = Assignment(project=p, confidence=0.8, source="chat", reason=f"正文没点名，群名是 {p.name}；按内容猜的是 {a.project.name}", candidates=[a.project])
+        if (a.project is not None and a.source == "ai" and a.confidence >= 0.8 and len(a.projects) < 2 and not said and chat_named == weak == {a.project.path}
+                and not set(self.talked(e, evs)) - chat_named and self.pure(e, evs, vs, a.project.name)):
+            # 正文没点名，但 AI 的判断、群名、群里刚才和平时聊的都是同一个项目。2026-12-29 到 31 这样的 42 条全对，没必要再停下来问
+            conf = max(conf, self.auto)
+            a = dataclasses.replace(a, reason=f"{a.reason}；群名和群里平时聊的都是它"[:300])
         if chat_named and len(chat_named) == 1 and not said and self.alert(e):
             p = self.registry.find_by_path(next(iter(chat_named)))  # 机器人按项目发到各自的群，不像人会在群里聊别的项目
             a, conf = Assignment(project=p, confidence=0.9, source="chat", reason=f"机器人发到 {p.name} 群的问题"), 0.9
@@ -1068,6 +1103,7 @@ def watch(t: Triage, cursor: str, interval: float = 5.0, *, host: Host | None = 
     tasks = Tasks(os.path.join(t.dir, "triage_tasks.json"))
     health, trouble, nagged = ListenHealth(t.dir), "", False
     judge, judge_bad = JudgeHealth(host), False
+    owed: dict[str, dict[str, Any]] = {}  # 没等研判就推出去的
     night = watch_rules.Night(t.dir)
 
     def say(x: dict[str, Any]) -> None:
@@ -1118,6 +1154,19 @@ def watch(t: Triage, cursor: str, interval: float = 5.0, *, host: Host | None = 
         except TimeoutError as ex:
             say({"error": str(ex)})
         evs, vs = t.events(), t.verdicts()
+        for mid, x in list(owed.items()):
+            if mid not in vs:
+                if time.time() > x["until"]:
+                    del owed[mid]
+                continue
+            del owed[mid]
+            more = t.settle(x["e"], x["route"], vs[mid])
+            if more and (x["lane"] in (watch_rules.AGENT, watch_rules.SESSION) or more["action"] == "ask"):
+                out = {"update_of": mid, "time": x["e"].get("create_time"), "chat": x["e"].get("chat"), "sender": x["e"].get("sender"), **more, "text": x["body"][:200]}
+                if more["action"] == "dispatch":
+                    to = watch_rules.lane(x["body"], why=x["why"], project=more["project"], action="dispatch", msg=mid, names=t.names, open_tasks=tasks.open(more["project"]))
+                    out.update(lane=to["to"], do=f"{to['why']}（{to['cost']}）", cmd=to.get("cmd") or "")
+                say(out)
         patience = JUDGE_DOWN_WAIT if t.judge_down(evs, vs) else VERDICT_WAIT_SEC
         refs = {x for k in tasks.open() for x in k["refs"]}
         taken = {x for k in tasks.all() if k.get("owner") != GATEWAY and k.get("status") not in ("handoff", "handed") for x in k["refs"]}
@@ -1155,7 +1204,9 @@ def watch(t: Triage, cursor: str, interval: float = 5.0, *, host: Host | None = 
                 closing = t.closing(e, evs) if t.jira(e) else False
                 if closing is None:
                     continue
-                if v is None and not own and not t.jira(e) and not t.build_failed(e) and not t.build_done(e) and time.time() - seen < patience:
+                direct = not own and t.mine(e) in DIRECT
+                wait = patience if not direct else min(IMAGE_WAIT, patience) if "[图片" in (e.get("content") or "") else 0
+                if v is None and not own and not t.jira(e) and not t.build_failed(e) and not t.build_done(e) and time.time() - seen < wait:
                     continue
                 if not own and t.build_done(e):
                     line = {**t.build_line(e, evs), "late": late_note(e, evs, False)}
@@ -1206,6 +1257,8 @@ def watch(t: Triage, cursor: str, interval: float = 5.0, *, host: Host | None = 
                     if night.hold(line):
                         line["night"] = "只记不办：不派活、不回复、不贴手势，9 点后会一次交出来；是 20:00 前已开工任务的后续才照常转给会话"
                         line.update(do="", cmd="")  # 免得一边说只记不办，一边说现在就派
+                    elif v is None and direct:
+                        owed[mid] = {"e": e, "route": r, "lane": to["to"], "why": why, "body": body, "until": time.time() + OWED_SEC}
                     say(line)
             done.add(mid)
             first.pop(mid, None)
@@ -1231,6 +1284,92 @@ def thumbs(t: Triage, mids: list[str], react: Callable[[str, str], tuple[bool, s
             ok, err = react(e.get("conversation_id") or "", mid)
             out.append({"msg": mid, "ok": ok, **({"err": err} if err else {})})
     return out
+
+
+# ---------- 占位有没有人在做 ----------
+SESSION_FILES = os.path.expanduser("~/Library/Application Support/Claude*/claude-code-sessions/*/*/")  # 桌面端给每个会话存的概况，两个 Claude 都看
+IDLE_SEC = 3600
+
+
+def session_state(sid: str, root: str = "") -> dict[str, Any]:
+    """会话最后什么时候动过、收尾时说了什么。只读桌面端的概况；查不到返回空，不猜。"""
+    if not re.fullmatch(r"local_[0-9a-f-]{36}", sid or ""):
+        return {}
+    for f in glob.glob(os.path.join(root or SESSION_FILES, f"{sid}.json")):
+        d = _load(f, {})
+        at = d.get("lastActivityAt") if isinstance(d, dict) else None
+        if isinstance(at, (int, float)):
+            wrap = d.get("turnWrapUp") if isinstance(d.get("turnWrapUp"), dict) else {}
+            return {"idle": max(0, int(time.time() - at / 1000)), "archived": bool(d.get("isArchived")), "last": " ".join(str(wrap.get("description") or d.get("lastTurnReport") or "").split())[:200]}
+    return {}
+
+
+def stale(rows: list[dict[str, Any]], state: Callable[[str], dict[str, Any]] = session_state) -> list[dict[str, Any]]:
+    """登记着「在做」、会话却停了很久的任务。它占着位置，同项目后面的修改都开不了工。只提醒核对，不自动关：
+    停下来可能是做完了没人关，也可能在等用户答复。"""
+    out = []
+    for x in rows:
+        if x.get("status") != "open" or x.get("owner") == GATEWAY or x.get("place") == READONLY:
+            continue
+        st = state(x.get("session") or "")
+        since = "" if x.get("session") else str(x.get("at") or "")
+        if not st and since:  # 占了位却一直没补上会话，多半是没开成
+            try:
+                st = {"idle": int(time.time() - datetime.strptime(since, "%Y-%m-%d %H:%M:%S").timestamp()), "archived": False, "last": "一直没登记会话，可能没开成"}
+            except ValueError:
+                pass
+        if st and (st["archived"] or st["idle"] >= IDLE_SEC):
+            out.append({"project": x["project"], "title": x["title"], "ref": x.get("session") or (x.get("refs") or [""])[0], "hours": round(st["idle"] / 3600, 1), "archived": st["archived"], "last": st["last"],
+                        "blocking": [y["title"] for y in rows if y.get("status") == "queued" and conflicts(x, y)]})
+    return out
+
+
+def register(t: Triage, ts: Tasks, refs: list[str], project: Any, session: str = "", title: str = "", readonly: bool = False) -> dict[str, Any]:
+    """占位。返回登记的那一行；要排队时说清楚前面是谁，前面那个停了很久也一起说。"""
+    row = ts.add(refs, project.name, session, title, READONLY if readonly else "")
+    if row["status"] == "taken":
+        return {**row, "msg": "网关正在做这条，不用再派；只跟进度"}
+    rows = ts.open(project.name)
+    ahead = [x["title"] + ("（网关在做）" if x.get("owner") == GATEWAY else "") for x in rows if x["status"] == "open" and x["refs"] != row["refs"] and conflicts(x, row)]
+    out = {**row, "path": project.path, "unity": unity_editors(project.path), "learned": learn_from_task(t, refs, project.name)}
+    if row["status"] == "queued":
+        out["msg"] = f"同项目还有修改任务在做，先排队（只查不改的加 --readonly）：{'、'.join(ahead)}"
+        idle = stale(rows)
+        if idle:
+            out["stale"] = idle
+            out["msg"] += "。前面的会话已经停了很久：先核对，做完了就 task close，再登记一次就轮到这个"
+    return out
+
+
+def go(t: Triage, kind: str, project: Any, title: str, mid: str = "", ref: str = "", extra: str = "", *, react: Callable[[str, str], tuple[bool, str]] | None = None) -> tuple[dict[str, Any], str]:
+    """派活一步到位：占位（要改东西的才占）、贴 OK、出简报。返回 (结果, 简报)；没轮到、不该派时简报为空。"""
+    e = next((x for x in t.events(3_000_000) if x["message_id"] == mid), None) if mid else None
+    if mid and e is None:
+        return {"ok": False, "msg": "找不到这条消息"}, ""
+    if kind == "fix" and not (ref or mid):
+        return {"ok": False, "msg": "要改东西的任务得有来源：--msg 消息ID 或 --ref 单号"}, ""
+    mine = e is not None and (e.get("sender") == t.me or t.in_gateway_group(e))
+    if e is not None and not mine and watch_rules.Night(t.dir).on():
+        return {"ok": False, "msg": "夜间只记不办，9 点后再派；用户今晚放开了就先 night off。是已开工任务的后续，直接转给那个会话"}, ""
+    ts, out = Tasks(os.path.join(t.dir, "triage_tasks.json")), {"ok": True, "status": "派给后台分身", "project": project.name}
+    if kind == "fix":
+        refs = list(dict.fromkeys(x for x in (ref, mid) if x))
+        row = register(t, ts, refs, project, title=title)
+        out.update({k: row[k] for k in ("status", "session", "msg", "stale", "unity", "learned") if row.get(k)}, ref=refs[0])
+    if e is not None and not mine and not BOT_RE.search(e.get("sender") or "") and not t.jira(e) and out["status"] != "taken":
+        react = react or (lambda conv, m: DwsGroupPollInbound(conv).add_reaction(m, "OK"))
+        err = ts.ack(mid, lambda: react(e.get("conversation_id") or "", mid))
+        out["ack"] = err or "已贴 OK"
+    if out["status"] in ("queued", "taken"):
+        return out, ""
+    if out.get("session"):
+        out["msg"] = "这个来源已经有会话在做：用 SendMessage 补给它，不另开"
+        return out, ""
+    path = watch_rules.real_path(project.path)
+    if kind == "fix":
+        out["next"] = f"开会话，开好后补登记：task add --ref {out['ref']} --project {project.name} --session 会话ID；没开成就 task close --ref {out['ref']}"
+    text = ("派给后台分身，不用开会话。" if kind in ("check", "query") else watch_rules.where(path)) + "\n\n" + watch_rules.brief(kind, project.name, path, title, e)
+    return out, text + (f"\n补充（目标、完成标准、已查到的）：\n{extra.strip()}" if extra.strip() else "")
 
 
 def sweep(t: Triage, since: str = "") -> dict[str, Any]:
@@ -1288,6 +1427,7 @@ def round_up(t: Triage, host: Host, run: Callable[..., Any] = subprocess.run) ->
         "todo_sync": todo,
         "pending": due,
         "tasks": lambda: [{k: x.get(k) for k in ("project", "title", "status", "session")} for x in Tasks(os.path.join(t.dir, "triage_tasks.json")).open()],
+        "stale": lambda: stale(Tasks(os.path.join(t.dir, "triage_tasks.json")).open()),
         "decisions": lambda: [{k: x.get(k) for k in ("id", "title", "project")} for x in decision.rows(decision_dir(t.dir)) if decision.is_open(x)],
         "review_due": lambda: review(t)["due"],
     }
@@ -1431,6 +1571,13 @@ def main() -> int:
     bf.add_argument("--project", required=True)
     bf.add_argument("--title", required=True)
     bf.add_argument("--msg", default="")
+    gg = sub.add_parser("go", help="派活一步到位：占位（fix 才占）、给原消息贴 OK、出简报")
+    gg.add_argument("--kind", choices=list(watch_rules.BRIEF), required=True)
+    gg.add_argument("--project", required=True)
+    gg.add_argument("--title", required=True)
+    gg.add_argument("--msg", default="", help="来源消息 ID")
+    gg.add_argument("--ref", default="", help="Jira 单号")
+    gg.add_argument("--text", default="", help="补充目标、完成标准、已查到的；- 表示从标准输入读")
     pk = sub.add_parser("pkg", help="核安装包（在算力机上跑）：版本、code、包名、签名、16 KB、ironSource、包内资源")
     pk.add_argument("source", nargs="+", help="算力机上的文件路径；带下载码的链接用 - 从标准输入给，一行一个")
     pk.add_argument("--version", default="", help="应该是哪个版本号")
@@ -1476,13 +1623,7 @@ def main() -> int:
             p = t.registry.find_by_name(a.project)
             if p is None:
                 ap.error("--project 要写已登记的项目名")
-            row = ts.add(a.ref, p.name, a.session, a.title, READONLY if a.readonly else "")
-            if row["status"] == "taken":
-                say({**row, "msg": "网关正在做这条，不用再派；只跟进度"})
-                return 0
-            ahead = [x["title"] + ("（网关在做）" if x.get("owner") == GATEWAY else "") for x in ts.open(p.name) if x["status"] == "open" and x["refs"] != row["refs"] and conflicts(x, row)]
-            learned = learn_from_task(t, a.ref, p.name)
-            say({**row, "path": p.path, "unity": unity_editors(p.path), "learned": learned, **({"msg": f"同项目还有修改任务在做，先排队（只查不改的加 --readonly）：{'、'.join(ahead)}"} if row["status"] == "queued" else {})})
+            say(register(t, ts, a.ref, p, a.session, a.title, a.readonly))
         else:
             closed = [x for r in a.ref for x in ts.close(r)]
             nxt = {}
@@ -1561,6 +1702,15 @@ def main() -> int:
         print(("派给后台分身，不用开会话。" if a.kind == "check" else watch_rules.where(path)) + "\n")
         print(watch_rules.brief(a.kind, p.name, path, a.title, src))
         return 0
+    if a.cmd == "go":
+        p = t.registry.find_by_name(a.project)
+        if p is None:
+            ap.error("--project 要写已登记的项目名")
+        res, text = go(t, a.kind, p, a.title, a.msg, a.ref, sys.stdin.read() if a.text == "-" else a.text)
+        say(res)
+        if text:
+            print("\n----- 简报 -----\n" + text)
+        return 0 if res["ok"] else 1
     if a.cmd == "ok":
         res = thumbs(t, a.msg)
         if a.done and all(x["ok"] for x in res):

@@ -12,7 +12,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from gateway.projects import ProjectRegistry  # noqa: E402
 from datetime import datetime  # noqa: E402
 
-import triage  # noqa: E402
+import triage
+import watch_rules  # noqa: E402
 from triage import _append, learn_from_task, review, Tasks, Triage, pending, reply, split_quote, unity_editors  # noqa: E402
 from gateway.claims import READONLY  # noqa: E402
 
@@ -267,6 +268,24 @@ class TriageTest(Base):
         self.assertEqual((r["action"], r["candidates"]), ("ask", ["RoomMatch2"]))
         t = self.make({"project": "RoomMatch2", "confidence": 0.95, "basis": "explicit", "reason": "群名"})
         self.assertEqual(t.route(e, [])["action"], "ask")
+
+    def test_pure_chat_name_dispatches(self):
+        """AI、群名、群里平时聊的都是同一个项目：直接派，不用再问"""
+        t = self.make({"project": "RoomMatch2", "confidence": 0.9, "basis": "context", "reason": "群名"})
+        e = ev("商店图不用换", chat="RoomMatch 开发")
+        old = [ev("旧的", f"o{i}", when="2026-12-28 12:00:00") for i in range(10)]
+        verdicts = lambda *other: self.put("ai_reqs.json", {f"o{i}": {"project": "FindTM2" if i in other else "RoomMatch2"} for i in range(10)})  # noqa: E731
+        verdicts(3)
+        r = t.route(e, old)
+        self.assertEqual((r["project"], r["action"]), ("RoomMatch2", "dispatch"))
+        self.assertEqual(t.route(e, old[:4])["action"], "ask")  # 看得太少，不知道这个群聊不聊别的
+        self.assertEqual(t.route(e, [*old, ev("findtm2 是双端吗", "n", when="2026-12-29 11:55:00")])["action"], "ask")  # 刚在聊别的项目
+        self.assertEqual(t.route({**e, "kind": "all-direct"}, old)["action"], "ask")  # 单聊照旧
+        verdicts(3, 4)
+        self.assertEqual(t.route(e, old)["action"], "ask")  # 混聊的群，像「roommatch核心讨论」
+        verdicts(3)
+        low = self.make({"project": "RoomMatch2", "confidence": 0.7, "basis": "context", "reason": "猜的"})
+        self.assertEqual(low.route(e, old)["action"], "ask")
 
     def test_chat_name_fills_in_a_work_request(self):
         """2026-12-31 邓豪在 BubbleWord3研发 说「打个最新的debug包」，没认出项目"""
@@ -653,11 +672,48 @@ class WatchListenTest(Base):
         self.assertEqual([(x["msg"], x["lane"]) for x in log], [("q", "后台分身查"), ("f", "排给项目会话")])  # 打包完成不算分诊，不计入复盘
 
     def test_does_not_wait_for_a_stopped_judge(self):
-        rows = [(200 + i, ev(f"第 {i} 条", f"m{i}")) for i in range(6)] + [(60, ev("@陈小明 roommatch 好了吗", "x", mentioned=True))]
+        rows = [(200 + i, ev(f"第 {i} 条", f"m{i}")) for i in range(6)] + [(90, ev("@小王 roommatch 要不要分开？", "ask", sender="陈小明")), (60, ev("分开吧", "x"))]
         with mock.patch.object(triage, "JUDGE_DOWN_WAIT", 0), mock.patch.object(Triage, "verdicts", return_value={}):
             self.assertIn("x", self.run_watch(*rows)[0])
         with mock.patch.object(Triage, "verdicts", return_value={"m0": {}}):
             self.assertNotIn("x", self.run_watch(*rows)[0])  # 研判正常时照旧等结论
+
+    def test_direct_messages_do_not_wait_for_the_judge(self):
+        """@我、单聊、引用、点名一看就是找我的：先推，研判后补（2026-12-31 中位多等了 168 秒）"""
+        rows = [(3, ev("@陈小明 roommatch 好了吗", "at", mentioned=True)), (3, ev("在吗", "dm", kind="all-direct", conv="d")), (3, ev("陈小明 看下", "name")),
+                (3, ev("@陈小明 [图片消息](mediaId=@x) 这个改下", "pic", mentioned=True)), (3, ev("这个要改", "other"))]
+        with mock.patch.object(Triage, "verdicts", return_value={}):
+            self.assertEqual(set(self.run_watch(*rows)[0]), {"at", "dm", "name"})  # 带图的等识图，没点我的等研判
+
+    def test_late_verdict_adds_what_was_missing(self):
+        """先推时没定下项目，研判出来后补一句；没有新信息就不出声"""
+        turns, out = [], []
+
+        class Stop(Exception):
+            pass
+
+        def sleep(_):
+            turns.append(1)
+            if len(turns) == 3:
+                raise Stop
+        self.put("logs/listen_state.json", {"pid": os.getpid(), "checked_at": self.now, "missing": []})
+        self.put("triage_cursor.json", [])
+        now = datetime.fromtimestamp(self.now).strftime("%Y-%m-%d %H:%M:%S")
+        with open(os.path.join(self.dir, "logs", "events.jsonl"), "w", encoding="utf-8") as f:
+            for e in (ev("@陈小明 第 5 关进不去，改一下", "a", mentioned=True, when=now), ev("@陈小明 roommatch 第 6 关改一下", "b", mentioned=True, when=now, conv="c2"),
+                      ev("@陈小明 roommatch 第 7 关改一下", "c", mentioned=True, when=now, conv="c3")):
+                f.write(json.dumps(e, ensure_ascii=False) + "\n")
+        vs = {"a": {"project": "FindTM2"}, "b": {"project": "FindTM2"}, "c": {"project": "RoomMatch2"}}
+        with mock.patch("builtins.print", side_effect=lambda x, **k: out.append(json.loads(x))), mock.patch.object(triage.time, "sleep", sleep), \
+                mock.patch.object(watch_rules.Night, "on", lambda *_: False), mock.patch.object(Triage, "verdicts", lambda _: vs if turns else {}):
+            with self.assertRaises(Stop):
+                triage.watch(self.make(), os.path.join(self.dir, "triage_cursor.json"))
+        more = {x["update_of"]: x for x in out if x.get("update_of")}
+        self.assertEqual(set(more), {"a", "b"})
+        self.assertEqual((more["a"]["project"], more["a"]["lane"]), ("FindTM2", "排给项目会话"))
+        self.assertIn("go --kind fix --project FindTM2", more["a"]["cmd"])
+        self.assertIn("先核对", more["b"]["note"])
+        self.assertNotIn("cmd", more["b"])
 
     def test_backfilled_message_already_dispatched_is_skipped(self):
         for status in ("open", "closed"):
@@ -676,6 +732,88 @@ class PendingTest(unittest.TestCase):
              "jira": {"mine": [{"key": "A-1", "mapped_project": "A"}, {"key": "B-1", "mapped_project": "B"}]}}
         got = pending(d, datetime(2026, 12, 29, 12, 0))
         self.assertEqual([(x["type"], x["id"]) for x in got], [("我答应的", "p1"), ("新需求", "r1"), ("Jira", "A-1")])
+
+
+class GoTest(Base):
+    def setUp(self):
+        super().setUp()
+        for m in (mock.patch.object(watch_rules.Night, "on", lambda *_: self.night), mock.patch.object(triage, "unity_editors", lambda *_: [])):
+            m.start()
+            self.addCleanup(m.stop)
+        self.night, self.acked = False, []
+        os.makedirs(os.path.join(self.dir, "logs"), exist_ok=True)
+        with open(os.path.join(self.dir, "logs", "events.jsonl"), "w", encoding="utf-8") as f:
+            for e in (ev("roommatch 第 5 关改一下", "m1"), ev("roommatch 第 6 关改一下", "m2"), ev("roommatch 好了吗", "q"), ev("改一下", "me", sender="陈小明")):
+                f.write(json.dumps(e, ensure_ascii=False) + "\n")
+
+    def go(self, kind="fix", mid="m1", react=None, **kw):
+        t = self.make()
+        return triage.go(t, kind, t.registry.find_by_name("RoomMatch2"), "改关卡", mid, react=react or (lambda conv, m: (self.acked.append((conv, m)) or True, "")), **kw)
+
+    def rows(self):
+        return Tasks(os.path.join(self.dir, "triage_tasks.json")).open()
+
+    def test_one_step(self):
+        res, text = self.go(extra="完成标准：第 5 关能过")
+        self.assertEqual((res["status"], res["ack"], self.acked), ("open", "已贴 OK", [("c1", "m1")]))
+        self.assertEqual([x["refs"] for x in self.rows()], [["m1"]])
+        self.assertIn("第 5 关改一下", text)
+        self.assertIn("完成标准：第 5 关能过", text)
+        self.assertIn("task close --ref m1", res["next"])
+        res, text = self.go(mid="m2")  # 同项目还在做：排队，手势照贴，不出简报免得顺手就派了
+        self.assertEqual((res["status"], text, len(self.acked)), ("queued", "", 2))
+        self.assertNotIn("stale", res)
+
+    def test_query_takes_no_place(self):
+        res, text = self.go("query", "q")
+        self.assertTrue(res["ok"] and text)
+        self.assertEqual(self.rows(), [])
+
+    def test_stops_when_it_should(self):
+        self.assertFalse(self.go(mid="nope")[0]["ok"])
+        self.assertFalse(self.go(mid="")[0]["ok"])
+        self.night = True
+        self.assertFalse(self.go()[0]["ok"])
+        self.assertEqual((self.rows(), self.acked), ([], []))  # 夜里不占位也不贴手势
+        self.assertTrue(self.go(mid="me")[0]["ok"])  # 用户本人给的随时做，不给自己贴
+        self.assertEqual(self.acked, [])
+
+    def test_ack_failure_does_not_block(self):
+        with mock.patch.object(triage.time, "sleep"), mock.patch("gateway.claims.time.sleep"):
+            res, text = self.go(react=lambda *_: (False, "网断了"))
+        self.assertEqual((res["status"], res["ack"], bool(text)), ("open", "网断了", True))
+
+    def test_already_being_done(self):
+        Tasks(os.path.join(self.dir, "triage_tasks.json")).add(["m1"], "RoomMatch2", "s1", "甲")
+        res, text = self.go()
+        self.assertEqual((res["session"], text), ("s1", ""))
+        self.assertIn("SendMessage", res["msg"])
+
+    def test_queue_names_the_idle_one_in_front(self):
+        Tasks(os.path.join(self.dir, "triage_tasks.json")).add(["m1"], "RoomMatch2", "s1", "甲")
+        with mock.patch.object(triage.stale, "__defaults__", (lambda sid: {"idle": 7200, "archived": False, "last": "已推送"},)):
+            res, _ = self.go(mid="m2")
+        self.assertEqual((res["stale"][0]["hours"], res["stale"][0]["last"]), (2.0, "已推送"))
+        self.assertIn("task close", res["msg"])
+
+
+class StaleTest(unittest.TestCase):
+    def test_idle_sessions(self):
+        row = lambda s, status="open", project="A", **kw: {"project": project, "title": s, "status": status, "session": s, "refs": [s + "-r"], "at": "2026-12-30 10:00:00", **kw}  # noqa: E731
+        st = {"old": {"idle": 7200, "archived": False, "last": "推了"}, "busy": {"idle": 60, "archived": False, "last": ""}, "gone": {"idle": 60, "archived": True, "last": ""}, "ro": {"idle": 9999, "archived": False, "last": ""}}
+        got = triage.stale([row("old"), row("wait", "queued"), row("busy", project="B"), row("gone", project="C"), row("ro", place=triage.READONLY, project="D"), row("unknown", project="E"),
+                            {**row("x", project="F"), "session": ""}], lambda s: st.get(s, {}))
+        self.assertEqual([(x["project"], x["ref"], x["blocking"]) for x in got], [("A", "old", ["wait"]), ("C", "gone", []), ("F", "x-r", [])])  # 查不到的不猜
+
+    def test_reads_desktop_record(self):
+        sid = "local_1a3546b9-0c63-4ab0-8cf2-736706e25f0e"
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(triage.session_state(sid, d), {})
+            with open(os.path.join(d, sid + ".json"), "w", encoding="utf-8") as f:
+                json.dump({"lastActivityAt": (time.time() - 7200) * 1000, "isArchived": False, "turnWrapUp": {"description": "已推送"}}, f)
+            got = triage.session_state(sid, d)
+            self.assertEqual((round(got["idle"], -2), got["last"]), (7200, "已推送"))
+            self.assertEqual(triage.session_state("../" + sid, d), {})
 
 
 class TasksTest(unittest.TestCase):

@@ -94,7 +94,7 @@ def brief_cmd(kind: str, project: str, msg: str, text: str, n: int = 24) -> str:
     """接在 triage.py 后面就能跑的命令；没定项目的不给，免得照着跑派错。"""
     if not project:
         return ""
-    return f"brief --kind {kind} --project {shlex.quote(project)} --title {shlex.quote(_word(text, n))}" + (f" --msg {shlex.quote(msg)}" if msg else "")
+    return f"go --kind {kind} --project {shlex.quote(project)} --title {shlex.quote(_word(text, n))}" + (f" --msg {shlex.quote(msg)}" if msg else "")
 
 
 def urgency(text: str, *, why: str = "", releasing: bool = False, asked_before: bool = False) -> tuple[str, str]:
@@ -129,8 +129,8 @@ def lane(text: str, *, why: str = "", project: str = "", action: str = "", msg: 
         ref = shlex.quote(jira or msg)
         if doing:
             reason += f"；项目里在做「{doing[0].get('title') or '未命名'}」，是同一件事就转给那个会话，不是就排队"
-        add = f"task add --ref {ref} --project {shlex.quote(project)} --title {shlex.quote(_word(text))}" if project else ""
-        return out(SESSION, reason + unsure, "几十分钟起", f"{add} ；再 {brief_cmd('fix', project, msg, text)}" if add else "")
+        cmd = brief_cmd("fix", project, msg, text)
+        return out(SESSION, reason + unsure, "几十分钟起", cmd + (f" --ref {ref}" if cmd and jira else ""))
 
     if why == "我自己说的":
         return out(NOW, "用户本人说的，多半在拍板：" + (f"转给在做「{doing[0].get('title') or '未命名'}」的会话" if doing else "对照在做的事，无关就不处理"), "秒级")
@@ -379,6 +379,9 @@ def digest(raw: dict[str, Any], items: dict[str, dict[str, Any]], said: list[dic
     for k, ok, fix in (("health", "正常", "监听"), ("judge", "正常", "需求研判"), ("share", "正常", "共享盘")):
         if isinstance(raw.get(k), str) and raw[k] != ok:
             todo.append((0, "", f"{fix}：{raw[k]}"))
+    for x in raw.get("stale") if isinstance(raw.get("stale"), list) else []:
+        todo.append((0 if x["blocking"] else 1, "", f"占位停了：{x['project']}「{x['title']}」" + ("会话已归档" if x["archived"] else f"会话 {x['hours']} 小时没动") + (f"，后面排着 {'、'.join(x['blocking'])}" if x["blocking"] else "")
+                     + (f"；它最后说：{x['last']}" if x["last"] else "") + f"。核对后做完的 task close --ref {x['ref']}，在等答复的推给用户"))
     for x in unanswered:
         todo.append((1, x["time"], f"还没回：{x['time'][5:16]} {x['chat']} {x['sender']}「{x['text']}」 msg={x['msg']}"))
     rows = raw.get("pending")
