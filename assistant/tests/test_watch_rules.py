@@ -48,7 +48,7 @@ class Rules(unittest.TestCase):
             self.assertTrue(any("Debug 默认只打热更" in h for h in w.hints(x)), x)
 
     def test_sync_art_repo_means_dll(self):
-        for x in ("代码同步一下美术库", "美术库同步下代码", "打个 DLL"):
+        for x in ("代码同步一下美术库", "美术库同步下代码", "打个 DLL", "git没有拉取到最新的反向同步"):
             self.assertTrue(any(h.startswith("同步美术库") for h in w.hints(x)), x)
         self.assertFalse(any(h.startswith("同步美术库") for h in w.hints("图已经传到美术库了")))
 
