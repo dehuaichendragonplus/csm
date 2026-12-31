@@ -16,9 +16,11 @@ import json
 import math
 import os
 import re
+import shlex
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 _RELOAD_TTL_SEC = 60.0
@@ -124,15 +126,63 @@ def infer_jira_prefix(name: str, log_text: str) -> str:
     return best if best and count[best] >= 3 else ""
 
 
-def _git_log_text(path: str) -> str:
+_PREFIX_FILE = "jira_prefix.json"
+_PREFIX_EMPTY_TTL = 7 * 86400  # 没认出前缀的一周后再查一次；认出来的不会变，一直用
+
+
+def _git_log_text(path: str, hosts: list | None = None) -> str | None:
+    """最近的提交标题；查不成返回 None（和「没有提交」分开，免得把超时当成没有前缀）。
+
+    仓库在别的机器上、本机只挂了共享盘时到那台机器上查：经共享盘每个仓库要好几秒，十几个加起来会把监听堵住。
+    """
+    cmd = ["git", "-C", path, "log", "-400", "--format=%s"]
+    for h in hosts or []:
+        if isinstance(h, dict) and h.get("path") and h.get("ssh"):
+            base = os.path.normpath(h["path"])
+            if os.path.normpath(path).startswith(base + os.sep):
+                remote = (h.get("remote_path") or base).rstrip("/") + os.path.normpath(path)[len(base):].replace(os.sep, "/")
+                cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=4", h["ssh"],
+                       f"git -C {shlex.quote(remote)} log -400 --format=%s"]
+                break
     try:
-        return subprocess.run(
-            ["git", "-C", path, "log", "-400", "--format=%s"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, stdin=subprocess.DEVNULL,
+        r = subprocess.run(
+            cmd,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8, stdin=subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        ).stdout
+        )
     except (OSError, subprocess.SubprocessError):
-        return ""
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def _jira_prefixes(todo: list[tuple[str, str]], cache_file: str, hosts: list | None = None) -> dict[str, str]:
+    """[(项目名, 路径)] → {路径: 前缀}。查过的存盘，下次启动不再查；这次没查成的不存。"""
+    cache = _read_json(cache_file) if cache_file else None
+    cache = cache if isinstance(cache, dict) else {}
+    now, out, miss = time.time(), {}, []
+    for name, path in todo:
+        c = cache.get(path)
+        if isinstance(c, dict) and c.get("name") == name and (c.get("jira") or now - float(c.get("at") or 0) < _PREFIX_EMPTY_TTL):
+            out[path] = str(c.get("jira") or "")
+        else:
+            miss.append((name, path))
+    if not miss:
+        return out
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        logs = list(ex.map(lambda x: _git_log_text(x[1], hosts), miss))
+    for (name, path), text in zip(miss, logs):
+        if text is not None:
+            out[path] = infer_jira_prefix(name, text)
+            cache[path] = {"name": name, "jira": out[path], "at": int(now)}
+    if cache_file:
+        try:
+            tmp = f"{cache_file}.{os.getpid()}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(cache, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, cache_file)
+        except OSError:
+            pass
+    return out
 
 
 class ProjectRegistry:
@@ -262,9 +312,13 @@ class ProjectRegistry:
         projects = list(by_path.values())
         self._attach_keywords(projects, index_files)
         taken = {p.jira for p in projects if p.jira}
+        todo = [(p.name, p.path) for p in projects if not p.jira and re.search(r"\d$", p.name)]
+        hosts = [h for d in map(_read_json, proj_files) if isinstance(d, dict) for h in d.get("repo_hosts") or []]
+        cache_file = os.path.join(os.path.dirname(proj_files[0]), _PREFIX_FILE) if proj_files else ""
+        found = _jira_prefixes(todo, cache_file, hosts)
         for p in projects:
-            if not p.jira and re.search(r"\d$", p.name):
-                got = infer_jira_prefix(p.name, _git_log_text(p.path))
+            if not p.jira:
+                got = found.get(p.path, "")
                 if got and got not in taken:
                     p.jira = got
                     taken.add(got)

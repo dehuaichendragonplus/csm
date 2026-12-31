@@ -2,7 +2,7 @@
 """钉钉问题处理工具：找出发给我的消息 → 判断属于哪个项目 → 登记处理会话 → 回复 → 更新助手显示。
 
 配合 dingtalk-watch skill 使用：机械、容易出错的步骤在这里，核实和要不要回复由会话判断。
-只有 reply --seen、send 和 decide ask 会发消息，watch 在网关关着时会给我在网关群里的话贴「OK」，done 会改助手里的已处理状态，unity --quit 会关编辑器，其余命令只读（watch、task 只写自己的文件）。项目判定直接复用网关的 ProjectAssigner
+只有 reply --seen、send 和 decide ask 会发消息，ok 会贴手势，watch 在网关关着时会给我在网关群里的话贴「OK」，done 会改助手里的已处理状态，unity --quit 会关编辑器，其余命令只读（watch、task 只写自己的文件）。项目判定直接复用网关的 ProjectAssigner
 （规则初筛 → AI 终审），这里补的是钉钉群特有的线索：群名、引用、同会话上文、图片识别结果，
 再和「需求研判」（ai_reqs.json）的结论互相印证，两边对不上时交给人定，不硬派。
 
@@ -20,6 +20,11 @@
   python3 assistant/triage.py reply --msg <消息ID> --text 正文 --seen <ID> # 真正发送；期间群里有新消息就拒发
   python3 assistant/triage.py done --msg <消息ID> | --promise <承诺ID>     # 不用回复，只标记完成
   python3 assistant/triage.py correct --msg <消息ID> --project P [--note 原因]  # 分错了：记下正确项目，以后分诊会参考
+  python3 assistant/triage.py round                      # 每次重挂监听时跑：健康、漏消息核对、待办同步、到期的事、在做的任务、没答复的决策
+  python3 assistant/triage.py sweep [--since "YYYY-MM-DD HH:MM:SS"]       # 只核对漏消息：绕过监听直接问钉钉，列出没推过的
+  python3 assistant/triage.py ok --msg <消息ID> [--done]  # 收到别人的话只贴「OK」，不发文字
+  python3 assistant/triage.py night [off|on]              # 夜间不接活：看状态 / 今晚放开 / 恢复
+  python3 assistant/triage.py brief --kind query|fix|pack --project P --title 标题 [--msg <消息ID>]  # 派活简报的固定条款
   python3 assistant/triage.py review [--mark]            # 复盘：派错的、要问的、评测趋势
 watch 也输出我在网关群里发的消息，handler 说明归谁：monitor 由监控会话转给在做的会话；gateway 网关在做，只跟进度。
 判断和占位都在 gateway/claims.py，网关和这里共用 triage_tasks.json。
@@ -47,6 +52,7 @@ from typing import Any, Callable
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import monitor_dws  # noqa: E402
+import watch_rules  # noqa: E402
 from dashboard.platform_compat import default_data_dir  # noqa: E402
 from gateway import decision  # noqa: E402
 from gateway import router  # noqa: E402
@@ -504,6 +510,7 @@ def quit_app(pid: int, wait: float = 60) -> bool:
 
 
 # ---------- 回复 ----------
+ACK_ONLY = "整条只是「收到」「正在做」，群里不发这种文字，用 ok --msg 贴手势"
 SECRET_RE = re.compile(r"access_token|webhook|app_?secret|api_?key|password|密码\s*[:：]|sk-[A-Za-z0-9_-]{16}|gh[pousr]_[A-Za-z0-9]{20}|/Users/|/Volumes/|[A-Za-z]:\\Users", re.I)
 
 
@@ -560,6 +567,8 @@ def reply(t: Triage, host: Host, mid: str, text: str, *, seen: str = "", partial
     text = re.sub(r"\$\s?(\d[\d,]*(?:\.\d+)?)\s*", r"\1 美元", text.strip()).replace("$", "＄")
     if not text:
         return {"ok": False, "msg": "正文是空的"}
+    if watch_rules.only_ack(text):
+        return {"ok": False, "msg": ACK_ONLY}
     bad = SECRET_RE.search(text)
     if bad:
         return {"ok": False, "msg": f"正文里有不该发到群里的内容：{bad.group(0)}"}
@@ -615,6 +624,8 @@ def send(t: Triage, chat_id: str, title: str, text: str, key: str, at: list[str]
     bad = SECRET_RE.search(text)
     if not text or bad:
         return {"ok": False, "msg": f"正文里有不该发出去的内容：{bad.group(0)}" if bad else "正文是空的"}
+    if watch_rules.only_ack(text):
+        return {"ok": False, "msg": ACK_ONLY}
     miss = [x for x in at if f"<@{x}>" not in text]
     if miss:
         return {"ok": False, "msg": f"正文里要写 <@ID> 才会真的 @ 到人，缺：{miss}"}
@@ -629,7 +640,8 @@ def send(t: Triage, chat_id: str, title: str, text: str, key: str, at: list[str]
     out = (ps.stdout or "") + (ps.stderr or "")
     if re.search(r'"deliveryStatus":\s*"delivered"', out):
         return {"ok": True, "status": "delivered"}
-    return unknown if "delivery_unknown" in out else {"ok": False, "status": "failed", "msg": out[-400:]}
+    # 查回执的接口出错时消息可能已经送到（2026-12-31 发给邓豪那条报失败，其实到了）
+    return unknown if re.search(r"delivery_unknown|query\b.{0,60}\bstatus|send_status", out) else {"ok": False, "status": "failed", "msg": out[-400:]}
 
 
 # ---------- 自我学习：从实际派发结果里学、看趋势、到点提醒复盘 ----------
@@ -890,6 +902,7 @@ def watch(t: Triage, cursor: str, interval: float = 5.0, *, host: Host | None = 
     first: dict[str, float] = {}
     tasks = Tasks(os.path.join(t.dir, "triage_tasks.json"))
     health, trouble, nagged = ListenHealth(t.dir), "", False
+    night = watch_rules.Night(t.dir)
 
     def say(x: dict[str, Any]) -> None:
         print(json.dumps(x, ensure_ascii=False), flush=True)
@@ -925,6 +938,9 @@ def watch(t: Triage, cursor: str, interval: float = 5.0, *, host: Host | None = 
         if now_bad != trouble:
             print(json.dumps({"error": now_bad} if now_bad else {"info": "钉钉监听恢复正常"}, ensure_ascii=False), flush=True)
         trouble = now_bad
+        held = night.release()
+        if held:
+            say({"night_over": len(held), "items": held, "note": "夜间攒下的，现在开始处理：先看各群后来有没有变化，去重合并，再按急缓派活和回复"})
         for x in new_answers(t.dir):
             print(json.dumps(x, ensure_ascii=False), flush=True)
         try:
@@ -985,12 +1001,19 @@ def watch(t: Triage, cursor: str, interval: float = 5.0, *, host: Host | None = 
                         r = {"action": "ask", "reason": f"分诊出错：{ex!r}"[:200]}
                     _append(os.path.join(t.dir, "triage_log.jsonl"), {"at": e.get("create_time"), "msg": mid, "chat": e.get("chat"), "why_mine": why,
                                                                       **{k: r.get(k) for k in ("action", "project", "confidence", "source", "reason")}})
-                    print(json.dumps({"time": e.get("create_time"), "chat": e.get("chat"), "sender": e.get("sender"), "why_mine": why, "jira": t.jira(e),
-                                      "msg": mid, "route": r, "open_tasks": [{k: x[k] for k in ("title", "session", "status")} for x in tasks.open(r.get("project") or "-")],
-                                      "text": (e.get("content") or "")[:700],
-                                      "late": late_note(e, evs, own or bool(ask)),
-                                      "answers": {**rel, "ask": (ask.get("content") or "")[:1200]} if ask else None,
-                                      "req": {k: v.get(k) for k in ("is_req", "title", "todo", "why", "merge_into")} if v else None}, ensure_ascii=False), flush=True)
+                    # 推送有长度上限，后面的会被截掉：先要看的放前面
+                    line = {"time": e.get("create_time"), "chat": e.get("chat"), "sender": e.get("sender"), "why_mine": why, "jira": t.jira(e), "msg": mid,
+                            "project": r.get("project") or "", "action": r.get("action"), "night": "",
+                            "do": watch_rules.QUERY_NOTE if not own and watch_rules.is_query(split_quote(e.get("content") or "")[0]) else "",
+                            "rules": watch_rules.hints(split_quote(e.get("content") or "")[0]),
+                            "text": (e.get("content") or "")[:700],
+                            "open_tasks": [{k: x[k] for k in ("title", "session", "status")} for x in tasks.open(r.get("project") or "-")],
+                            "late": late_note(e, evs, own or bool(ask)),
+                            "answers": {**rel, "ask": (ask.get("content") or "")[:1200]} if ask else None,
+                            "req": {k: v.get(k) for k in ("is_req", "title", "todo", "why", "merge_into")} if v else None, "route": r}
+                    if night.hold(line):
+                        line["night"] = "只记不办：不派活、不回复、不贴手势，9 点后会一次交出来；是 20:00 前已开工任务的后续才照常转给会话"
+                    say(line)
             done.add(mid)
             first.pop(mid, None)
             save()
@@ -998,6 +1021,64 @@ def watch(t: Triage, cursor: str, interval: float = 5.0, *, host: Host | None = 
             nagged = True
             print(json.dumps({"review": "该复盘了：跑 triage.py review，找规律改进，改完 review --mark"}, ensure_ascii=False), flush=True)
         time.sleep(interval)
+
+
+def thumbs(t: Triage, mids: list[str], react: Callable[[str, str], tuple[bool, str]] | None = None) -> list[dict[str, Any]]:
+    """给消息贴「OK」。夜间连手势也不贴，免得对方以为马上有人处理。"""
+    react = react or (lambda conv, mid: DwsGroupPollInbound(conv).add_reaction(mid, "OK"))
+    evs = {e["message_id"]: e for e in t.events(3_000_000)}
+    out = []
+    for mid in mids:
+        e = evs.get(mid)
+        if e is None:
+            out.append({"msg": mid, "ok": False, "err": "找不到这条消息"})
+        elif watch_rules.Night(t.dir).on() and not t.in_gateway_group(e):
+            out.append({"msg": mid, "ok": False, "err": "夜间不贴手势，9 点后再处理；用户放开了就先 night off"})
+        else:
+            ok, err = react(e.get("conversation_id") or "", mid)
+            out.append({"msg": mid, "ok": ok, **({"err": err} if err else {})})
+    return out
+
+
+def sweep(t: Triage, since: str = "") -> dict[str, Any]:
+    return watch_rules.sweep(t.dir, t.me, t.gateway_group, {e["message_id"] for e in t.events(6_000_000)}, _lines(os.path.join(t.dir, "triage_log.jsonl")), since=since)
+
+
+TODO_SYNC = os.path.expanduser("~/.claude/skills/dingtalk-watch/scripts/todo_sync.py")
+
+
+def round_up(t: Triage, host: Host, run: Callable[..., Any] = subprocess.run) -> dict[str, Any]:
+    """重挂监听时要做的几件事一次做完。互不相关，同时跑；哪件失败只影响自己那一格。"""
+    def todo() -> str:
+        if not os.path.exists(TODO_SYNC):
+            return "没装待办同步脚本"
+        ps = run([sys.executable, TODO_SYNC], capture_output=True, text=True, timeout=150, stdin=subprocess.DEVNULL)
+        return ((ps.stdout or "") + (ps.stderr or "")).strip()[-600:]
+
+    def due() -> Any:
+        d = host.call("/api/data")
+        return d if d.get("lost") else pending(d)
+
+    jobs: dict[str, Callable[[], Any]] = {
+        "health": lambda: ListenHealth(t.dir).problem() or "正常",
+        "sweep": lambda: sweep(t),
+        "todo_sync": todo,
+        "pending": due,
+        "tasks": lambda: [{k: x.get(k) for k in ("project", "title", "status", "session")} for x in Tasks(os.path.join(t.dir, "triage_tasks.json")).open()],
+        "decisions": lambda: [{k: x.get(k) for k in ("id", "title", "project")} for x in decision.rows(decision_dir(t.dir)) if decision.is_open(x)],
+        "review_due": lambda: review(t)["due"],
+    }
+
+    def one(f: Callable[[], Any]) -> Any:
+        try:
+            return f()
+        except Exception as ex:
+            return {"error": repr(ex)[:300]}
+
+    with ThreadPoolExecutor(len(jobs)) as ex:
+        out = dict(zip(jobs, ex.map(one, jobs.values())))
+    out["next"] = "逐条看 sweep.messages；pending 里做完有证据的用 done 勾掉；tasks 里已经交付的 close；到点要答复的先处理"
+    return out
 
 
 def evaluate(t: Triage, n: int, skip: int = 0) -> int:
@@ -1077,6 +1158,19 @@ def main() -> int:
     co.add_argument("--msg", required=True)
     co.add_argument("--project", required=True)
     co.add_argument("--note", default="", help="为什么会分错")
+    sub.add_parser("round", help="重挂监听时跑一遍：健康、漏消息、待办、到期、在做的任务、没答复的决策")
+    sw = sub.add_parser("sweep", help="绕过监听直接向钉钉核对漏消息")
+    sw.add_argument("--since", default="", help="从什么时候开始，默认接着上次")
+    okp = sub.add_parser("ok", help="给消息贴「OK」手势，代替「收到」")
+    okp.add_argument("--msg", action="append", required=True)
+    okp.add_argument("--done", action="store_true", help="同时标记已处理（只需知道、不用做的）")
+    ng = sub.add_parser("night", help="夜间不接活：看状态，off 今晚放开，on 恢复")
+    ng.add_argument("op", nargs="?", choices=["status", "off", "on"], default="status")
+    bf = sub.add_parser("brief", help="派活简报的固定条款")
+    bf.add_argument("--kind", choices=list(watch_rules.BRIEF), required=True)
+    bf.add_argument("--project", required=True)
+    bf.add_argument("--title", required=True)
+    bf.add_argument("--msg", default="")
     dn = sub.add_parser("done", help="标记完成（不发消息）")
     dn.add_argument("--msg", action="append", default=[])
     dn.add_argument("--promise", action="append", default=[])
@@ -1168,6 +1262,32 @@ def main() -> int:
         r = send(t, a.chat_id, a.title, sys.stdin.read() if a.text == "-" else a.text, a.key, a.at)
         print(json.dumps(r, ensure_ascii=False))
         return 0 if r["ok"] else 1
+    if a.cmd == "round":
+        say(round_up(t, Host()))
+        return 0
+    if a.cmd == "sweep":
+        r = sweep(t, a.since)
+        say(r)
+        return 0 if r["complete"] else 1
+    if a.cmd == "night":
+        n = watch_rules.Night(t.dir)
+        say({"off_until": n.off()} if a.op == "off" else {"on": n.on(), **({"resumed": n.resume() is None} if a.op == "on" else {})})
+        return 0
+    if a.cmd == "brief":
+        p = t.registry.find_by_name(a.project)
+        if p is None:
+            ap.error("--project 要写已登记的项目名")
+        src = next((x for x in t.events(3_000_000) if x["message_id"] == a.msg), None) if a.msg else None
+        if a.msg and src is None:
+            ap.error("找不到这条消息")
+        print(watch_rules.brief(a.kind, p.name, p.path, a.title, src))
+        return 0
+    if a.cmd == "ok":
+        res = thumbs(t, a.msg)
+        if a.done and all(x["ok"] for x in res):
+            res.append(Host().call("/api/handled", {"ids": a.msg, "done": True}))
+        say(res)
+        return 0 if all(x.get("ok") for x in res) else 1
     if a.cmd == "correct":
         r = t.correct(a.msg, a.project, a.note)
         say(r)

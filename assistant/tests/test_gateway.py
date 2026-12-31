@@ -1164,6 +1164,30 @@ class SmartRoutingAccuracyTests(unittest.TestCase):
         self.assertEqual(infer_jira_prefix("SmashBlast1", "fix SMB1-1\nSMB1-2 x\nSMB1-3\nSFX-9 SFX-8 SFX-7 AB1-1 AB1-2 AB1-3"), "SMB1")
         self.assertEqual(infer_jira_prefix("SmashBlast1", "SMB1-1"), "")  # 只出现一次不算
         self.assertEqual(infer_jira_prefix("SyncManager", "BUB3-1 BUB3-2 BUB3-3"), "")
+
+    def test_jira_prefix_is_cached_and_failure_is_not(self):
+        """每次启动都隔着共享盘查 git 会把监听堵住几分钟；查失败也不能记成「没有前缀」"""
+        from unittest import mock
+        from gateway import projects as gp
+        with tempfile.TemporaryDirectory() as d:
+            f, todo = os.path.join(d, "c.json"), [("SmashBlast1", "/w/SmashBlast1")]
+            with mock.patch.object(gp, "_git_log_text", return_value=None):
+                self.assertEqual(gp._jira_prefixes(todo, f), {})
+            with mock.patch.object(gp, "_git_log_text", return_value="SMB1-1\nSMB1-2\nSMB1-3"):
+                self.assertEqual(gp._jira_prefixes(todo, f), {"/w/SmashBlast1": "SMB1"})
+            with mock.patch.object(gp, "_git_log_text", side_effect=AssertionError("不该再查")):
+                self.assertEqual(gp._jira_prefixes(todo, f), {"/w/SmashBlast1": "SMB1"})
+
+    def test_git_log_runs_on_the_machine_that_owns_the_repo(self):
+        from unittest import mock
+        from gateway import projects as gp
+        with mock.patch.object(gp.subprocess, "run") as run:
+            run.return_value.returncode, run.return_value.stdout = 0, "x"
+            gp._git_log_text("/Volumes/Work/A 1", [{"path": "/Volumes/Work", "ssh": "h", "remote_path": "/data"}])
+            self.assertEqual(run.call_args[0][0][0], "ssh")
+            self.assertIn("git -C '/data/A 1' log", run.call_args[0][0][-1])
+            gp._git_log_text("/Users/a/B1", [{"path": "/Volumes/Work", "ssh": "h"}])
+            self.assertEqual(run.call_args[0][0][0], "git")
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             src, paths = _make_projects(tmp)
             for name, url in (("MergeX11", "git@h:o/MergeX11.git"), ("MergeX11_copy", "git@h:o/MergeX11"), ("SideTool", "git@h:o/side.git")):
