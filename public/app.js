@@ -1130,6 +1130,25 @@
     setCloudStatus('auth', '完成 Google 授权后即可查看配置表状态');
   }
 
+  // 本地最后修改人由后台查 git 得出，可能较慢：列表先显示，查到后再补到对应行
+  async function loadLocalAuthors(id) {
+    try {
+      const resp = await fetch(api('/local-authors', id));
+      if (!resp.ok) return;
+      const authors = await resp.json();
+      if (id !== currentId || !lastRows) return;
+      let changed = false;
+      for (const row of lastRows) {
+        const info = Object.hasOwn(authors, row.path) ? authors[row.path] : null;
+        if (!info || (row.localModifiedBy === info.author && row.localModifiedBySource === info.source)) continue;
+        row.localModifiedBy = info.author;
+        row.localModifiedBySource = info.source;
+        changed = true;
+      }
+      if (changed) render();
+    } catch (_) { /* 只影响作者名显示，下次刷新再查 */ }
+  }
+
   async function loadTables() {
     const id = currentId;
     if (!id) return;
@@ -1146,8 +1165,10 @@
         lastRefreshAt = Date.parse(stale) || 0;
         setCloudStatus('loading', '正在查询云端 · 显示上次结果');
         render(data);
+        loadLocalAuthors(id);
         refresh({ force: false });
       } else {
+        loadLocalAuthors(id);
         if (!refreshRuns.has(id)) {
           setCloudStatus('checking', '正在核对配置表内容…');
           render(data);
@@ -1197,6 +1218,7 @@
         els.authBanner.classList.add('hidden');
         setCloudStatus('checking', '正在核对配置表内容…');
         render(data);
+        loadLocalAuthors(id);
         const verified = await verifyUpdates(data, { force });
         if (id !== currentId) return verified || data;
         const rows = verified || data;

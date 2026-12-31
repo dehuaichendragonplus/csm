@@ -44,7 +44,7 @@ const { sseSetup, sseEmit } = require('./lib/sse');
 const bookmarksLib = require('./lib/bookmarks');
 const dingtalkAssistant = require('./lib/dingtalk-assistant');
 const faviconsLib = require('./lib/favicons');
-const { resolveLocalModifiers, resolveLocalModifier } = require('./lib/local-author');
+const { resolveLocalModifiers, cachedLocalModifiers } = require('./lib/local-author');
 const { runSteps } = require('./lib/gen-client-runner');
 const { loadSidecar, updateSidecar } = require('./lib/version-sidecar');
 
@@ -318,16 +318,49 @@ async function main(opts = {}) {
 
   const tablesWithLocalOf = (ctx, opts) => [...tablesOf(ctx, opts), ...localOnlyRowsOf(ctx)];
 
-  function localOnlyRowsOf(ctx) {
+  function scanLocalOnly(ctx) {
     const { cfg } = ctx;
     const { entries } = filelistEditor.readFilelistRaw(cfg.filelistPath);
     const baseDir = path.dirname(cfg.filelistPath);
     const scanRoot = localTables.scanRootOf(entries, cfg.cloudRoot && cfg.cloudRoot.local, baseDir);
     const scanned = localTables.scanLocalTables(baseDir, scanRoot, entries);
-    const modifiers = resolveLocalModifiers(scanned.map(t => ({
+    const items = scanned.map(t => ({
+      path: t.path,
       savePath: path.join(baseDir, t.path),
       version: `${t.size}:${t.mtime}`
-    })));
+    }));
+    return { baseDir, scanned, items };
+  }
+
+  // 本地最后修改人要跑 git，仓库在网络盘上时可能要几十秒：异步解析，同一项目同时只跑一轮
+  const localAuthorRuns = new Map();
+  function localAuthorsOf(ctx) {
+    const running = localAuthorRuns.get(ctx.id);
+    if (running) return running;
+    const run = (async () => {
+      const items = scanLocalOnly(ctx).items;
+      for (const entry of loadFilelist(ctx.cfg.filelistPath)) {
+        if (!entry.savePath) continue;
+        try {
+          const st = await fs.promises.stat(entry.savePath);
+          items.push({ path: entry.path, savePath: entry.savePath, version: fileVersion(st) });
+        } catch (_) { /* 本地没有这张表 */ }
+      }
+      const modifiers = await resolveLocalModifiers(items);
+      const authors = {};
+      for (const { path: rel, savePath } of items) {
+        const info = modifiers.get(savePath);
+        if (info) authors[rel] = info;
+      }
+      return authors;
+    })().finally(() => localAuthorRuns.delete(ctx.id));
+    localAuthorRuns.set(ctx.id, run);
+    return run;
+  }
+
+  function localOnlyRowsOf(ctx) {
+    const { baseDir, scanned, items } = scanLocalOnly(ctx);
+    const modifiers = cachedLocalModifiers(items);
     return scanned.map(t => {
       const modInfo = modifiers.get(path.join(baseDir, t.path));
       return {
@@ -684,6 +717,14 @@ async function main(opts = {}) {
       res.json(tablesWithLocalOf(req.ctx));
     } catch (err) {
       if (err.message === 'OAUTH_REQUIRED') return res.status(401).json({ error: 'OAUTH_REQUIRED' });
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  projectRouter.get('/local-authors', async (req, res) => {
+    try {
+      res.json(await localAuthorsOf(req.ctx));
+    } catch (err) {
       res.status(500).json({ error: err.message });
     }
   });
@@ -1567,7 +1608,8 @@ async function main(opts = {}) {
       const snapshot = randomUUID();
       diffSnapshots.set(snapshot, { id: req.ctx.id, path: entry.path, local: localWb, cloud: cloudWb, keys: entry.diffKeys });
       if (diffSnapshots.size > 2) diffSnapshots.delete(diffSnapshots.keys().next().value);
-      const localMod = localStat ? resolveLocalModifier(entry.savePath, fileVersion(localStat)) : { author: null, source: null };
+      const localMod = (localStat && cachedLocalModifiers([{ savePath: entry.savePath, version: fileVersion(localStat) }]).get(entry.savePath))
+        || { author: null, source: null };
       res.json({
         snapshot,
         path: entry.path,
