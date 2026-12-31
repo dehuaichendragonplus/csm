@@ -761,7 +761,47 @@ class JudgeHealth:
         return self.last
 
 
-def reply(t: Triage, host: Host, mid: str, text: str, *, seen: str = "", partial: bool = False, update: bool = False) -> dict[str, Any]:
+NOT_PERSON_RE = re.compile(r"小龙|下载|通知|助手|审批|打卡|周报")
+CN_NAME_RE = re.compile(r"[\u4e00-\u9fff]{2,4}")
+
+
+def fill_at(t: Triage, chat_id: str, text: str, at: list[str], no_at: list[str]) -> tuple[str, list[str], str]:
+    """群消息里的人都要真的 @ 到，不然对方收不到提醒（用户 2026-12-31）。
+
+    正文写「@名字」就换成 <@ID>；只写了名字没 @ 的返回拦截原因。只是顺带提到、不用通知的人用 no_at 放行。
+    名字和 ID 从助手收到的群消息里认，不另外存名单。返回 (正文, 要 @ 的 ID, 拦截原因)。
+    """
+    evs = [e for e in t.events(6_000_000) if e.get("kind") == "all-group" and e.get("sender_odid")]
+    if not any(e.get("conversation_id") == chat_id for e in evs):
+        return text, at, ""  # 单聊，或没收到过消息的会话
+    here: dict[str, set[str]] = {}
+    known: dict[str, set[str]] = {}
+    for e in evs:
+        name = re.split(r"[（(]", e.get("sender") or "")[0].strip()
+        if name and name != t.me and CN_NAME_RE.fullmatch(name) and not NOT_PERSON_RE.search(name):
+            known.setdefault(name, set()).add(e["sender_odid"])
+            if e.get("conversation_id") == chat_id:
+                here.setdefault(name, set()).add(e["sender_odid"])
+    at, miss = list(at), []
+    for name in sorted(known, key=len, reverse=True):
+        if name not in text or name in no_at:
+            continue
+        ids = here.get(name) or known[name]
+        if any(i in at for i in ids):
+            continue
+        if f"@{name}" in text and len(ids) == 1:
+            i = next(iter(ids))
+            text = re.sub(rf"@{name}\s*", f"<@{i}> ", text)
+            at.append(i)
+        else:
+            miss.append(name + ("（同名不止一人，用 <@ID>）" if len(ids) > 1 else "" if name in here else "（没见 TA 在这个群说过话，先确认在不在群里）"))
+    if not miss:
+        return text, at, ""
+    return text, at, f"提到了 {'、'.join(miss)} 但没有 @，对方收不到提醒。要 TA 看或回的，正文写成「@名字」；只是顺带提到的，加 --no-at 名字"
+
+
+def reply(t: Triage, host: Host, mid: str, text: str, *, seen: str = "", partial: bool = False, update: bool = False,
+          no_at: list[str] | None = None) -> dict[str, Any]:
     """不带 seen 只预览；带 seen 才发，且要求群里最新一条就是 seen（发之前必须看过最新消息）。"""
     # 钉钉把两个 $ 之间的字当公式吞掉（2026-12-29 给李丹的回复丢了半句），金额改写成「2.99 美元」，其余换成全角
     text = re.sub(r"\$\s?(\d[\d,]*(?:\.\d+)?)\s*", r"\1 美元", text.strip()).replace("$", "＄")
@@ -793,6 +833,12 @@ def reply(t: Triage, host: Host, mid: str, text: str, *, seen: str = "", partial
     info = host.call("/api/reply/prepare", {"ids": [mid]})
     if not info.get("ok"):
         return {"ok": False, "msg": info.get("msg") or "查询提问人失败"}
+    asker = info.get("at") or []
+    if not info.get("direct"):
+        text, ids, why = fill_at(t, src.get("conversation_id") or "", text, [a["id"] for a in asker if a.get("id")], no_at or [])
+        if why:
+            return {"ok": False, "msg": why}
+        asker = asker + [{"id": i, "name": ""} for i in ids if i not in {a.get("id") for a in asker}]
     show = lambda rows: [f"{e.get('create_time')} {e.get('sender')}：{(e.get('content') or '')[:200]}" for e in rows]  # noqa: E731
     base = {"chat": src.get("chat"), "to": [a.get("name") for a in info.get("at") or []], "source": (src.get("content") or "")[:200]}
     # 不经助手发出的回复它不认得，从群消息里再找一遍引用了这条的本人消息
@@ -811,14 +857,14 @@ def reply(t: Triage, host: Host, mid: str, text: str, *, seen: str = "", partial
                 "new_messages": show(new[-15:]), "seen": latest, "text": text, **base}
     if not info.get("direct") and not info.get("at"):
         return {"ok": False, "msg": "查不到要 @ 的人，没有发", **base}
-    r = host.call("/api/reply/send", {"ids": [mid], "content": text, "at": info.get("at") or [], "target": info.get("target") or mid,
+    r = host.call("/api/reply/send", {"ids": [mid], "content": text, "at": asker, "target": info.get("target") or mid,
                                       "direct": bool(info.get("direct")), "mark_done": not partial, "force": update})
     if r.get("lost"):  # 请求发出去后断了，不知道送没送到
         return {"ok": False, "status": "unknown", "msg": "发送途中和助手断开，先去群里核对有没有送达，不要重发", **base}
     return {"ok": bool(r.get("ok")) and r.get("status") == "delivered", "status": r.get("status") or "failed", "msg": r.get("msg") or "", **base}
 
 
-def send(t: Triage, chat_id: str, title: str, text: str, key: str, at: list[str], run: Callable[..., Any] = subprocess.run) -> dict[str, Any]:
+def send(t: Triage, chat_id: str, title: str, text: str, key: str, at: list[str], run: Callable[..., Any] = subprocess.run, no_at: list[str] | None = None) -> dict[str, Any]:
     """在群里或单聊发一条新消息（不引用）。先登记再发，监听就不会把它当成我亲手说的推回来。"""
     text = re.sub(r"\$\s?(\d[\d,]*(?:\.\d+)?)\s*", r"\1 美元", text.strip()).replace("$", "＄")
     bad = SECRET_RE.search(text)
@@ -826,6 +872,9 @@ def send(t: Triage, chat_id: str, title: str, text: str, key: str, at: list[str]
         return {"ok": False, "msg": f"正文里有不该发出去的内容：{bad.group(0)}" if bad else "正文是空的"}
     if watch_rules.only_ack(text):
         return {"ok": False, "msg": ACK_ONLY}
+    text, at, why = fill_at(t, chat_id, text, at, no_at or [])
+    if why:
+        return {"ok": False, "msg": why}
     miss = [x for x in at if f"<@{x}>" not in text]
     if miss:
         return {"ok": False, "msg": f"正文里要写 <@ID> 才会真的 @ 到人，缺：{miss}"}
@@ -1570,12 +1619,14 @@ def main() -> int:
     rp.add_argument("--seen", default="", help="预览时给出的最新消息 ID")
     rp.add_argument("--partial", action="store_true", help="只是说明进度，不标记已处理")
     rp.add_argument("--update", action="store_true", help="已经回复过，这次是补充新进展")
+    rp.add_argument("--no-at", action="append", default=[], help="正文提到但不用通知的人名")
     sd = sub.add_parser("send", help="发一条新消息（不引用）；监听不会把它推回来")
     sd.add_argument("--chat-id", required=True)
     sd.add_argument("--title", required=True)
     sd.add_argument("--text", required=True, help="正文 Markdown，写 - 从标准输入读")
     sd.add_argument("--key", required=True, help="幂等键，同一条消息用同一个")
     sd.add_argument("--at", action="append", default=[], help="要 @ 的人的 openDingTalkId，正文里也要写 <@ID>")
+    sd.add_argument("--no-at", action="append", default=[], help="正文提到但不用通知的人名")
     co = sub.add_parser("correct", help="分错项目时记下正确答案")
     co.add_argument("--msg", required=True)
     co.add_argument("--project", required=True)
@@ -1699,11 +1750,11 @@ def main() -> int:
         say({"ok": ok, "editors": res, "msg": "" if ok else "编辑器没退出，多半在等你确认是否保存；没有强制关闭"})
         return 0 if ok else 1
     if a.cmd == "reply":
-        r = reply(t, Host(), a.msg, sys.stdin.read() if a.text == "-" else a.text, seen=a.seen, partial=a.partial, update=a.update)
+        r = reply(t, Host(), a.msg, sys.stdin.read() if a.text == "-" else a.text, seen=a.seen, partial=a.partial, update=a.update, no_at=a.no_at)
         say(r)
         return 0 if r["ok"] or not a.seen and r.get("seen") else 1
     if a.cmd == "send":
-        r = send(t, a.chat_id, a.title, sys.stdin.read() if a.text == "-" else a.text, a.key, a.at)
+        r = send(t, a.chat_id, a.title, sys.stdin.read() if a.text == "-" else a.text, a.key, a.at, no_at=a.no_at)
         print(json.dumps(r, ensure_ascii=False))
         return 0 if r["ok"] else 1
     if a.cmd == "round":

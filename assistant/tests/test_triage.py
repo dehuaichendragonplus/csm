@@ -441,6 +441,23 @@ class ReplyTest(Base):
         self.assertFalse(triage.send(self.t, "c1", "标题", "没写艾特", "k2", ["id1"], run)["ok"])
         self.assertEqual(len(calls), 1)
 
+    def test_named_people_must_be_mentioned(self):
+        """提到同事没 @ 就不发；写 @名字 会换成真的 @（2026-12-31 回复里写了「等某某定」，对方没收到）"""
+        self.log(ev("嗯", "a", sender="李小红（策划）", sender_odid="id9"), ev("好", "b", sender="小王", sender_odid="u1"), ev("传好了", "c", sender="包包下载", sender_odid="b1"))
+        h = FakeHost()
+        r = reply(self.t, h, "q", "等李小红定，包包下载里有", seen="c")
+        self.assertIn("李小红 但没有 @", r["msg"])
+        self.assertEqual(h.sent, [])
+        self.assertTrue(reply(self.t, h, "q", "@李小红 你定一下，小王等着", seen="c")["ok"])
+        self.assertEqual((h.sent[0]["content"], [a["id"] for a in h.sent[0]["at"]]), ("<@id9> 你定一下，小王等着", ["u1", "id9"]))
+        self.assertTrue(reply(self.t, h, "q", "李小红上午推的", seen="c", no_at=["李小红"])["ok"])
+        run = mock.Mock(return_value=mock.Mock(stdout='{"deliveryStatus": "delivered"}', stderr=""))
+        self.assertFalse(triage.send(self.t, "c1", "标题", "等李小红定", "k", [], run)["ok"])
+        self.assertFalse(run.called)
+        self.assertTrue(triage.send(self.t, "c1", "标题", "@李小红 定一下", "k", [], run)["ok"])
+        self.assertIn("id9", run.call_args[0][0][-1])
+        self.assertTrue(triage.send(self.t, "dm", "标题", "等李小红定", "k", [], run)["ok"])
+
     def test_replied_or_unknown_not_resent(self):
         h = FakeHost(prev={"status": "delivered"})
         self.assertFalse(reply(self.t, h, "q", "好了", seen="n")["ok"])
