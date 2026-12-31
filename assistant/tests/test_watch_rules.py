@@ -47,6 +47,11 @@ class Rules(unittest.TestCase):
         for x in ("打个最新的debug包", "出个双端测试包", "打包", "麻烦打一个安卓包"):
             self.assertTrue(any("Debug 默认只打热更" in h for h in w.hints(x)), x)
 
+    def test_sync_art_repo_means_dll(self):
+        for x in ("代码同步一下美术库", "美术库同步下代码", "打个 DLL"):
+            self.assertTrue(any(h.startswith("同步美术库") for h in w.hints(x)), x)
+        self.assertFalse(any(h.startswith("同步美术库") for h in w.hints("图已经传到美术库了")))
+
     def test_only_ack(self):
         for x in ("收到", "好的，正在处理", "@小王 收到，谢谢", "<@id1> 马上", "在看了", "ok"):
             self.assertTrue(w.only_ack(x), x)
