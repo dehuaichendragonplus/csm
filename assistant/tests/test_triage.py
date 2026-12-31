@@ -56,6 +56,16 @@ class TriageTest(Base):
         self.assertEqual(split_quote("好的\n[引用] 小王: 出包了吗"), ("好的", "小王", "出包了吗"))
         self.assertEqual(split_quote("好的"), ("好的", "", ""))
 
+    def test_longer_alias_wins(self):
+        """产品名里包着别的项目名时，按长的算（2026-12-31「Find Triple Match」被派给了 TripleMatch）"""
+        path = os.path.join(self.dir, "code", "TripleMatch")
+        os.makedirs(path)
+        self.put("projects.json", [{"name": "FindTM2", "path": os.path.join(self.dir, "code", "FindTM2"), "aliases": ["find triple match"]},
+                                   {"name": "TripleMatch", "path": path, "aliases": ["triplematch"]}])
+        self.registry = ProjectRegistry([self.dir], scan_siblings=False)
+        self.assertEqual(self.make().route(ev("【Find Triple Match 提审通知】已提审", "a"))["project"], "FindTM2")
+        self.assertEqual(self.make().route(ev("Triple Match 已提审", "b"))["project"], "TripleMatch")
+
     def test_by_hand(self):
         """我亲手说的话要认得出来，工具代发的不算"""
         t, me = self.make(), "陈小明"
@@ -650,7 +660,8 @@ class WatchListenTest(Base):
 
         def stop(_):
             raise Stop
-        with mock.patch("builtins.print", side_effect=lambda x, **k: out.append(json.loads(x))), mock.patch.object(triage.time, "sleep", stop):
+        with mock.patch("builtins.print", side_effect=lambda x, **k: out.append(json.loads(x))), mock.patch.object(triage.time, "sleep", stop), \
+                mock.patch.object(watch_rules.Night, "on", lambda *_: False):  # 按白天测，晚上跑结果也一样
             for _ in range(2):  # 重挂一次监听，不能再报一遍
                 try:
                     triage.watch(self.make(), os.path.join(self.dir, "triage_cursor.json"))
