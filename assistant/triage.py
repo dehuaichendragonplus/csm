@@ -1068,6 +1068,28 @@ def sweep(t: Triage, since: str = "") -> dict[str, Any]:
 TODO_SYNC = os.path.expanduser("~/.claude/skills/dingtalk-watch/scripts/todo_sync.py")
 
 
+SHARE = "/Volumes/Work"
+SHARE_URL_FILE = os.path.expanduser("~/Library/Application Support/CSM/net/share_url")  # 地址只存本机，不进仓库
+
+
+def share_disk(run: Callable[..., Any] = subprocess.run, wait: Callable[[float], None] = time.sleep, url_file: str = SHARE_URL_FILE) -> str:
+    """共享盘掉了就直接挂一次。不先试登录：smbutil 会误报「被拒」，2026-12-31 因此多断了 26 分钟。"""
+    def up() -> bool:
+        return f" on {SHARE} " in (run(["/sbin/mount"], capture_output=True, text=True, timeout=10).stdout or "")
+
+    if up():
+        return "正常"
+    if not os.path.exists(url_file):
+        return "没挂上：本机没配共享盘地址"
+    with open(url_file, encoding="utf-8") as f:
+        run(["/usr/bin/open", "-g", f.read().strip()], capture_output=True, text=True, timeout=10)
+    for _ in range(10):
+        wait(2)
+        if up():
+            return "刚才断着，已直接挂回"
+    return "没挂上：别只信守护日志里的「拒绝登录」，请用户在访达按 Command+K 连一次，看真正的报错；git 和打包不依赖共享盘，先走 ssh 继续做"
+
+
 def round_up(t: Triage, host: Host, run: Callable[..., Any] = subprocess.run) -> dict[str, Any]:
     """重挂监听时要做的几件事一次做完。互不相关，同时跑；哪件失败只影响自己那一格。"""
     def todo() -> str:
@@ -1082,6 +1104,7 @@ def round_up(t: Triage, host: Host, run: Callable[..., Any] = subprocess.run) ->
 
     jobs: dict[str, Callable[[], Any]] = {
         "health": lambda: ListenHealth(t.dir).problem() or "正常",
+        "share": lambda: share_disk(run),
         "sweep": lambda: sweep(t),
         "todo_sync": todo,
         "pending": due,

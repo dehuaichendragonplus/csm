@@ -637,5 +637,39 @@ class DecisionTest(unittest.TestCase):
         self.assertEqual(triage.new_answers(self.tmp.name), [])
 
 
+class ShareDiskTest(unittest.TestCase):
+    """共享盘掉了直接挂，不先试登录（2026-12-31 试登录误报，多断了 26 分钟）。"""
+    def setUp(self):
+        f = tempfile.NamedTemporaryFile("w", delete=False)
+        f.write("smb://u@host/Work\n")
+        f.close()
+        self.url = f.name
+        self.addCleanup(os.unlink, f.name)
+
+    def fake(self, up_after):
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append(cmd)
+            n = sum(c[0].endswith("mount") for c in calls)
+            return mock.Mock(stdout="//u@h/Work on /Volumes/Work (smbfs)" if n > up_after else "")
+        return run, calls
+
+    def test_mounted_does_nothing(self):
+        run, calls = self.fake(0)
+        self.assertEqual(triage.share_disk(run, lambda s: None, self.url), "正常")
+        self.assertEqual(len(calls), 1)
+
+    def test_remount_without_login_probe(self):
+        run, calls = self.fake(2)
+        self.assertIn("挂回", triage.share_disk(run, lambda s: None, self.url))
+        self.assertEqual([c for c in calls if "open" in c[0]], [["/usr/bin/open", "-g", "smb://u@host/Work"]])
+        self.assertFalse([c for c in calls if "smbutil" in c[0]])
+
+    def test_still_down_says_what_to_do(self):
+        run, _ = self.fake(99)
+        self.assertIn("没挂上", triage.share_disk(run, lambda s: None, self.url))
+
+
 if __name__ == "__main__":
     unittest.main()
