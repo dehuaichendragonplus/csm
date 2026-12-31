@@ -1012,7 +1012,7 @@ def watch(t: Triage, cursor: str, interval: float = 5.0, *, host: Host | None = 
                     # 推送有长度上限，后面的会被截掉：先要看的放前面
                     line = {"time": e.get("create_time"), "chat": e.get("chat"), "sender": e.get("sender"), "why_mine": why, "jira": t.jira(e), "msg": mid,
                             "project": r.get("project") or "", "action": r.get("action"), "night": "",
-                            "do": watch_rules.QUERY_NOTE if not own and watch_rules.is_query(split_quote(e.get("content") or "")[0]) else "",
+                            "do": "" if own else watch_rules.note(split_quote(e.get("content") or "")[0]),
                             "rules": watch_rules.hints(split_quote(e.get("content") or "")[0]),
                             "text": (e.get("content") or "")[:700],
                             "open_tasks": [{k: x[k] for k in ("title", "session", "status")} for x in tasks.open(r.get("project") or "-")],

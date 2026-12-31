@@ -53,6 +53,20 @@ def is_query(text: str) -> bool:
     return len(text.strip()) <= QUERY_MAX and bool(ASK_RE.search(text)) and not DO_RE.search(text)
 
 
+IMAGE_NOTE = "只有图片没有文字：先下载看图再定项目和处理，dws chat +chat-messages --group <会话ID> --limit 3 --no-reactions --download-resources --output-dir <新目录> --format json；定了用 correct 记下项目"
+
+
+def only_image(text: str) -> bool:
+    """正文只有图片，没有可判断的文字。"""
+    rest = re.sub(r"\[图片消息\](?:\([^)]*\))?|注意：如需下载使用dws chat message download-media命令下载", "", text or "")
+    return "[图片消息]" in (text or "") and not rest.strip()
+
+
+def note(text: str) -> str:
+    """推送里那句「现在该怎么做」；没有要提醒的返回空。"""
+    return IMAGE_NOTE if only_image(text) else QUERY_NOTE if is_query(text) else ""
+
+
 # ---------- 夜间不接活 ----------
 NIGHT_FROM, NIGHT_TO = 20, 9
 
