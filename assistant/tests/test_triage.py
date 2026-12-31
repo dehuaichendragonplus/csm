@@ -234,6 +234,16 @@ class TriageTest(Base):
         self.assertEqual(t.route(ev("转盘按自然日重置", chat="roommatch核心讨论"), [])["action"], "ask")
         self.assertEqual(t.route(ev("转盘按自然日重置", chat="日常群"), [])["action"], "dispatch")
 
+    def test_chat_name_beats_content_guess(self):
+        """2026-12-31 晓悠在 ProjectASMR2开发 说「这个给我打个包吧」，按内容猜成了 RoomMatch2"""
+        t = self.make({"project": "FindTM2", "confidence": 0.7, "basis": "content", "reason": "功能像"})
+        e = ev("这个给我打个包吧", chat="roommatch核心讨论")
+        r = t.route(e, [])
+        self.assertEqual((r["project"], r["source"], r["action"]), ("RoomMatch2", "chat", "ask"))
+        self.assertIn("FindTM2", r["candidates"])
+        near = ev("findtm2 是双端吗", "a", when="2026-12-29 11:50:00")
+        self.assertEqual(t.route(e, [near])["project"], "FindTM2")  # 群里刚在聊它，AI 的判断有依据
+
     def test_requirement_verdict_settles_or_conflicts(self):
         e = ev("商店图不用换", chat="roommatch核心讨论")
         self.put("ai_reqs.json", {"m1": {"project": "FindTM2"}})

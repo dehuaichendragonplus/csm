@@ -389,6 +389,10 @@ class Triage:
         chat_named = {h[0].path for h in self.assigner.rule_hits(chat)}
         if a.project is not None and a.project.path not in said and chat_named and a.project.path not in chat_named:
             conf = min(conf, 0.8)  # 只凭内容猜的，又和群名对不上：几个项目功能相近，容易猜错
+            if len(chat_named) == 1 and not weak & {a.project.path} and self.topic(e, evs) is None:
+                # 本人没点名、上文也没在聊别的项目，AI 只凭「像」猜：几个项目玩法相近，群名比它可靠（2026-12-31 晓悠在 ProjectASMR2开发 要包，猜成了 RoomMatch2）
+                p = self.registry.find_by_path(next(iter(chat_named)))
+                a = Assignment(project=p, confidence=0.8, source="chat", reason=f"正文没点名，群名是 {p.name}；按内容猜的是 {a.project.name}", candidates=[a.project])
         if chat_named and len(chat_named) == 1 and not said and self.alert(e):
             p = self.registry.find_by_path(next(iter(chat_named)))  # 机器人按项目发到各自的群，不像人会在群里聊别的项目
             a, conf = Assignment(project=p, confidence=0.9, source="chat", reason=f"机器人发到 {p.name} 群的问题"), 0.9
