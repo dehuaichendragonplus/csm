@@ -313,7 +313,20 @@ class Triage:
             return "研判归我"
         if evs and self.answering(e, evs):
             return "答我的提问"
+        if self.awaited(e):
+            return "我在等TA回话"
         return ""
+
+    def awaited(self, e: dict[str, Any]) -> bool:
+        """待办里正等着这个人的结论，TA 在同项目的群里说话了，没 @ 我也要看。
+        2026-12-31 法务把换图结论回给了策划，没推过来，正式包白等了 20 分钟。"""
+        body = split_quote(e.get("content") or "")[0]
+        if not e.get("sender") or e.get("sender") == self.me or len(" ".join(body.split())) < 6 or "通知群" in (e.get("chat") or "") or watch_rules.only_ack(body):
+            return False
+        items = _load(os.path.join(self.dir, "promises.json"), {}).get("items") or {}
+        chat = {h[0].name for h in self.assigner.rule_hits(e.get("chat") or "")}
+        return any(x.get("dir") == "in" and x.get("status") == "open" and x.get("project") in chat and (x.get("created") or "") <= (e.get("create_time") or "")
+                   and e["sender"].split("（")[0] in re.split(r"[、,，/\s]+", x.get("to") or "") for x in (items.values() if isinstance(items, dict) else items))
 
     # ---------- 属于哪个项目 ----------
     def _timeline(self, e: dict[str, Any], evs: list[dict[str, Any]], vs: dict[str, Any], hint: bool) -> list[dict[str, Any]]:

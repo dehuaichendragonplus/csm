@@ -139,6 +139,19 @@ class TriageTest(Base):
         c = note("COMMENTED", "处理中", 0)
         self.assertIsNone(t.closing(c, [c]))
 
+    def test_awaited(self):
+        """正等着某人的结论，TA 在同项目群里说了，没 @ 我也算找我的"""
+        t = self.make()
+        said = lambda text="除了积木拱门，其他都建议调整", chat="RoomMatch2开发", who="小高": t.awaited({**ev(text, chat=chat), "sender": who, "create_time": "2026-12-31 11:27:39"})  # noqa: E731
+        wait = {"id": "w1", "dir": "in", "status": "open", "project": "RoomMatch2", "to": "小高、小刘", "created": "2026-12-31 10:50:00"}
+        self.assertFalse(said())
+        self.put("promises.json", {"items": {"w1": wait}})
+        self.assertTrue(said())
+        self.assertTrue(said(who="小刘（关卡策划）"))
+        self.assertEqual((said(chat="FindTM2研发"), said(who="小王"), said("收到，在看了"), said("@@包包下载", "RoomMatch2打包通知群")), (False,) * 4)
+        self.put("promises.json", {"items": {"w1": {**wait, "status": "done"}}})
+        self.assertFalse(said())
+
     def test_mine(self):
         t = self.make()
         self.assertEqual(t.mine(ev("x", kind="all-direct")), "单聊")
