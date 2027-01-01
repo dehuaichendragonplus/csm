@@ -24,7 +24,7 @@
   python3 assistant/triage.py round                      # 每次重挂监听时跑：健康、漏消息核对、待办同步、到期的事、在做的任务、没答复的决策
   python3 assistant/triage.py sweep [--since "YYYY-MM-DD HH:MM:SS"]       # 只核对漏消息：绕过监听直接问钉钉，列出没推过的
   python3 assistant/triage.py ok --msg <消息ID> [--done]  # 收到别人的话只贴「OK」，不发文字
-  python3 assistant/triage.py night [off|on]              # 夜间不接活：看状态 / 今晚放开 / 恢复
+  python3 assistant/triage.py night [off|on]              # 休息时间不打扰别人：看状态 / 这段放开 / 恢复
   python3 assistant/triage.py pkg - --version 1.0.8 --code 9 --since "开打时间" <<<链接   # 核安装包，在算力机上跑，后台用；只打印一段结论
   python3 assistant/triage.py brief --kind query|fix|pack|check --project P --title 标题 [--msg <消息ID>]  # 派活简报的固定条款
   python3 assistant/triage.py review [--mark]            # 复盘：派错的、要问的、评测趋势
@@ -800,6 +800,9 @@ def fill_at(t: Triage, chat_id: str, text: str, at: list[str], no_at: list[str])
     return text, at, f"提到了 {'、'.join(miss)} 但没有 @，对方收不到提醒。要 TA 看或回的，正文写成「@名字」；只是顺带提到的，加 --no-at 名字"
 
 
+QUIET = "休息时间（19:00～9:00、周末、节假日）不在别的群和单聊里发消息、贴手势：活照做，要回的记进待办，上班后再回；只有用户明说这条要发，才先 night off"
+
+
 def reply(t: Triage, host: Host, mid: str, text: str, *, seen: str = "", partial: bool = False, update: bool = False,
           no_at: list[str] | None = None) -> dict[str, Any]:
     """不带 seen 只预览；带 seen 才发，且要求群里最新一条就是 seen（发之前必须看过最新消息）。"""
@@ -823,6 +826,8 @@ def reply(t: Triage, host: Host, mid: str, text: str, *, seen: str = "", partial
         return {"ok": False, "msg": "找不到这条消息"}
     if t.gateway_group and src.get("conversation_id") == t.gateway_group:
         return {"ok": False, "msg": "这个群由网关自己回复"}
+    if seen and watch_rules.Night(t.dir).on():
+        return {"ok": False, "msg": QUIET}
     # 日志里消息按到达顺序排；同一秒的几条按时间比会漏
     conv = [e for e in evs if e.get("conversation_id") == src.get("conversation_id")]
     at = [e["message_id"] for e in conv].index(mid)
@@ -872,6 +877,8 @@ def send(t: Triage, chat_id: str, title: str, text: str, key: str, at: list[str]
         return {"ok": False, "msg": f"正文里有不该发出去的内容：{bad.group(0)}" if bad else "正文是空的"}
     if watch_rules.only_ack(text):
         return {"ok": False, "msg": ACK_ONLY}
+    if chat_id != t.gateway_group and watch_rules.Night(t.dir).on():
+        return {"ok": False, "msg": QUIET}
     text, at, why = fill_at(t, chat_id, text, at, no_at or [])
     if why:
         return {"ok": False, "msg": why}
@@ -1195,7 +1202,7 @@ def watch(t: Triage, cursor: str, interval: float = 5.0, *, host: Host | None = 
             say({"judge_stopped": "需求研判" + lazy, "note": "监听照常，消息不会丢；先按原因修好助手，再看积压有没有往下走"} if lazy else {"info": "需求研判恢复正常"})
         held = night.release()
         if held:
-            say({"night_over": len(held), "items": held, "note": "夜间攒下的，现在开始处理：先看各群后来有没有变化，去重合并，再按急缓派活和回复"})
+            say({"night_over": len(held), "items": held, "note": "休息时间来的，还没回复过对方：做完的先看群里后来有没有变化，再补回复；没做的按急缓派"})
         for x in new_answers(t.dir):
             print(json.dumps(x, ensure_ascii=False), flush=True)
         try:
@@ -1304,9 +1311,8 @@ def watch(t: Triage, cursor: str, interval: float = 5.0, *, host: Host | None = 
                             "answers": {**rel, "ask": (ask.get("content") or "")[:1200]} if ask else None,
                             "req": {k: v.get(k) for k in ("is_req", "title", "todo", "why", "merge_into")} if v else None, "route": r}
                     if night.hold(line):
-                        line["night"] = "只记不办：不派活、不回复、不贴手势，9 点后会一次交出来；是 20:00 前已开工任务的后续才照常转给会话"
-                        line.update(do="", cmd="")  # 免得一边说只记不办，一边说现在就派
-                    elif v is None and direct:
+                        line["night"] = "休息时间：活照常做并记进待办，但不回复、不贴手势、不找人问；要回的上班后会一次交出来"
+                    if v is None and direct:
                         owed[mid] = {"e": e, "route": r, "lane": to["to"], "why": why, "body": body, "until": time.time() + OWED_SEC}
                     say(line)
             done.add(mid)
@@ -1319,7 +1325,7 @@ def watch(t: Triage, cursor: str, interval: float = 5.0, *, host: Host | None = 
 
 
 def thumbs(t: Triage, mids: list[str], react: Callable[[str, str], tuple[bool, str]] | None = None) -> list[dict[str, Any]]:
-    """给消息贴「OK」。夜间连手势也不贴，免得对方以为马上有人处理。"""
+    """给消息贴「OK」。休息时间连手势也不贴，免得打扰别人。"""
     react = react or (lambda conv, mid: DwsGroupPollInbound(conv).add_reaction(mid, "OK"))
     evs = {e["message_id"]: e for e in t.events(3_000_000)}
     out = []
@@ -1328,7 +1334,7 @@ def thumbs(t: Triage, mids: list[str], react: Callable[[str, str], tuple[bool, s
         if e is None:
             out.append({"msg": mid, "ok": False, "err": "找不到这条消息"})
         elif watch_rules.Night(t.dir).on() and not t.in_gateway_group(e):
-            out.append({"msg": mid, "ok": False, "err": "夜间不贴手势，9 点后再处理；用户放开了就先 night off"})
+            out.append({"msg": mid, "ok": False, "err": QUIET})
         else:
             ok, err = react(e.get("conversation_id") or "", mid)
             out.append({"msg": mid, "ok": ok, **({"err": err} if err else {})})
@@ -1412,17 +1418,18 @@ def go(t: Triage, kind: str, project: Any, title: str, mid: str = "", ref: str =
     if kind == "fix" and not (ref or mid):
         return {"ok": False, "msg": "要改东西的任务得有来源：--msg 消息ID 或 --ref 单号"}, ""
     mine = e is not None and (e.get("sender") == t.me or t.in_gateway_group(e))
-    if e is not None and not mine and watch_rules.Night(t.dir).on():
-        return {"ok": False, "msg": "夜间只记不办，9 点后再派；用户今晚放开了就先 night off。是已开工任务的后续，直接转给那个会话"}, ""
     ts, out = Tasks(os.path.join(t.dir, "triage_tasks.json")), {"ok": True, "status": "派给后台分身", "project": project.name}
     if kind == "fix":
         refs = list(dict.fromkeys(x for x in (ref, mid) if x))
         row = register(t, ts, refs, project, title=title)
         out.update({k: row[k] for k in ("status", "session", "msg", "stale", "unity", "learned") if row.get(k)}, ref=refs[0])
     if e is not None and not mine and not BOT_RE.search(e.get("sender") or "") and not t.jira(e) and out["status"] != "taken":
-        react = react or (lambda conv, m: DwsGroupPollInbound(conv).add_reaction(m, "OK"))
-        err = ts.ack(mid, lambda: react(e.get("conversation_id") or "", mid))
-        out["ack"] = err or "已贴 OK"
+        if watch_rules.Night(t.dir).on():
+            out["ack"] = QUIET
+        else:
+            react = react or (lambda conv, m: DwsGroupPollInbound(conv).add_reaction(m, "OK"))
+            err = ts.ack(mid, lambda: react(e.get("conversation_id") or "", mid))
+            out["ack"] = err or "已贴 OK"
     path = watch_rules.real_path(project.path)
     more = f"\n补充（目标、完成标准、已查到的）：\n{extra.strip()}" if extra.strip() else ""
     host = host_for(ts.open(project.name), row, state) if out["status"] == "queued" and not alone else None
@@ -1637,7 +1644,7 @@ def main() -> int:
     okp = sub.add_parser("ok", help="给消息贴「OK」手势，代替「收到」")
     okp.add_argument("--msg", action="append", required=True)
     okp.add_argument("--done", action="store_true", help="同时标记已处理（只需知道、不用做的）")
-    ng = sub.add_parser("night", help="夜间不接活：看状态，off 今晚放开，on 恢复")
+    ng = sub.add_parser("night", help="休息时间不打扰别人：看状态，off 这段放开，on 恢复")
     ng.add_argument("op", nargs="?", choices=["status", "off", "on"], default="status")
     bf = sub.add_parser("brief", help="派活简报的固定条款")
     bf.add_argument("--kind", choices=list(watch_rules.BRIEF), required=True)

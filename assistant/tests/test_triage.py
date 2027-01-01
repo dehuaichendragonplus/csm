@@ -23,6 +23,13 @@ def ev(content, mid="m1", chat="核心群", sender="小王", kind="all-group", w
             "conversation_id": conv, "mentioned": False, "quoted_sender": "", **kw}
 
 
+def setUpModule():
+    """按上班时间测，晚上和节假日跑结果也一样；要测休息时间的用例自己再改。"""
+    m = mock.patch.object(watch_rules.Night, "on", lambda *_: False)
+    m.start()
+    unittest.addModuleCleanup(m.stop)
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -824,6 +831,17 @@ class GoTest(Base):
         self.tasks().add(["m1"], "RoomMatch2", "", "甲")
         self.assertEqual(self.go(mid="m2")[0]["status"], "queued")
 
+    def test_quiet_time_sends_nothing(self):
+        run = mock.Mock(side_effect=AssertionError("不该发"))
+        self.night = True
+        t = self.make()
+        t.gateway_group = "mine"
+        self.assertEqual(triage.send(t, "别的群", "标题", "已修好，提交 abc", "k", [], run=run)["msg"], triage.QUIET)
+        self.assertEqual(triage.thumbs(t, ["m1"], react=run)[0]["err"], triage.QUIET)
+        run.assert_not_called()
+        with self.assertRaises(AssertionError):  # 用户自己的群照常发
+            triage.send(t, "mine", "标题", "已修好，提交 abc", "k", [], run=run)
+
     def test_query_takes_no_place(self):
         res, text = self.go("query", "q")
         self.assertTrue(res["ok"] and text)
@@ -833,8 +851,8 @@ class GoTest(Base):
         self.assertFalse(self.go(mid="nope")[0]["ok"])
         self.assertFalse(self.go(mid="")[0]["ok"])
         self.night = True
-        self.assertFalse(self.go()[0]["ok"])
-        self.assertEqual((self.rows(), self.acked), ([], []))  # 夜里不占位也不贴手势
+        res, text = self.go()
+        self.assertEqual((res["status"], res["ack"], bool(text), self.acked), ("open", triage.QUIET, True, []))  # 休息时间活照派，只是不贴手势
         self.assertTrue(self.go(mid="me")[0]["ok"])  # 用户本人给的随时做，不给自己贴
         self.assertEqual(self.acked, [])
 

@@ -1,10 +1,11 @@
-"""监控流程的固定规则：提示、夜间攒消息、漏消息核对、只贴手势、派活简报。"""
+"""监控流程的固定规则：提示、休息时间不打扰、漏消息核对、只贴手势、派活简报。"""
 import json
 import os
 import sys
 import tempfile
 import unittest
 from datetime import datetime
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -118,12 +119,12 @@ class NightTest(unittest.TestCase):
 
     def test_hold_until_morning_then_once(self):
         x = {"msg": "m1", "why_mine": "@我", "text": "帮我看看", "route": {"project": "A"}}
-        self.assertFalse(self.n.hold(x, at("2026-12-31 19:59:59")))
-        self.assertTrue(self.n.hold(x, at("2026-12-31 20:00:00")))
-        self.assertTrue(self.n.hold(x, at("2027-01-01 08:59:59")))  # 同一条不重复记
-        self.assertEqual(self.n.release(at("2027-01-01 08:59:59")), [])
-        self.assertEqual([(i["msg"], i["project"]) for i in self.n.release(at("2027-01-01 09:00:00"))], [("m1", "A")])
-        self.assertEqual(self.n.release(at("2027-01-01 09:01:00")), [])
+        self.assertFalse(self.n.hold(x, at("2026-12-31 18:59:59")))
+        self.assertTrue(self.n.hold(x, at("2026-12-31 19:00:00")))
+        self.assertTrue(self.n.hold(x, at("2027-01-04 08:59:59")))  # 同一条不重复记
+        self.assertEqual(self.n.release(at("2027-01-04 08:59:59")), [])
+        self.assertEqual([(i["msg"], i["project"]) for i in self.n.release(at("2027-01-04 09:00:00"))], [("m1", "A")])
+        self.assertEqual(self.n.release(at("2027-01-04 09:01:00")), [])
 
     def test_ongoing_work_is_not_held(self):
         for why in ("我自己说的", "答我的提问", "打包失败"):
@@ -132,19 +133,26 @@ class NightTest(unittest.TestCase):
     def test_off_lasts_one_night(self):
         x = {"msg": "m1", "why_mine": "@我"}
         for now in ("2026-12-31 15:00:00", "2026-12-31 22:00:00", "2027-01-01 02:00:00"):
-            self.assertEqual(self.n.off(at(now)), "2027-01-01 09:00:00", now)
+            self.assertEqual(self.n.off(at(now)), "2027-01-04 09:00:00", now)
         self.assertFalse(self.n.hold(x, at("2027-01-01 03:00:00")))
-        self.assertTrue(self.n.hold(x, at("2027-01-01 20:30:00")))
-        self.n.off(at("2027-01-01 21:00:00"))
-        self.assertEqual(len(self.n.release(at("2027-01-01 21:00:01"))), 1)  # 放开后，之前攒的马上交出来
+        self.assertTrue(self.n.hold(x, at("2027-01-04 20:30:00")))
+        self.n.off(at("2027-01-04 21:00:00"))
+        self.assertEqual(len(self.n.release(at("2027-01-04 21:00:01"))), 1)  # 放开后，之前攒的马上交出来
         self.n.resume()
-        self.assertTrue(self.n.on(at("2027-01-01 21:00:02")))
+        self.assertTrue(self.n.on(at("2027-01-04 21:00:02")))
 
 
     def test_urgent_first_in_the_morning(self):
         for i, u in enumerate(("不急", "今天：要发版", "马上：进不去", "不急")):
             self.n.hold({"msg": f"m{i}", "why_mine": "@我", "urgent": u}, at("2026-12-31 21:00:00"))
-        self.assertEqual([x["msg"] for x in self.n.release(at("2027-01-01 09:00:00"))], ["m2", "m1", "m0", "m3"])
+        self.assertEqual([x["msg"] for x in self.n.release(at("2027-01-04 09:00:00"))], ["m2", "m1", "m0", "m3"])
+
+    def test_rest_days(self):
+        for x, rest in (("2027-01-01 11:00:00", True), ("2027-01-03 15:00:00", True), ("2027-01-04 10:00:00", False), ("2027-01-09 10:00:00", True),  # 普通周六
+                        ("2027-01-31 10:00:00", False), ("2027-02-10 10:00:00", True), ("2027-06-09 10:00:00", True), ("2027-01-31 19:30:00", True)):  # 调休上班的周日；春节；端午
+            self.assertEqual(w.is_night(at(x)), rest, x)
+        for x, end in (("2027-01-01 11:00:00", "2027-01-04"), ("2027-01-05 20:00:00", "2027-01-06"), ("2027-01-06 03:00:00", "2027-01-06"), ("2027-01-08 20:00:00", "2027-01-11"), ("2027-02-04 20:00:00", "2027-02-14")):
+            self.assertEqual(w.night_end(at(x)).strftime(w.FMT), end + " 09:00:00", x)
 
 
 class DigestTest(unittest.TestCase):
@@ -240,6 +248,7 @@ class SweepTest(unittest.TestCase):
         self.assertEqual(w.list_all("a", "b", lambda *a, **k: P()), ([{"content": "x", "chat": "群"}], False))
 
 
+@mock.patch.object(w.Night, "on", lambda *_: False)  # 按上班时间测，节假日跑结果也一样
 class Wired(Base):
     def test_ack_only_text_is_refused(self):
         h = FakeHost()

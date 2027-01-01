@@ -1,4 +1,4 @@
-"""监控流程里能由工具保证的规则：命中提示、夜间攒消息、漏消息核对、贴手势、派活简报。
+"""监控流程里能由工具保证的规则：命中提示、休息时间不打扰、漏消息核对、贴手势、派活简报。
 
 triage.py 调用这里；只放「不用想、每次都得做到」的事，要不要做、怎么回由会话判断。
 规则都来自用户原话，出处见 dingtalk-watch skill 和记忆；提示不是授权，「先问用户」的范围不能在这里放宽。
@@ -168,21 +168,33 @@ def lane(text: str, *, why: str = "", project: str = "", action: str = "", msg: 
     return out(NOW, "没看出要查或要改什么，看一眼上下文；真有活再派" + unsure, "秒级")
 
 
-# ---------- 夜间不接活 ----------
-NIGHT_FROM, NIGHT_TO = 20, 9
+# ---------- 休息时间不打扰 ----------
+NIGHT_FROM, NIGHT_TO = 19, 9  # 用户 2027-01-01：19 点到次日 9 点、节假日，活照做，但不在别的群和单聊里发任何东西
+# 国务院办公厅 2026-11-05 公布的 2027 年安排（国办发明电〔2026〕10号）。每年 11 月公布下一年的，到时补上；没补时只认周末
+HOLIDAYS = [("2027-01-01", "2027-01-03"), ("2027-02-05", "2027-02-13"), ("2027-04-03", "2027-04-05"), ("2027-05-01", "2027-05-05"),
+            ("2027-06-09", "2027-06-09"), ("2027-09-15", "2027-09-15"), ("2027-10-01", "2027-10-07")]
+MAKEUP = {"2027-01-31", "2027-02-14", "2027-05-08", "2027-09-26", "2027-10-09"}  # 调休上班的周末
+
+
+def is_rest_day(now: datetime) -> bool:
+    d = now.strftime("%Y-%m-%d")
+    return any(x <= d <= y for x, y in HOLIDAYS) or (now.weekday() >= 5 and d not in MAKEUP)
 
 
 def is_night(now: datetime) -> bool:
-    return now.hour >= NIGHT_FROM or now.hour < NIGHT_TO
+    return now.hour >= NIGHT_FROM or now.hour < NIGHT_TO or is_rest_day(now)
 
 
 def night_end(now: datetime) -> datetime:
-    day = now + timedelta(days=1) if now.hour >= NIGHT_FROM else now
-    return day.replace(hour=NIGHT_TO, minute=0, second=0, microsecond=0)
+    """下一个上班日的 9 点。"""
+    day = (now + timedelta(days=1) if now.hour >= NIGHT_TO else now).replace(hour=NIGHT_TO, minute=0, second=0, microsecond=0)
+    while is_rest_day(day):
+        day += timedelta(days=1)
+    return day
 
 
 class Night:
-    """20:00～9:00 其他群的消息只记不办，9 点后一次交出来。用户临时放开用 off()，到当晚结束自动恢复。"""
+    """休息时间（19:00～9:00、周末、节假日）其他群的活照做，但不回复、不贴手势；欠的回复到上班时一次交出来。用户临时放开用 off()，到这段休息结束自动恢复。"""
 
     # 这几类是正在做的事的后续，不算新活
     KEEP = ("我自己说的", "答我的提问", "打包失败", "打包完成")
@@ -218,7 +230,7 @@ class Night:
         self._write({**self._read(), "off_until": ""})
 
     def hold(self, line: dict[str, Any], now: datetime | None = None) -> bool:
-        """该攒着就记下来，返回 True；监听仍然输出，只是带上「只记不办」。"""
+        """休息时间来的记下来，返回 True，上班后补回复；监听照常输出，只是带上「只做不回」。"""
         if line.get("why_mine") in self.KEEP or not self.on(now):
             return False
         d = self._read()
@@ -228,7 +240,7 @@ class Night:
         return True
 
     def release(self, now: datetime | None = None) -> list[dict[str, Any]]:
-        """天亮（或临时放开）后把攒的一次交出来，只交一次。"""
+        """上班（或临时放开）后把欠回复的一次交出来，只交一次。"""
         d = self._read()
         if not d.get("held") or self.on(now):
             return []
