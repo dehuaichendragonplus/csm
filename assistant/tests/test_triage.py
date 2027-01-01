@@ -769,6 +769,15 @@ class PendingTest(unittest.TestCase):
         self.assertEqual([(x["type"], x["id"]) for x in got], [("我答应的", "p1"), ("新需求", "r1"), ("Jira", "A-1")])
 
 
+class DoneTest(unittest.TestCase):
+    def test_undo_reopens_promise(self):
+        """撤回曾经又标了一次完成"""
+        for extra, want in (([], "/api/promise/done"), (["--undo"], "/api/promise/reopen")):
+            with mock.patch.object(triage.Host, "call", return_value={"ok": True}) as call, mock.patch("builtins.print"), mock.patch.object(sys, "argv", ["triage.py", "done", "--promise", "p1", *extra]):
+                self.assertEqual(triage.main(), 0)
+            call.assert_called_once_with(want, {"id": "p1"})
+
+
 class GoTest(Base):
     def setUp(self):
         super().setUp()

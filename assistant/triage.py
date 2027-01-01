@@ -1670,7 +1670,7 @@ def main() -> int:
     dn = sub.add_parser("done", help="标记完成（不发消息）")
     dn.add_argument("--msg", action="append", default=[])
     dn.add_argument("--promise", action="append", default=[])
-    dn.add_argument("--undo", action="store_true", help="撤销消息的已处理标记")
+    dn.add_argument("--undo", action="store_true", help="标错了撤回：消息改回未处理，待办重新打开")
     ev = sub.add_parser("eval", help="用历史消息对比需求研判的项目")
     ev.add_argument("-n", type=int, default=40)
     ev.add_argument("--skip", type=int, default=0, help="跳过最近多少条，用没拿来调过规则的消息验证")
@@ -1809,7 +1809,7 @@ def main() -> int:
         host, res = Host(), []
         if a.msg:
             res.append(host.call("/api/handled", {"ids": a.msg, "done": not a.undo}))
-        res += [host.call("/api/promise/done", {"id": i}) for i in a.promise]
+        res += [host.call("/api/promise/" + ("reopen" if a.undo else "done"), {"id": i}) for i in a.promise]
         say(res)
         return 0 if res and all(x.get("ok") for x in res) else 1
     if a.cmd == "watch":
