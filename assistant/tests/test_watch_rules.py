@@ -264,14 +264,16 @@ class Wired(Base):
         self.assertNotIn("<补上>", w.brief("query", "A", "/w", "t") + w.brief("check", "A", "/w", "t"))  # 这两种拿来就能派
         self.assertIn("triage.py pkg -", w.brief("check", "A", "/w", "t"))
 
-    def test_new_sessions_open_on_worker(self):
+    def test_sessions_open_here_and_work_over_plain_ssh(self):
         s = w.where("/Volumes/Work/FoodFlow1")
-        for x in ("target=ssh", "host=算力机", "cwd=/Volumes/Work/FoodFlow1", "use_worktree=false"):
+        for x in ("cwd=/Volumes/Work/FoodFlow1", "use_worktree=false", "开在总控"):
             self.assertIn(x, s)
+        self.assertNotIn("target=ssh", s)  # 算力机上的远程服务会被系统拦住读不了盘
         self.assertNotIn("ssh", w.where("/Users/me/Other"))  # 总控本机的项目不往算力机开
         self.assertEqual(w.real_path("/Volumes/Work/SyncManager"), w.TOOL_REPO)  # 工具自己在总控上改
         self.assertEqual(w.real_path("/Volumes/Work/FoodFlow1"), "/Volumes/Work/FoodFlow1")
         self.assertIn("ssh -n mac-worker 'git -C /Volumes/Work/FoodFlow1", w.brief("fix", "FoodFlow1", "/Volumes/Work/FoodFlow1", "t"))
+        self.assertIn("nohup", w.brief("fix", "FoodFlow1", "/Volumes/Work/FoodFlow1", "t"))
         self.assertNotIn("mac-worker", w.brief("fix", "X", "/Users/me/X", "t"))
         self.assertIn("/Volumes/Work/FoodFlow1/CLAUDE.md", w.brief("fix", "FoodFlow1", "/Volumes/Work/FoodFlow1", "t"))
 
