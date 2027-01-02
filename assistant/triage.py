@@ -264,12 +264,15 @@ class Triage:
                 **({"cmd": cmd} if cmd else {})}
 
     def alert(self, e: dict[str, Any]) -> bool:
-        """机器人在群里明确 @ 我的玩家问题或告警。Claude 是网关自己，不算。"""
+        """机器人在群里明确 @ 我、或写明经办人是我的玩家问题或告警。Claude 是网关自己，不算。"""
         sender, body = e.get("sender") or "", split_quote(e.get("content") or "")[0]
         if not BOT_RE.search(sender) or sender.lower() == "claude" or e.get("kind") == "all-direct" or (
                 self.gateway_group and e.get("conversation_id") == self.gateway_group):
             return False
-        return any(f"{at}{n}" in body for at in "@＠" for n in self.names) and bool(ALERT_RE.search(body)) and not REPORT_RE.search(body)
+        # 卡片有两种写法：@我，或 2027-01-02 起的「经办人 我 · 测试 某某」
+        me = any(f"{at}{n}" in body for at in "@＠" for n in self.names) or any(
+            re.search(rf"经办人[:：]?\s*{re.escape(n)}(?=\s|·|$)", body) for n in self.names)
+        return me and bool(ALERT_RE.search(body)) and not REPORT_RE.search(body)
 
     def closing(self, e: dict[str, Any], evs: list[dict[str, Any]]) -> bool | None:
         """这条评论是不是自己收尾时发的修复说明：紧跟着就变成已解决。还没到时间、判断不了返回 None。"""

@@ -186,6 +186,11 @@ class TriageTest(Base):
                      "考勤异常 @陈小明", "早上好 @陈小明", "收到\n[引用] 小王: 玩家卡关 @陈小明"):
             e = ev(text, chat="FindTM2", sender="AI小龙")
             self.assertEqual((t.alert(e), t.ignored(e)), (False, True), text)
+        # 2027-01-02 起卡片改写成「经办人 某某 · 测试 某某」，不再 @（漏掉过 MergeX11 #333）；我只是测试人的不推
+        card = "🟡 Happy Town · 点关卡没反应 \n 1 位玩家 · 01-02 11:00 \n 问题 #333 · 经办人 {} · 测试 {}"
+        for who, want in ((("陈小明", "小王"), True), (("小王", "陈小明"), False), (("陈小明明", "小王"), False)):
+            e = ev(card.format(*who), chat="FindTM2", sender="AI小龙")
+            self.assertEqual((t.alert(e), t.ignored(e)), (want, not want), who)
         self.assertTrue(t.ignored(ev(ask.format("@陈小明"), chat="FindTM2", sender="Claude")))
         t.gateway_group = "g1"
         self.assertTrue(t.ignored({**ev(ask.format("@陈小明"), sender="AI小龙"), "conversation_id": "g1"}))
